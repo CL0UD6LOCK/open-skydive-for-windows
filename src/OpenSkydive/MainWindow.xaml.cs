@@ -246,6 +246,7 @@ public partial class MainWindow : Window
         StopSpeech();
         if (command != null && next == null) Goal.Text = command;
         var goal = next ?? Goal.Text.Trim();
+        if (command == null && next == null && LocalMemory(goal)) return;
         var selected = command == null ? null : fixtureTarget;
         var tabClose = TabCloseRequest.Parse(goal);
         TaskStage[]? stages = null;
@@ -269,7 +270,11 @@ public partial class MainWindow : Window
             if (live) { if (!editing) Inform(message); }
             else hud.Status(Listening ? "听取中  ·  " + message : message);
         }
-        var model = new DeepSeek(KeyValue, turns, Status, revisions: revisions.ToArray());
+        var model = new DeepSeek(KeyValue, turns, Status, revisions: revisions.ToArray())
+        {
+            Preferences = command == null ? memory.Context : [],
+            RecentTarget = previous != null && Native.Pid(previous.Handle)==previous.Pid ? previous.Process : null
+        };
         var target = selected;
         AppOption? opened = null;
         bool tableTask = false;
@@ -355,6 +360,7 @@ public partial class MainWindow : Window
                 var decision = await model.Decide(goal, cts.Token, options);
                 cts.Token.ThrowIfCancellationRequested();
                 agent.VisualFirst = decision.Mode == "operate" && decision.Visual;
+                agent.TrackMotion = decision.Mode == "operate" && decision.TrackMotion;
                 agent.NewDocument = decision.Mode == "operate" && decision.NewDocument;
                 agent.CloseWindow = decision.Mode == "operate" && decision.CloseWindow;
                 if (DesktopImage.Requested(goal, decision))
@@ -460,7 +466,7 @@ public partial class MainWindow : Window
                 await target.Activate(cts.Token);
                 previous = target;
                 previousBrowser = null;
-                Reply(goal, "已打开 " + target.Process + "。");
+                Reply(goal, "已打开 " + (opened?.Name ?? target.Process) + "。");
                 return;
             }
             Inform("正在操作 " + target.Process + "…");
@@ -468,7 +474,7 @@ public partial class MainWindow : Window
             await target.Activate(cts.Token);
             if (!live) Hide();
             monitor.Start();
-            if (stages == null && tabClose == null && browser == null && target.Handle == previous?.Handle && target.Pid == previous.Pid)
+            if (!agent.TrackMotion && stages == null && tabClose == null && browser == null && target.Handle == previous?.Handle && target.Pid == previous.Pid)
                 browser = previousBrowser;
             if (browser != null) await browser.WaitReady(target, cts.Token);
             var currentBrowserHandle = target.Handle;

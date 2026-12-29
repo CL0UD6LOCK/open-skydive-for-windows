@@ -55,6 +55,14 @@ internal sealed partial class Agent
         bool changed = false;
         int polls = 0;
         status(startup ? "正在等应用启动完成…" : "正在等界面响应，不会重复点击…");
+        if (frame != null && !startup && !start.Loading &&
+            await FrameWatch.WaitForPaint(t, start, Math.Min(deadline, now + 320), ct))
+        {
+            // This is a re-observation signal only. The next round still reads
+            // current controls and verifies origin, focus and any click target.
+            quietWaits = 0;
+            return true;
+        }
         while (Environment.TickCount64 < deadline)
         {
             await Task.Delay((int)Math.Clamp(deadline - Environment.TickCount64, 1, Math.Min(500, 145 + polls++ * 55)), ct);

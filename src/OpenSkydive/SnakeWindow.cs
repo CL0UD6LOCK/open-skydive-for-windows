@@ -21,8 +21,12 @@ internal sealed class SnakeWindow : Window
         MinWidth = 520;
         MinHeight = 380;
         WindowStartupLocation = WindowStartupLocation.CenterScreen;
-        var board = new Board();
+        var board = new Board { Focusable = true };
         Content = new Viewbox { Child = board };
+        // Direct launches may have no focused WPF element until the first
+        // mouse press. Route keys to the board on every keyboard-only return.
+        ContentRendered += (_, _) => board.Focus();
+        Activated += (_, _) => board.Focus();
         PreviewKeyDown += board.Input;
         Deactivated += (_, _) => board.FocusLost();
         Closed += (_, _) => board.Stop();
@@ -42,7 +46,7 @@ internal sealed class SnakeWindow : Window
         (int x, int y) fruit;
         int direction, best, moves;
         int Score => (snake.Count - 5) * 10;
-        bool realtime;
+        bool realtime = true;
         Phase phase;
         bool Finished => phase is Phase.Lost or Phase.Won;
         Point hover = new(-10, -10);
@@ -157,6 +161,7 @@ internal sealed class SnakeWindow : Window
         }
         protected override void OnMouseLeftButtonDown(MouseButtonEventArgs e)
         {
+            Focus();
             var p = e.GetPosition(this);
             if (Mode.Contains(p)) ChangeMode(p.X > Mode.Left + Mode.Width / 2);
             else if (Action.Contains(p)) Toggle();

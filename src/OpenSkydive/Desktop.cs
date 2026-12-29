@@ -37,6 +37,7 @@ internal record ControlRef(int Id, string Role, string Name, Box Rect, UI Elemen
 internal record Snapshot(Box Bounds, List<ControlRef> Items, string? Image = null, PageInfo? Page = null, Uri? Location = null)
 {
     internal FrameWatch.Sample? LocalFrame { get; init; }
+    internal VisualCounter? Baseline { get; init; }
     internal bool InPopup { get; init; }
     internal bool InMenu => Items.Count > 0 && Items[0].Menu != null;
     internal bool ControlsOnly { get; init; }

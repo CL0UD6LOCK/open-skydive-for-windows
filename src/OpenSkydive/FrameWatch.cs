@@ -43,6 +43,32 @@ internal static class FrameWatch
     internal static Task<Sample> ReadLocal(Target t, Native.Box bounds, CancellationToken ct) =>
         Task.Run(() => Sample.From(WindowImage.Frame(t, bounds, Size, ct)), ct)
             .WaitAsync(TimeSpan.FromSeconds(3), ct);
+
+    // Desktop surfaces and pages often repaint without changing the control
+    // tree. Wait for a real change and a quiet pair of frames before inspecting
+    // again. A slow capture never creates a backlog of old frames.
+    internal static async Task<bool> WaitForPaint(Target t, Snapshot view, long deadline, CancellationToken ct)
+    {
+        var previous = Reference(view);
+        long changedAt = 0;
+        int quiet = 0;
+        while (Environment.TickCount64 < deadline)
+        {
+            await Task.Delay(changedAt == 0 ? 45 : 25, ct);
+            t.Guard(ct);
+            if (Native.Bounds(t.Handle) != view.Bounds) return true;
+            var next = await ReadLocal(t, view.Bounds, ct);
+            if (previous.Differs(next, null, true) || view.Feedback?.Tried.Any(p =>
+                previous.Differs(next, new Step("point", X:p[0], Y:p[1]), true)) == true)
+            {
+                changedAt = Environment.TickCount64;
+                quiet = 0;
+            }
+            else if (changedAt != 0 && ++quiet >= 2 && Environment.TickCount64 - changedAt >= 70) return true;
+            previous = next;
+        }
+        return false;
+    }
     internal static bool Changed(Target t, Snapshot view, Step point, CancellationToken ct)
     {
         var current = Sample.From(WindowImage.Frame(t,view.Bounds,Size,ct));

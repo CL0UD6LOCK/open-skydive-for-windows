@@ -94,7 +94,11 @@ internal static partial class Acceptance
             var waiting = new TaskCompletionSource<Plan>();
             var watch = FrameWatch.Monitor(target,view,waiting.Task,ct);
             await Task.Delay(420,ct);
+            var timer = Stopwatch.StartNew();
+            var paint = FrameWatch.WaitForPaint(target, view, Environment.TickCount64 + 1000, ct);
             ((System.Windows.Controls.Canvas)win.Content).Background = Brushes.Black;
+            if (!await paint) throw new Exception("未在本机观察到画面刷新");
+            File.WriteAllText("paint.txt",$"stableMs={timer.ElapsedMilliseconds}");
             if (!await watch.WaitAsync(TimeSpan.FromSeconds(3),ct) ||
                 !await Task.Run(() => FrameWatch.Changed(target,view,point,ct),ct))
                 throw new InvalidOperationException("未发现画面变化");

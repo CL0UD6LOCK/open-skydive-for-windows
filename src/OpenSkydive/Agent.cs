@@ -380,7 +380,7 @@ internal sealed partial class Agent(IPlanner planner, Action<string> status, boo
             else if (s.Key.Equals("enter", StringComparison.OrdinalIgnoreCase) &&
                 view.Interaction is { SelectionOnly: true, CurrentId: int selectedId })
                 await Read(() => { Desktop.CheckItemFocus(target, view.Get(selectedId), ct); return true; }, ct);
-            else await Read(() => { Desktop.CheckKeyboard(target, null, ct); return true; }, ct);
+            else await EnsureKeyboard(target, ct);
             target.Guard(ct); Key(s.Key);
         }
         Count++;
@@ -506,6 +506,8 @@ internal sealed partial class Agent(IPlanner planner, Action<string> status, boo
         bool requestedCorrection = false;
         var allowReaim = message == null && !PointAttempts.SingleAttempt(goal);
         bool repairing = false;
+        VisualCounter? baseline = null;
+        int unreadable = 0;
         bool media = Regex.IsMatch(goal, "播放|看视频|play video", RegexOptions.IgnoreCase);
         int stalls = 0;
         bool timedCompleted = false;
@@ -522,6 +524,12 @@ internal sealed partial class Agent(IPlanner planner, Action<string> status, boo
         long retryAfter = 0;
         try
         {
+            if (TrackMotion && stages == null && browser == null && planner is DeepSeek model &&
+                message == null && !IsSensitive(goal) &&
+                !CloseWindow && !NewDocument && Image == null && autoVision)
+            {
+                if (await TrackVisualTarget(model, target, goal, ct)) return;
+            }
             if (stages != null)
             {
                 await RunTaskStages(target, goal, stages, pointer, browser, ct);
@@ -571,7 +579,8 @@ internal sealed partial class Agent(IPlanner planner, Action<string> status, boo
                 return;
             }
             if (browser != null) history.Add("已打开用户指定的网站，浏览器在前台。");
-            for (int round = 0; round < 12; round++)
+            int roundLimit = 12;
+            for (int round = 0; round < roundLimit; round++)
             {
                 pointer.Hide();
                 status($"第 {round + 1} 轮 · 观察 {target.Process}");
@@ -685,7 +694,7 @@ internal sealed partial class Agent(IPlanner planner, Action<string> status, boo
                     }
                     beforeGesture = null;
                     status($"第 {round + 1} 轮 · DeepSeek 正在识别画面");
-                    var planned = PlanNext(goal, target, view, history, ct);
+                    var planned = PlanNext(goal, target, view with { Baseline = baseline }, history, ct);
                     var changed = await FrameWatch.Monitor(target, view, planned, ct);
                     plan = await planned;
                     if (unchanged && (plan.Actions is not [var alternate] || alternate == null ||
@@ -700,7 +709,8 @@ internal sealed partial class Agent(IPlanner planner, Action<string> status, boo
                         detail = needImage = true;
                         continue;
                     }
-                    if (changed && (plan.Actions is [{ Op: "point" or "drag" or "wait" or "scroll" or "rightClick" }] || plan.Actions is []))
+                    if (changed && (baseline != null || plan.Counter != null ||
+                        plan.Actions is [{ Op: "point" or "drag" or "wait" or "scroll" or "rightClick" }] || plan.Actions is []))
                     {
                         await WaitForUi(target, browser, view, ct);
                         history.Add("窗口画面发生变化，本轮动作未执行，请重新判断。");
@@ -708,9 +718,49 @@ internal sealed partial class Agent(IPlanner planner, Action<string> status, boo
                         round--;
                         continue;
                     }
+                    // A new frame can show a fresh target after a completed action.
+                    // Test the original stop condition before dispatching more keys.
+                    if (browser == null && target == first && message == null && string.IsNullOrEmpty(plan.Problem))
+                    {
+                        if (baseline == null && plan.Counter is { Label.Length: > 0 and <= 32, Value: not null,
+                            Direction: "increase" or "decrease" } initial && plan.Actions is { Length: > 0 })
+                            baseline = initial;
+                        else if (baseline != null)
+                        {
+                            target.Guard(ct);
+                            if (baseline.Reached(plan.Counter))
+                            {
+                                Outcome = $"画面显示{baseline.Label}从 {baseline.Value} 变为 {plan.Counter!.Value}，已停止。";
+                                return;
+                            }
+                            if (plan.Counter?.Value == null || plan.Counter.Label != baseline.Label)
+                            {
+                                if (++unreadable > 2) throw new InvalidOperationException("无法读清原指标，未继续按键。");
+                                detail = needImage = true;
+                                continue;
+                            }
+                            unreadable = 0;
+                        }
+                    }
                 }
                 else last = view;
                 target.Guard(ct);
+                if (baseline != null)
+                {
+                    if (view.Image == null || target != first)
+                        throw new InvalidOperationException("已失去原画面，未继续操作。");
+                    if (plan.Actions is [] && string.IsNullOrEmpty(plan.Problem))
+                        throw new InvalidOperationException("尚未看到指定数值变化，已停止。");
+                    if (plan.Actions is { Length: > 0 } keys &&
+                        keys.All(k => k?.Op == "key" && k.Key is "left" or "right" or "up" or "down"))
+                    {
+                        // A visible change may satisfy the goal after just one key.
+                        // Leave room to verify the last move within the 32-step cap.
+                        roundLimit = 33;
+                        plan = plan with { Actions = [keys[0]], Finish = false };
+                    }
+                    needImage = true;
+                }
                 var evidence = view.Interaction;
                 if (plan.Actions is [] && plan.Finish && string.IsNullOrEmpty(plan.Problem) &&
                     (evidence?.DesiredStateReached == false || view.Image == null &&
@@ -1113,7 +1163,7 @@ internal sealed partial class Agent(IPlanner planner, Action<string> status, boo
                 if (browser != null && last != null) await Task.Delay(expectChange ? 520 : 200, ct);
                 else if (last != null && !expectChange) await Task.Delay(90, ct);
             }
-            throw new InvalidOperationException("达到 12 轮上限，已停止。");
+            throw new InvalidOperationException($"达到 {roundLimit} 轮上限，已停止。");
         }
         finally { pointer.Close(); Reveal?.Invoke(); }
     }

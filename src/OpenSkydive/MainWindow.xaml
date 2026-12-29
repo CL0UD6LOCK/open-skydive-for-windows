@@ -67,7 +67,8 @@
             <CheckBox x:Name="UseSystemMouse" Content="系统鼠标兼容模式 · 双击、右键、滚轮和拖动" FontSize="13" Margin="0,1,0,8"
                 ToolTip="临时移动主鼠标，正常结束后归位。手动移动或按 Esc 会打断。"/>
             <CheckBox x:Name="ReadAloud" Content="朗读语音提问的回复" IsChecked="True" FontSize="13"/>
-            <TextBlock Margin="0,6,0,0" Text="听写在本机完成。DeepSeek 会收到近期对话及操作所需的控件信息。自动视觉仅在需要时发送目标窗口截图，可能包含私人信息。" TextWrapping="Wrap" Foreground="#536B89" FontSize="11"/>
+            <Button Click="EditMemory" Content="管理记忆   ·   偏好与别称" HorizontalAlignment="Left" Foreground="#235DD5" Margin="0,8,0,0"/>
+            <TextBlock Margin="0,6,0,0" Text="听写在本机完成。DeepSeek 会收到近期对话、已启用的记忆和操作所需的控件信息。自动视觉可能发送含私人信息的目标窗口截图。" TextWrapping="Wrap" Foreground="#536B89" FontSize="11"/>
             <TextBlock x:Name="Shortcut" Text="Ctrl + Alt + Space  唤出或收起     ·     Esc  停止" Margin="0,10,0,0" FontSize="12" Foreground="#315EAD"/>
           </StackPanel>
         </Border>

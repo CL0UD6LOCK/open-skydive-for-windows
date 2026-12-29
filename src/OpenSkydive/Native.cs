@@ -81,6 +81,22 @@ internal static class Native
     [DllImport("user32.dll")] internal static extern uint GetWindowThreadProcessId(nint h, out int pid);
     [DllImport("user32.dll", CharSet = CharSet.Unicode)] static extern int GetWindowText(nint h, StringBuilder sb, int len);
     [DllImport("user32.dll")] internal static extern int GetWindowLongW(nint h, int i);
+    [StructLayout(LayoutKind.Sequential)]
+    struct ThreadUi
+    {
+        public int Size, Flags;
+        public nint Active, Focus, Capture, Menu, Move, Caret;
+        public Box Rect;
+    }
+    [DllImport("user32.dll")] static extern bool GetGUIThreadInfo(uint thread, ref ThreadUi info);
+    internal static nint FocusOwner(nint hwnd)
+    {
+        var info = new ThreadUi { Size = Marshal.SizeOf<ThreadUi>() };
+        var thread = GetWindowThreadProcessId(hwnd, out _);
+        return thread != 0 && GetGUIThreadInfo(thread, ref info) && info.Active == hwnd &&
+            info.Menu == 0 && (info.Flags & 0x1e) == 0 && info.Focus != 0 &&
+            GetAncestor(info.Focus, 2) == hwnd && IsWindowEnabled(info.Focus) ? info.Focus : 0;
+    }
     [DllImport("user32.dll")] internal static extern int SetWindowLongW(nint h, int i, int value);
     [DllImport("user32.dll")] internal static extern bool SetWindowPos(nint h, nint after, int x, int y, int w, int height, uint flags);
     [DllImport("user32.dll")] internal static extern bool RegisterHotKey(nint h, int id, uint mod, uint vk);
@@ -166,6 +182,24 @@ internal static class Native
         ["pagedown"] = 34,
         ["pageup"] = 33
     };
+    internal static async Task HoldArrow(string name,int ms,Action check,CancellationToken ct)
+    {
+        if(name is not ("left" or "right" or "up" or "down") || ms is <1 or >200) throw new ArgumentException();
+        ushort vk=Keys[name];
+        check();
+        if(Held(vk)) throw new InvalidOperationException("检测到手动按键，已让出控制。");
+        var clock=Stopwatch.StartNew();
+        Send([K(vk,0,1)]);
+        try
+        {
+            while(clock.ElapsedMilliseconds<ms)
+            {
+                await Task.Delay(Math.Clamp(ms-(int)clock.ElapsedMilliseconds,1,12),ct);
+                check();
+            }
+        }
+        finally { Send([K(vk,0,3)]); }
+    }
     public static void Key(string name)
     {
         var vk = Keys[name];
@@ -214,10 +248,29 @@ internal record Target(nint Handle, int Pid, string Process, string Title)
         ct.ThrowIfCancellationRequested();
         if (Native.Pid(Handle) != Pid) throw new InvalidOperationException("目标窗口已关闭，未切换到其他窗口。");
         if (Native.IsIconic(Handle)) { Native.ShowWindowAsync(Handle, 9); await Task.Delay(160, ct); }
+        var previous = Native.GetForegroundWindow();
         if (!Active) Native.SetForegroundWindow(Handle);
         for (int i = 0; i < 24; i++)
         {
             if (Active && !Native.ModifierHeld() && !Native.Held(1)) return;
+            // Foreground activation may be delayed or denied by the window
+            // manager. Focus the same root only while the previous app is still
+            // in front. Never click an arbitrary client-area point.
+            if (i == 4 && !Active && Native.GetForegroundWindow() == previous &&
+                Native.IsWindowEnabled(Handle) && Native.IsWindowVisible(Handle) && !Native.Held(1) && !Native.ModifierHeld())
+            {
+                try
+                {
+                    await Task.Run(() =>
+                    {
+                        var root = System.Windows.Automation.AutomationElement.FromHandle(Handle);
+                        if (!ct.IsCancellationRequested && Native.GetForegroundWindow() == previous &&
+                            Native.Pid(Handle) == Pid && !Native.Held(1) && !Native.ModifierHeld()) root.SetFocus();
+                    }, ct).WaitAsync(TimeSpan.FromMilliseconds(500), ct);
+                }
+                catch (Exception e) when (e is InvalidOperationException or System.Windows.Automation.ElementNotAvailableException
+                    or TimeoutException or System.Runtime.InteropServices.COMException) { }
+            }
             await Task.Delay(45, ct);
         }
         throw new InvalidOperationException("未能切到目标。请先打开该窗口，再唤出助手。");

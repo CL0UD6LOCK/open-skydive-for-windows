@@ -81,6 +81,17 @@ internal static partial class Acceptance
         }
         try
         {
+            var metric = new VisualCounter("数量", 15, "increase");
+            if (metric.Reached(metric) || metric.Reached(null) || metric.Reached(new("其他", 16, "increase")) ||
+                !metric.Reached(metric with { Value = 16 }) || !(metric with { Direction = "decrease" }).Reached(metric with { Value = 14 }))
+                throw new Exception("跨轮数值判断错误");
+            const string creation = "新建一个文档，然后关闭它（不保存）";
+            var mistaken = new Decision("operate", "editor", CloseWindow:true);
+            var ordered = new Decision("desktopSteps", "editor", Stages:[new("createDocument", Part:1), new("closeWindow", Part:2)]);
+            using var retry = new HttpClient(new PlanReplies(mistaken, ordered));
+            var fixedRoute = new DeepSeek("test", transport:retry).Decide(creation, default).GetAwaiter().GetResult();
+            if (TaskStage.Validate(creation, fixedRoute) is not [{Op:"createdocument"}, {Op:"closewindow"}])
+                throw new Exception("新建被错误识别为单独关闭");
             var incomplete = plan with { Stages = [steps[0], steps[1], steps[1], steps[3]] };
             var replies = new PlanReplies(incomplete, plan, new { effects = new object[] { new { op = "close" }, new { op = "ask", question = "明天几号" } } });
             using var client = new HttpClient(replies);

@@ -12,6 +12,10 @@ internal static class App
         if (args is ["--measure-button", var appName, var label]) return Acceptance.MeasureWindow(appName, label);
         var app = new Application();
         if (args is ["--snake"]) return app.Run(new SnakeWindow());
+        if (args is ["--alignment-sample"]) return app.Run(new AlignmentSurface());
+        if (args is ["--camera-sample" or "--inverse-sample"]) return app.Run(new CameraSurface(args[0]=="--inverse-sample"));
+        if (args is ["--inverse-live"]) return Acceptance.Run(app, args[0]);
+        if (args is ["--motion-live" or "--motion-test" or "--alignment-live" or "--camera-live" or "--reaction-live" or "--memory-test" or "--memory-live"]) return Acceptance.Run(app, args[0]);
         if (args is ["--image-live" or "--image-cold" or "--close-live" or "--create-close-live"]) return Acceptance.Run(app, args[0]);
         if (args is ["--editor-test"]) return Acceptance.EditorTest(app);
         if (args is ["--tab-test" or "--edge-tab-test"]) return Acceptance.TabTest(app, args[0] == "--edge-tab-test");
