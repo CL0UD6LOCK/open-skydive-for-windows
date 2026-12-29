@@ -108,6 +108,7 @@ internal sealed class Browser(Uri origin)
         start.Environment.Remove("DEEPSEEK_API_KEY");
         if (testProfile != null)
         {
+            if (fixtureTitle != null) start.ArgumentList.Add("--force-renderer-accessibility");
             if (destination == null || !destination.IsFile && !PublicHttps(destination)) throw new InvalidOperationException("无效测试地址。");
             if (kind == BrowserKind.Chrome) start.ArgumentList.Add("--incognito");
             else if (!destination.IsFile) start.ArgumentList.Add("--inprivate");

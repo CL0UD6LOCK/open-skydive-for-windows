@@ -105,7 +105,7 @@ internal static partial class Acceptance
               addEventListener('resize',resize);resize();
               for (const btn of document.querySelectorAll('#clear,#narrow')){
                 let hits=0;
-                btn.onclick=()=>{btn.disabled=true; document.title='{{id}} OK '+btn.innerText+(++hits)};
+                btn.onclick=()=>{document.title='{{id}} OK '+btn.innerText+(++hits); btn.innerText+='完成'};
               }
             </script>
             """);
@@ -221,11 +221,24 @@ internal static partial class Acceptance
         await Task.Delay(650, ct);
         if (!t.Active && (t.Title.StartsWith("SkyMedia-") || t.Title.StartsWith("Layout-")) && Pid(t.Handle) == t.Pid)
         {
-            // Some browsers don't expose a focusable top-level automation element.
-            ShowWindowAsync(t.Handle, 6);
-            await Task.Delay(330, ct);
-            ShowWindowAsync(t.Handle, 9);
-            await Task.Delay(400, ct);
+            // Focus a real field or button in the isolated local test document.
+            await Task.Run(async () =>
+            {
+                var root = AutomationElement.FromHandle(t.Handle);
+                var query = new PropertyCondition(AutomationElement.ControlTypeProperty, ControlType.Document);
+                var doc = root.FindFirst(TreeScope.Descendants, query);
+                for (int i = 0; doc == null && i < 10; i++)
+                {
+                    await Task.Delay(150, ct);
+                    doc = root.FindFirst(TreeScope.Descendants, query);
+                }
+                var control = doc?.FindFirst(TreeScope.Descendants,
+                    new PropertyCondition(AutomationElement.IsKeyboardFocusableProperty, true));
+                ct.ThrowIfCancellationRequested();
+                if (control != null && Pid(t.Handle) == t.Pid) control.SetFocus();
+                else throw new InvalidOperationException($"{t.Process} 测试页面尚不可用。");
+            }, ct).WaitAsync(TimeSpan.FromSeconds(4), ct);
+            await Task.Delay(230, ct);
         }
         if (!t.Active) await Task.Run(() => AutomationElement.FromHandle(t.Handle).SetFocus(), ct).WaitAsync(TimeSpan.FromSeconds(4), ct);
         await t.Activate(ct);
