@@ -223,6 +223,67 @@ internal static class WindowImage
         }
     }
 
+    [DllImport("user32.dll")] static extern uint GetDoubleClickTime();
+    [DllImport("user32.dll")] static extern uint GetClassLongW(nint h, int index);
+
+    // One dispatch gate covers both presses. Recheck the original item
+    // after selection, before sending the second press.
+    internal static void DoubleClick(Target t, ControlRef item, Box bounds, Pt p, bool system,
+        Action commit, Action attempted, CancellationToken ct)
+    {
+        var h = WindowFromPoint(p);
+        var original = Pointer();
+        var local = ClientPoint(h, p);
+        var packed = (nint)((local.Y << 16) | (local.X & 65535));
+        var interval = GetDoubleClickTime();
+        bool special = (GetClassLongW(h, -26) & 8) != 0; // CS_DBLCLKS
+        void Check(bool second)
+        {
+            t.Guard(ct);
+            if (Bounds(t.Handle) != bounds || GetAncestor(h, 2) != t.Handle || WindowFromPoint(p) != h ||
+                ClientPoint(h, p) != local || system && Pointer() != p)
+                throw new InvalidOperationException("双击期间窗口或鼠标已移动，已停止。");
+            try { Desktop.CheckActivation(t, item, p, ct); }
+            catch (Exception e) when (second && e is TargetUnavailableException or System.Windows.Automation.ElementNotAvailableException)
+            {
+                throw new InvalidOperationException("第一次点击后项目已变化，未发送第二次点击。");
+            }
+        }
+        void Press(bool second)
+        {
+            if (system) { LeftClick(); return; }
+            if (!PostMessageW(h, second && special ? 0x203u : 0x201u, 1, packed) ||
+                !PostMessageW(h, 0x202, 0, packed))
+                throw new InvalidOperationException("目标未接受完整的双击消息。");
+        }
+        t.Guard(ct);
+        if (GetAncestor(h, 2) != t.Handle || Bounds(t.Handle) != bounds)
+            throw new TargetUnavailableException("项目已被遮挡。");
+        if (!system) CheckMouseSource(h);
+        Desktop.CheckActivation(t, item, p, ct);
+        commit();
+        try
+        {
+            if (system) MouseInput(1, p);
+            else if (!PostMessageW(h, 0x200, 0, packed)) throw new InvalidOperationException("无法移动到目标项目。");
+            if (ct.WaitHandle.WaitOne(65)) ct.ThrowIfCancellationRequested();
+            Check(false);
+            attempted();
+            var started = Environment.TickCount64;
+            Press(false);
+            if (ct.WaitHandle.WaitOne((int)Math.Clamp(interval / 5, 25u, 65u))) ct.ThrowIfCancellationRequested();
+            Check(true);
+            if (Environment.TickCount64 - started >= interval)
+                throw new InvalidOperationException("复核耗时超过双击间隔，未再次点击。");
+            Press(true);
+        }
+        finally
+        {
+            if (system && Pointer() == p && t.Active && !Held(1) && !Held(2) && !Held(4))
+                MouseInput(1, original);
+        }
+    }
+
     internal static void Click(Target t, Box bounds, Pt p, CancellationToken ct, string? expectedButton = null, Action? commit = null, Action? attempted = null)
     {
         var label = Desktop.CheckPixel(t, p, ct);

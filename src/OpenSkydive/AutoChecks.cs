@@ -38,7 +38,10 @@ internal static partial class Acceptance
             {
                 var item = view.Items.Single(i => i.HostedLabel != null && i.Name.Contains(controlName, StringComparison.OrdinalIgnoreCase));
                 var point = ControlReader.Locate(t, item, ct).GetAwaiter().GetResult();
-                Log($"located=True role={item.Role} center={point == item.Rect.Center}");
+                if (item.CanActivate) Desktop.CheckActivation(t, item, point, ct);
+                var owners = view.Items.Where(i => i.Owner != null).GroupBy(i => i.Name)
+                    .Count(g => g.Select(i => i.Owner).Distinct().Count() > 1);
+                Log($"located=True role={item.Role} center={point == item.Rect.Center} activation={item.CanActivate} disambiguated={owners}");
                 // Follow the production dispatch path up to, but never past, commit.
                 try { Desktop.ActAt(t, item, point, () => throw new StopBeforeAction(), ct); }
                 catch (StopBeforeAction)

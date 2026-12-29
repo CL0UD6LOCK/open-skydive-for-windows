@@ -165,6 +165,10 @@ internal static class Native
         Send([new Input { type = 0, payload = new Payload { mouse = m } }]);
     }
     internal static void TestEscape() => Send([K(27, 0, 0), K(27, 0, 2)]);
+    internal static void LeftClick() => Send([
+        new Input { type = 0, payload = new Payload { mouse = new Mouse { flags = 2 } } },
+        new Input { type = 0, payload = new Payload { mouse = new Mouse { flags = 4 } } }
+    ]);
 }
 
 internal record Target(nint Handle, int Pid, string Process, string Title)

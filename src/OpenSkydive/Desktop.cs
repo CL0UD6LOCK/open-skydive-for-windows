@@ -11,6 +11,9 @@ internal record ControlRef(int Id, string Role, string Name, Box Rect, UI Elemen
     public string? State { get; init; }
     internal bool EmbeddedAction { get; init; }
     internal string? HostedLabel { get; init; }
+    internal string? Owner { get; init; }
+    internal bool CanActivate => !Editable && (Role is "ListItem" or "TreeItem" or "DataItem") &&
+        State is not ("On" or "Off" or "Indeterminate") && !string.IsNullOrWhiteSpace(Name) && !Agent.IsSensitive(Name);
     internal string? ProviderId { get; init; }
     internal bool SearchField { get; init; }
     public object Describe(Box window) => new
@@ -19,6 +22,8 @@ internal record ControlRef(int Id, string Role, string Name, Box Rect, UI Elemen
         role = Role,
         name = Name,
         function = Function,
+        owner = Owner,
+        canDoubleClick = CanActivate ? true : (bool?)null,
         state = State,
         searchField = SearchField ? true : (bool?)null,
         link = Link,
@@ -35,6 +40,7 @@ internal record Snapshot(Box Bounds, List<ControlRef> Items, string? Image = nul
     internal bool ControlsOnly { get; init; }
     internal bool Loading { get; init; }
     internal ClickFeedback? Feedback { get; init; }
+    internal InteractionResult? Interaction { get; init; }
     internal string? PopupRecipient { get; init; }
     internal IReadOnlyList<VisualButton> Buttons { get; init; } = [];
     // IDs are snapshot-local. Reject the same visible candidate even if it has
@@ -76,6 +82,34 @@ internal static class Desktop
             id.Equals(name, StringComparison.OrdinalIgnoreCase)) return null;
         return id.Replace('_', ' ').Replace('-', ' ');
     }
+    // Ancestor labels distinguish identical commands in different rows and
+    // toolbars. Never read document, editor or password content as context.
+    static string? OwnerOf(UI e, CancellationToken ct)
+    {
+        var walker = TreeWalker.ControlViewWalker;
+        string? fallback = null;
+        try
+        {
+            for (int depth = 0; depth < 4; depth++)
+            {
+                ct.ThrowIfCancellationRequested();
+                e = walker.GetParent(e);
+                if (e == null) break;
+                var c = e.Current;
+                var role = c.ControlType;
+                if (c.IsPassword || role == ControlType.Window || role == ControlType.Edit ||
+                    role == ControlType.Document || role == ControlType.List) break;
+                if (role != ControlType.ListItem && role != ControlType.DataItem && role != ControlType.Group &&
+                    role != ControlType.TreeItem && role != ControlType.ToolBar && role != ControlType.Menu) continue;
+                var name = Short(c.Name);
+                if (name.Length > 0) return name;
+                fallback ??= FunctionHint(c.AutomationId, "");
+            }
+        }
+        catch (ElementNotAvailableException) { }
+        return fallback;
+    }
+
     static string? StateOf(UI e, bool cached)
     {
         object Value(AutomationProperty p) => cached ? e.GetCachedPropertyValue(p, true) : e.GetCurrentPropertyValue(p, true);
@@ -212,6 +246,13 @@ internal static class Desktop
         var items = list.OrderByDescending(i => i.Focused).ThenByDescending(i => i.Editable)
             .ThenBy(i => i.Role == "TabItem")
             .Take(180).Select((c, i) => c with { Id = i + 1 }).ToList();
+        if (!browser && page == null)
+        {
+            var duplicates = items.Where(i => (i.Role is "Button" or "CheckBox" or "MenuItem") && i.Name.Length > 0)
+                .GroupBy(i => i.Name).Where(g => g.Count() > 1).SelectMany(g => g).Take(16).ToArray();
+            foreach (var item in duplicates)
+                items[item.Id - 1] = item with { Owner = OwnerOf(item.Element, ct) };
+        }
         return new(bounds, items) { Loading = loading };
     }
     // Local verification only. Never include existing field contents in the planner request.
@@ -373,10 +414,25 @@ internal static class Desktop
             throw new TargetUnavailableException("移动过程中落点已改变，未执行点按。");
         return invokeOnly;
     }
+    internal static void CheckActivation(Target t, ControlRef item, Pt point, CancellationToken ct)
+    {
+        if (!item.CanActivate || !item.Rect.Contains(point) || item.Element.Current.IsPassword ||
+            Short(item.Element.Current.Name) != item.Name || !CurrentBox(item).Contains(item.Rect.Center))
+            throw new TargetUnavailableException("项目已变化，未执行双击。");
+        CheckPoint(t, item, point, ct);
+        var under = UI.FromPoint(new Point(point.X, point.Y));
+        var role = under?.Current.ControlType;
+        if (under == null || under.Current.IsPassword || role == ControlType.Button || role == ControlType.CheckBox ||
+            role == ControlType.Edit || role == ControlType.Hyperlink || role == ControlType.RadioButton)
+            throw new TargetUnavailableException("项目内的独立控件不能作为双击落点。");
+        t.Guard(ct);
+    }
     public static void ActAt(Target t, ControlRef item, Pt point, Action commit, CancellationToken ct)
     {
         var invokeOnly = CheckPoint(t, item, point, ct);
         var e = item.Element;
+        if (item.Owner != null && (OwnerOf(e, ct) != item.Owner || Short(e.Current.Name) != item.Name))
+            throw new TargetUnavailableException("命令所属项目已变化，未点按。");
         if (item.State != null && StateOf(e, false) != item.State)
             throw new TargetUnavailableException("控件状态已改变，需要重新观察。");
         if (item.Editable)
@@ -408,6 +464,14 @@ internal static class Desktop
             commit(); ((ExpandCollapsePattern)pattern).Expand(); return;
         }
         throw new TargetUnavailableException("这个控件不支持独立点按。已保留主鼠标位置。");
+    }
+    internal static void CheckItemFocus(Target t, ControlRef item, CancellationToken ct)
+    {
+        var actual = CheckKeyboard(t, null, ct);
+        if (!item.CanActivate || !item.Focused || !Automation.Compare(actual, item.Element) ||
+            Short(actual.Current.Name) != item.Name || !CurrentBox(item).Contains(item.Rect.Center) ||
+            !Hit(t.Handle, item.Rect.Center))
+            throw new TargetUnavailableException("焦点不在选中的项目上，未按回车。");
     }
     internal static void CheckMenuFocus(Target t, ControlRef item, CancellationToken ct)
     {

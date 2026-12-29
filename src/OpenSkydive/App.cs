@@ -13,6 +13,7 @@ internal static class App
         var app = new Application();
         if (args is ["--intent-test"]) return Acceptance.IntentTest(app);
         if (args is ["--query-test"]) return Acceptance.QueryTest(app);
+        if (args is ["--activation-test" or "--activation-live"]) return Acceptance.ActivationTest(app, args[0] == "--activation-live");
         if (args is ["--names-test" or "--name-launch-test"]) return Acceptance.Names(app, args[0]);
         if (args is ["--capability-test"]) return Acceptance.Capabilities(app);
         if (args is ["--routing-test"]) return Acceptance.RoutingTest();
