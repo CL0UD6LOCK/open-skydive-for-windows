@@ -49,7 +49,7 @@ public partial class MainWindow
     {
         if (show) Settings.Visibility = Visibility.Collapsed;
         Conversation.Visibility = show ? Visibility.Visible : Visibility.Collapsed;
-        ChatText.Text = show ? "收起" : "对话";
+        ChatText.Text = show ? UiLang.Pick("收起", "Hide") : UiLang.Pick("对话", "Chat");
         if (show) ThreadView.ScrollToEnd();
     }
     void Message(string value, bool user)
@@ -182,7 +182,7 @@ public partial class MainWindow
         var option = await AppCatalog.Alternate(goal, decision ?? new Decision("operate", name), ct);
         if (option != null)
         {
-            Inform($"正在打开 {option.Name} · {option.Source}");
+            Inform(UiLang.Pick($"正在打开 {option.Name} · {option.Source}", $"Opening {option.Name}…"));
             return await option.Open(ct);
         }
         throw new InvalidOperationException("没找到应用，试试其他名称。");

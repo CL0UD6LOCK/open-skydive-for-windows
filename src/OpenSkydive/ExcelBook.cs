@@ -59,8 +59,8 @@ internal sealed record PreparedTable(object?[,] Cells, string Note)
 {
     internal int Rows => Cells.GetLength(0) - 1;
     internal int Columns => Cells.GetLength(1);
-    internal string Report => (Columns == 0 ? "已新建空白 Excel 工作簿，未保存。" :
-        $"已在 Excel 新建表格，核对了 {Rows} 行数据、{Columns} 列，未保存。") +
+    internal string Report => (Columns == 0 ? UiLang.Pick("已新建空白 Excel 工作簿，未保存。", "Created a blank Excel workbook. Unsaved.") :
+        UiLang.Pick($"已在 Excel 新建表格，核对了 {Rows} 行数据、{Columns} 列，未保存。", $"Created an unsaved Excel workbook. Verified {Rows} rows and {Columns} columns.")) +
         (Note.Length == 0 ? "" : "\n" + Note);
 }
 
@@ -114,7 +114,7 @@ internal sealed class ExcelBook : IDisposable
         dynamic header = Keep(sheet.Range["A1", $"{last}1"]);
         if ((double)app.WorksheetFunction.CountA(sheet.UsedRange) != 0)
             throw new InvalidOperationException("新工作表已有数据，未覆盖。");
-        status("Excel · 正在写入 " + grid.Rows + " 行数据");
+        status(UiLang.Pick($"Excel · 正在写入 {grid.Rows} 行数据", $"Excel · Writing {grid.Rows} rows"));
         using var cursor = new TableCursor();
         await cursor.PointAt(target, app, header, ct);
         Guard(ct);
@@ -168,7 +168,7 @@ internal sealed class ExcelBook : IDisposable
             note.RowHeight = 48;
             note.Font.Color = 0x694E35;
         }
-        status("Excel · 正在回读核对");
+        status(UiLang.Pick("Excel · 正在回读核对", "Excel · Verifying data"));
         Guard(ct);
         Verify(grid);
     }

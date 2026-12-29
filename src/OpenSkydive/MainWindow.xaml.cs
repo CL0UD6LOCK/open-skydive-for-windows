@@ -48,6 +48,25 @@ public partial class MainWindow : Window
         InitializeComponent();
         InitApi();
         InitUpdates();
+        LanguageChoice.SelectedIndex = UiLang.English ? 1 : 0;
+        LanguageChoice.SelectionChanged += (_, _) =>
+        {
+            if (LanguageChoice.SelectedIndex < 0) return;
+            var saved = UiLang.Set(LanguageChoice.SelectedIndex == 1, true);
+            EndVoice();
+            StopSpeech();
+            ClearFailure();
+            Notice.Visibility = Visibility.Collapsed;
+            UpdateVisionMode();
+            UpdateSend();
+            UpdateKey(this, new RoutedEventArgs());
+            ChatText.Text = Conversation.IsVisible ? UiLang.Pick("收起","Hide") : UiLang.Pick("对话","Chat");
+            if (!summon) Shortcut.Text = UiLang.Pick("快捷键已被占用，可从任务栏打开","Hotkey unavailable. Open from the taskbar.");
+            if (pendingUpdate == null && checking == null) VersionText.Text = "v" + ReleaseUpdates.Current;
+            if (pendingUpdate != null) VersionText.Text = "v"+pendingUpdate.Value.Info.Version+UiLang.Pick(" · 退出后安装"," · Installs on exit");
+            UpdateButton.Content = pendingUpdate == null ? UiLang.Pick("检查更新","Check for updates") : UiLang.Pick("退出并更新","Quit and update");
+            if (!saved) Inform(UiLang.Pick("无法保存语言设置。","Language changed for this session only."), true);
+        };
         Goal.PreviewMouseLeftButtonDown += (_, _) => PauseForEdit();
         AutoVision.IsChecked = VisionPreference.Enabled;
         UpdateVisionMode();
@@ -55,7 +74,7 @@ public partial class MainWindow : Window
         {
             UpdateVisionMode();
             if (!VisionPreference.Save(AutoVision.IsChecked == true))
-                Inform("无法保存设置，本次选择仅在当前会话生效。", true);
+                Inform(UiLang.Pick("无法保存设置，本次选择仅在当前会话生效。", "Settings could not be saved. Session only."), true);
         };
         SourceInitialized += (_, _) =>
         {
@@ -65,7 +84,7 @@ public partial class MainWindow : Window
             RememberForeground(Native.GetForegroundWindow());
             HwndSource.FromHwnd(hwnd).AddHook(Hotkey);
             summon = Native.RegisterHotKey(hwnd, 101, 0x4003, 32);
-            if (!summon) Shortcut.Text = "快捷键已被占用，可从任务栏打开";
+            if (!summon) Shortcut.Text = UiLang.Pick("快捷键已被占用，可从任务栏打开", "Hotkey unavailable. Open from the taskbar.");
         };
         Loaded += (_, _) =>
         {
@@ -115,7 +134,7 @@ public partial class MainWindow : Window
     {
         pendingChoice = null;
         ClearRevisions();
-        interrupted = "已停止。已执行的操作不会自动撤回。";
+        interrupted = UiLang.Pick("已停止。已执行的操作不会自动撤回。", "Stopped. Actions already taken remain in effect.");
         run?.Cancel();
         if (!Busy) { Inform(interrupted); UpdateSend(); EndVoice(); }
     }
@@ -147,7 +166,7 @@ public partial class MainWindow : Window
     {
         if (p.Y > Header.TranslatePoint(new Point(0, Header.ActualHeight), this).Y + 2) return false;
         for (DependencyObject? node = InputHitTest(p) as DependencyObject; node is Visual; node = VisualTreeHelper.GetParent(node))
-            if (node is System.Windows.Controls.Primitives.ButtonBase or TextBox or PasswordBox or ScrollViewer) return false;
+            if (node is System.Windows.Controls.Primitives.ButtonBase or TextBox or PasswordBox or ComboBox or ScrollViewer) return false;
         return true;
     }
     void DragPanel(object sender, MouseButtonEventArgs e)
@@ -160,8 +179,8 @@ public partial class MainWindow : Window
     void UpdateVisionMode()
     {
         bool auto = AutoVision.IsChecked == true;
-        ModeLabel.Text = auto ? "自动视觉" : "仅控件";
-        ModeLabel.ToolTip = auto ? "自动选窗口，控件不足时向当前服务 发送目标窗口截图。可在设置关闭。" : "自动选窗口，仅使用控件，不发送截图。";
+        ModeLabel.Text = auto ? UiLang.Pick("自动视觉", "Auto vision") : UiLang.Pick("仅控件", "Controls only");
+        ModeLabel.ToolTip = auto ? UiLang.Pick("自动选窗口，控件不足时向当前服务 发送目标窗口截图。可在设置关闭。", "Choose windows automatically. Screenshots may go to the provider when controls are insufficient.") : UiLang.Pick("自动选窗口，仅使用控件，不发送截图。", "Automatic window selection. No screenshots sent.");
     }
     void Settings_Click(object s, RoutedEventArgs e)
     {
@@ -261,10 +280,10 @@ public partial class MainWindow : Window
             pendingChoice = null;
         }
         lastEndpoint = api.BaseUrl;
-        if (goal.Length == 0) { Inform("请输入要执行的任务。", true); return; }
+        if (goal.Length == 0) { Inform(UiLang.Pick("请输入要执行的任务。", "Enter a task first."), true); return; }
         if (!Native.RegisterHotKey(hwnd, 102, 0x4000, 27))
         {
-            Inform("Esc 被其他程序占用，无法启用紧急停止。请释放快捷键。", true); return;
+            Inform(UiLang.Pick("Esc 被其他程序占用，无法启用紧急停止。请释放快捷键。", "Esc is in use by another app. Free it to enable emergency stop."), true); return;
         }
         using var cts = new CancellationTokenSource(TimeSpan.FromSeconds(120));
         run = cts; interrupted = null; Completed = 0;
@@ -276,7 +295,7 @@ public partial class MainWindow : Window
         void Status(string message)
         {
             if (live) { if (!editing) Inform(message); }
-            else hud.Status(Listening ? "听取中  ·  " + message : message);
+            else hud.Status(Listening ? UiLang.Pick("听取中  ·  ", "Listening  ·  ") + message : message);
         }
         var model = new DeepSeek(api.Key, turns, Status, revisions: revisions.ToArray())
         {
@@ -304,7 +323,7 @@ public partial class MainWindow : Window
             if (!agent.ExpectedFocusChange && !cts.IsCancellationRequested && (agent.ActiveTarget ?? target)?.Active == false)
             {
                 if (live && Native.GetForegroundWindow() == hwnd) PauseForEdit();
-                else { interrupted = "已停止，目标窗口失去焦点。"; cts.Cancel(); }
+                else { interrupted = UiLang.Pick("已停止，目标窗口失去焦点。", "Stopped. The target window lost focus."); cts.Cancel(); }
             }
         };
         Settings.Visibility = Visibility.Collapsed;
@@ -320,18 +339,18 @@ public partial class MainWindow : Window
             pendingChoice = null;
             if (pending != null && tabClose == null && web == null)
             {
-                Status("正在核对刚才的候选…");
+                Status(UiLang.Pick("正在核对刚才的候选…", "Checking previous matches…"));
                 var choice = await model.Choose(pending, goal, cts.Token);
                 cts.Token.ThrowIfCancellationRequested();
                 switch (choice.Mode)
                 {
                     case "cancel":
-                        Reply(goal, "已取消，没有关闭任何标签页。");
+                        Reply(goal, UiLang.Pick("已取消，没有关闭任何标签页。", "Cancelled. No tabs closed."));
                         return;
                     case "new":
                         break;
                     case "clarify":
-                        if (pending.Expired) throw new InvalidOperationException("上次的候选已过期，未操作。");
+                        if (pending.Expired) throw new InvalidOperationException(UiLang.Pick("上次的候选已过期，未操作。", "Previous matches expired. No action taken."));
                         pendingChoice = pending;
                         Reply(goal, pending.Question);
                         return;
@@ -350,7 +369,7 @@ public partial class MainWindow : Window
             else if (web != null)
             {
                 var address = webFixture ?? web.Address;
-                Inform("正在启动浏览器…");
+                Inform(UiLang.Pick("正在启动浏览器…", "Starting browser…"));
                 var fixtureDir = webFixture == null ? null : Path.GetDirectoryName(webFixture.LocalPath);
                 target = await Browser.Launch(address, cts.Token, fixtureDir == null ? null : Path.Combine(fixtureDir, "profile"),
                     web.Preferred, Path.GetFileName(fixtureDir));
@@ -366,7 +385,7 @@ public partial class MainWindow : Window
             }
             else if (automatic)
             {
-                Inform("正在思考…");
+                Inform(UiLang.Pick("正在思考…", "Thinking…"));
                 PackagedApps.Warm();
                 var options = await Task.Run(() => AppCatalog.Discover(goal, cts.Token), cts.Token);
                 var decision = await model.Decide(goal, cts.Token, options);
@@ -381,28 +400,28 @@ public partial class MainWindow : Window
                 if (DesktopImage.Requested(goal, decision))
                 {
                     if (decision.Stages is { Length: > 0 })
-                        throw new InvalidOperationException("请将截图插入文档作为一次独立操作。");
-                    Status("正在截取桌面 · 图片仅在本机处理");
+                        throw new InvalidOperationException(UiLang.Pick("请将截图插入文档作为一次独立操作。", "Request screenshot insertion as a separate task."));
+                    Status(UiLang.Pick("正在截取桌面 · 图片仅在本机处理", "Capturing desktop locally…"));
                     agent.UseDesktopImage(await CaptureDesktop(cts.Token));
                     AddCaptureCard((BitmapSource)CaptureThumb.Source);
                 }
                 else if (decision.Mode == "operate" && decision.InsertDesktopImage)
-                    throw new InvalidOperationException("未确认需要截取整个桌面，未截图。");
+                    throw new InvalidOperationException(UiLang.Pick("未确认需要截取整个桌面，未截图。", "Full desktop capture was not requested. No screenshot taken."));
                 if (decision.Mode == "unsupported")
                     throw new InvalidOperationException(string.IsNullOrWhiteSpace(decision.Answer)
-                        ? "暂不支持这个操作，请换个说法。" : decision.Answer);
+                        ? UiLang.Pick("暂不支持这个操作，请换个说法。", "Unsupported action. Try rephrasing.") : decision.Answer);
                 if (decision.Mode == "reply" && !string.IsNullOrWhiteSpace(decision.Answer))
                 {
                     Reply(goal, decision.Answer);
                     return;
                 }
-                Inform("正在定位应用…");
+                Inform(UiLang.Pick("正在定位应用…", "Finding the app…"));
                 if (decision.Mode == "table" && string.Equals(decision.App, "excel", StringComparison.OrdinalIgnoreCase))
                 {
                     tableTask = true;
-                    Inform("正在整理表格数据…");
+                    Inform(UiLang.Pick("正在整理表格数据…", "Preparing data…"));
                     var grid = (await model.Table(goal, cts.Token)).Prepare();
-                    Inform("正在新建 Excel 工作簿…");
+                    Inform(UiLang.Pick("正在新建 Excel 工作簿…", "Creating Excel workbook…"));
                     using var book = new ExcelBook();
                     target = await book.Open(cts.Token);
                     if (!live) Hide();
@@ -412,7 +431,7 @@ public partial class MainWindow : Window
                     previous = target;
                     previousBrowser = null;
                     Reply(goal, grid.Report);
-                    hud.Status("Excel 已核对 · 未保存");
+                    hud.Status(UiLang.Pick("Excel 已核对 · 未保存", "Excel verified · Unsaved"));
                     await Task.Delay(700);
                     if (!live && target.Active)
                     {
@@ -442,9 +461,9 @@ public partial class MainWindow : Window
                 {
                     if (!Uri.TryCreate("https://" + decision.App + "/", UriKind.Absolute, out var address) ||
                         !Browser.PublicHttps(address) || address.Host != decision.App)
-                        throw new InvalidOperationException("没有确认网站地址，请提供网址。");
+                        throw new InvalidOperationException(UiLang.Pick("没有确认网站地址，请提供网址。", "Please provide the website URL."));
                     var kind = Destination.Requested(goal) ?? Browser.DefaultKind();
-                    Inform($"正在用 {kind} 打开 {address.Host}…");
+                    Inform(UiLang.Pick($"正在用 {kind} 打开 {address.Host}…", $"Opening {address.Host} in {kind}…"));
                     web = new Destination(address, decision.OpenOnly, kind);
                     target = await Browser.Launch(address, cts.Token, preferred: kind);
                     browser = new Browser(address);
@@ -461,7 +480,7 @@ public partial class MainWindow : Window
                     }
                     else if (AppCatalog.Select(options, decision) is { } option)
                     {
-                        Inform($"正在打开 {option.Name} · {option.Source}");
+                        Inform(UiLang.Pick($"正在打开 {option.Name} · {option.Source}", $"Opening {option.Name}…"));
                         target = await option.Open(cts.Token);
                         opened = option;
                     }
@@ -470,10 +489,10 @@ public partial class MainWindow : Window
                 }
             }
             cts.Token.ThrowIfCancellationRequested();
-            if (target == null) throw new InvalidOperationException("找不到目标。");
+            if (target == null) throw new InvalidOperationException(UiLang.Pick("找不到目标。", "Target not found."));
             if (stages is [{ Op: "minimize" }] && Native.Pid(target.Handle) == target.Pid && Native.IsIconic(target.Handle))
             {
-                Reply(goal, "窗口已经最小化。");
+                Reply(goal, UiLang.Pick("窗口已经最小化。", "The window is already minimized."));
                 return;
             }
             if (openOnly && web == null)
@@ -481,10 +500,10 @@ public partial class MainWindow : Window
                 await target.Activate(cts.Token);
                 previous = target;
                 previousBrowser = null;
-                Reply(goal, "已打开 " + (opened?.Name ?? target.Process) + "。");
+                Reply(goal, UiLang.Pick("已打开 ", "Opened ") + (opened?.Name ?? target.Process) + UiLang.Pick("。", "."));
                 return;
             }
-            Inform("正在操作 " + target.Process + "…");
+            Inform(UiLang.Pick("正在操作 ", "Working in ") + target.Process + "…");
             if (command != null) TestImageTarget = target;
             await target.Activate(cts.Token);
             if (!live) Hide();
@@ -497,16 +516,16 @@ public partial class MainWindow : Window
             if (!openOnly) await agent.Run(target, goal, cts.Token, browser, opened, tabClose, stages);
             monitor.Stop();
             target = agent.ActiveTarget ?? target;
-            var report = $"已执行 {agent.Count} 步   ·   {watch.Elapsed.TotalSeconds:0.0} 秒";
-            if (agent.VisualRounds > 0) report += $"   ·   看图 {agent.VisualRounds} 次";
+            var report = UiLang.Pick($"已执行 {agent.Count} 步   ·   {watch.Elapsed.TotalSeconds:0.0} 秒", $"Actions taken: {agent.Count}   ·   {watch.Elapsed.TotalSeconds:0.0} s");
+            if (agent.VisualRounds > 0) report += UiLang.Pick($"   ·   看图 {agent.VisualRounds} 次", $"   ·   Visual checks: {agent.VisualRounds}");
             previous = target;
             previousBrowser = target.Handle == currentBrowserHandle ? browser : null;
-            var summary = openOnly ? "已打开 " + (web?.Address?.Host ?? target.Process) : agent.Outcome ?? agent.CalculationReport ?? "已操作 " + target.Process;
+            var summary = openOnly ? UiLang.Pick("已打开 ", "Opened ") + (web?.Address?.Host ?? target.Process) : agent.Outcome ?? agent.CalculationReport ?? UiLang.Pick("已操作 ", "Used ") + target.Process;
             if (agent.Outcome == null && agent.CalculationReport != null && target.Process.Equals("Notepad", StringComparison.OrdinalIgnoreCase) && agent.DidWrite)
-                summary += "\n已写入记事本";
+                summary += UiLang.Pick("\n已写入记事本", "\nWritten to Notepad");
             Reply(goal, openOnly ? summary : summary + "\n" + report);
             if (!live) { hud.Status(openOnly ? summary : report); await Task.Delay(850); }
-            if (!live && web != null && target.Active && !(agent.Outcome?.Contains("未能") ?? false))
+            if (!live && web != null && target.Active && !(agent.Outcome?.Contains(UiLang.Pick("未能", "unverified")) ?? false))
             {
                 ShowActivated = false; WindowState = WindowState.Minimized; Show(); ShowActivated = true;
             }
@@ -521,23 +540,24 @@ public partial class MainWindow : Window
             if (command != null) TestError = ex;
             var reason = ex switch
             {
-                OperationCanceledException => interrupted ?? (cts.IsCancellationRequested ? "连续 120 秒未核实新进展，已停止。" : "已停止当前操作。"),
-                System.Runtime.InteropServices.COMException when tableTask => "Excel 无法完成操作，请检查是否有弹窗或正在编辑的单元格。",
-                TimeoutException => "等待窗口响应超时，请检查界面，未重复派发操作。",
-                JsonException => "模型返回格式不正确，请简化指令。",
-                System.Net.Http.HttpRequestException => "无法连接模型，请检查地址和网络。",
-                System.Windows.Automation.ElementNotAvailableException => "控件已改变，请重新下达指令。",
-                _ => ex.Message
+                OperationCanceledException => interrupted ?? (cts.IsCancellationRequested ? UiLang.Pick("连续 120 秒未核实新进展，已停止。", "Stopped after 120 seconds without verified progress.") : UiLang.Pick("已停止当前操作。", "Task stopped.")),
+                System.Runtime.InteropServices.COMException when tableTask => UiLang.Pick("Excel 无法完成操作，请检查是否有弹窗或正在编辑的单元格。", "Check Excel for a dialog or a cell in edit mode."),
+                TimeoutException => UiLang.Pick("等待窗口响应超时，请检查界面，未重复派发操作。", "Window timed out. Check the result before retrying."),
+                JsonException => UiLang.Pick("模型返回格式不正确，请简化指令。", "Invalid model response. Check JSON support or simplify your request."),
+                System.Net.Http.HttpRequestException => UiLang.Pick("无法连接模型，请检查地址和网络。", "Cannot connect to model. Check URL and network."),
+                System.Windows.Automation.ElementNotAvailableException => UiLang.Pick("控件已改变，请重新下达指令。", "The control changed. Try again."),
+                _ => UiLang.Diagnostic(ex.Message)
             };
-            var progress = tableTask ? (target == null ? "" : "（已新建工作簿，未自动保存，请检查表内内容。）")
+            var progress = tableTask ? (target == null ? "" : UiLang.Pick("（已新建工作簿，未自动保存，请检查表内内容。）", " Check the new unsaved workbook."))
                 : browser != null && target != null
-                ? $"（已打开浏览器，已执行 {agent.Count} 步页面操作）"
-                : $"（已执行 {agent.Count} 步）";
-            var summary = agent.Progress.Length > 0 ? reason + " 部分操作可能已执行，请先核实。" :
-                agent.Count > 0 ? reason + $"（已执行 {agent.Count} 步）" : reason;
+                ? UiLang.Pick($"（已打开浏览器，已执行 {agent.Count} 步页面操作）", $" Browser opened. Page actions: {agent.Count}.")
+                : UiLang.Pick($"（已执行 {agent.Count} 步）", $" Actions taken: {agent.Count}.");
+            var summary = agent.Progress.Length > 0 ? reason + UiLang.Pick(" 部分操作可能已执行，请先核实。", " Check the result before retrying.") :
+                agent.Count > 0 ? reason + UiLang.Pick($"（已执行 {agent.Count} 步）", $" Actions taken: {agent.Count}.") : reason;
             if (!editing && !cts.IsCancellationRequested)
                 RememberTurn(goal, $"任务未完成，已派发 {agent.Count} 步。不要重放上次操作。");
-            Inform(reason + progress + agent.Progress, true, summary);
+            var details = UiLang.English && ex.Message != reason ? "\n" + ex.Message : "";
+            Inform(reason + progress + agent.Progress + details, true, summary);
         }
         finally
         {

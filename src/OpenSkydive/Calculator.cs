@@ -22,12 +22,43 @@ internal sealed record Calculation(string Left, char Operator, string Right, int
         '+' or '加' => '+', '-' or '减' => '-', '乘' or '*' or '×' or 'x' or 'X' => '×', _ => '÷'
     };
     static readonly Regex Precision = new(@"(?:小数点?后?(?:保留|取)?\s*(?<places>[0-9]+|[零一二两三四五六七八九十])\s*位|(?:保留|精确到|取)?\s*(?<places>[0-9]+|[零一二两三四五六七八九十])\s*位\s*小数|(?:保留|精确到)\s*(?<places>[0-9]+|[零一二两三四五六七八九十])\s*位)");
+    // Normalize only the arithmetic copy. Window names and text payloads keep their original spelling.
+    static string EnglishOperators(string text)
+    {
+        if (!Regex.IsMatch(text, @"(?i)\b(?:calculator|multiply|divide|subtract|sqrt|square root|plus|minus|times|add|by|decimal|decimals)\b")) return text;
+        text = Regex.Replace(text, $@"(?i)\b(multiply|divide|add|subtract)\s+({Number})\s+(by|and|to|from)\s+({Number})\b", m =>
+        {
+            var a = m.Groups[2].Value;
+            var b = m.Groups[4].Value;
+            return (m.Groups[1].Value.ToLowerInvariant(), m.Groups[3].Value.ToLowerInvariant()) switch
+            {
+                ("multiply", "by") => a+"×"+b,
+                ("divide", "by") => a+"÷"+b,
+                ("subtract", "from") => b+"-"+a,
+                ("add", "and" or "to") => a+"+"+b,
+                _ => m.Value
+            };
+        });
+        text = Regex.Replace(text, @"(?i)\b(?:square root of|sqrt)\b", "√");
+        text = Regex.Replace(text, @"(?i)\b(?:(?:and\s+)?then\s+)?(multiplied by|times|divided by|plus|minus|multiply by|divide by)\b", m =>
+            (m.Value.Contains("then", StringComparison.OrdinalIgnoreCase) ? "然后" : "") +
+            (m.Groups[1].Value.ToLowerInvariant() switch
+            {
+                "plus" => "+", "minus" => "-", "divided by" or "divide by" => "÷", _ => "×"
+            }));
+        return Regex.Replace(text, @"(?i)\b(\d+|zero|" + UiLang.CardinalWords + @")\s+decimal(?:\s+places?|s)?\b", m =>
+        {
+            string value = m.Groups[1].Value.ToLowerInvariant();
+            return (char.IsDigit(value[0]) ? value : (UiLang.Cardinal(value) ?? 0).ToString()) + "位小数";
+        });
+    }
     public static Calculation? Parse(string goal, bool selected)
     {
         var text = goal.Normalize(System.Text.NormalizationForm.FormKC).Replace('−', '-');
         bool explicitTool = Regex.IsMatch(text, @"计算器|\bcalculator\b", RegexOptions.IgnoreCase);
         if (!selected && !explicitTool) return null;
-        if (Regex.IsMatch(text, @"(?:不用|不要用|无需使用|不要使用)计算器")) return null;
+        if (Regex.IsMatch(text, @"(?i)(?:不用|不要用|无需使用|不要使用)计算器|\b(?:without|do not use|don.t use)\s+(?:the\s+)?calculator\b")) return null;
+        text = EnglishOperators(text);
         var root = Root.Match(text);
         var matches = Expression.Matches(text);
         if (!root.Success && matches.Count == 0 && !text.Contains("小数") && !Regex.IsMatch(text, "算[一下出]*[0-9]|开方|根号|平方根")) return null;
@@ -57,7 +88,7 @@ internal sealed record Calculation(string Left, char Operator, string Right, int
             end += next.Length;
         }
         var suffix = text[end..];
-        if (Regex.IsMatch(suffix, @"^\s*(?:,\d|[.)])|^" + Connector + @"(?:[+\-*/×÷^%xX]|[乘除]|[加减](?!上当前)|平方|次方|开方)"))
+        if (Regex.IsMatch(suffix, @"^\s*(?:,\d|\.(?!\s|$)|\))|^" + Connector + @"(?:[+\-*/×÷^%xX]|[乘除]|[加减](?!上当前)|平方|次方|开方)"))
             throw new InvalidOperationException(hint);
         var extra = Regex.Match(suffix, @"(?:同时|接着|最后|然后|再|并且|并|[。;,])\s*(?:在后面|在末尾|加上|附上|补充|输出|追加|换行|写上|写出|列出|加上当前).*", RegexOptions.Singleline);
         var main = extra.Success ? text[..(end + extra.Index)] : text;
@@ -73,8 +104,8 @@ internal sealed record Calculation(string Left, char Operator, string Right, int
             if (places is < 0 or > 12) throw new InvalidOperationException("可保留 0 到 12 位小数。");
         }
         else if (text.Contains("小数") || text.Contains("保留")) throw new InvalidOperationException("请明确小数位数，例如「保留 3 位小数」。");
-        bool write = Regex.IsMatch(text, "输入|写入|写回|写到|写进|填入|填写|追加|粘贴|输出到|记录到|放到|打到|复制到|记事本|练习场");
-        return new(a, op, b, places, write, Regex.IsMatch(main, "末尾|追加|最后面|结尾"), extra.Value) { More = more.ToArray() };
+        bool write = Regex.IsMatch(text, @"(?i)输入|写入|写回|写到|写进|填入|填写|追加|粘贴|输出到|记录到|放到|打到|复制到|记事本|练习场|\b(?:write|type|insert|paste|put|append|notepad)\b");
+        return new(a, op, b, places, write, Regex.IsMatch(main, @"(?i)末尾|追加|最后面|结尾|\b(?:append|at the end)\b"), extra.Value) { More = more.ToArray() };
     }
     public string Format(decimal value) => Places is int p ?
         Math.Round(value, p, MidpointRounding.AwayFromZero).ToString("F" + p, CultureInfo.InvariantCulture) :
@@ -173,7 +204,7 @@ internal static class Calculator
         var keys = task.Buttons().Prepend("clearButton").ToArray();
         if (!buttons.ContainsKey("percentButton") || keys.Any(k => !buttons.ContainsKey(k)))
             throw new InvalidOperationException("请把 Windows 计算器切换到标准模式，确保按键可见。");
-        status("计算器 · " + task.Formula);
+        status(UiLang.Pick("计算器 · ", "Calculator · ") + task.Formula);
         decimal left = decimal.Parse(task.Left, CultureInfo.InvariantCulture);
         var (op, right) = (task.Operator, task.Right);
         int stage = 0;

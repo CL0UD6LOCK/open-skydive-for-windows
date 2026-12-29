@@ -56,56 +56,63 @@
               <StackPanel Orientation="Horizontal" VerticalAlignment="Center">
                 <TextBlock Text="OpenSkydive" FontWeight="SemiBold" FontFamily="Segoe UI" FontSize="16"/>
                 <Ellipse x:Name="Dot" Width="7" Height="7" Margin="14,2,5,0"/>
-                <TextBlock x:Name="ApiLabel" Text="模型服务" MaxWidth="215" TextTrimming="CharacterEllipsis" FontSize="12" VerticalAlignment="Center"/>
+                <TextBlock x:Name="ApiLabel" Text="{DynamicResource UiModel}" MaxWidth="215" TextTrimming="CharacterEllipsis" FontSize="12" VerticalAlignment="Center"/>
               </StackPanel>
-              <Button Style="{StaticResource Icon}" Content="&#xE70E;" HorizontalAlignment="Right" Click="Settings_Click" ToolTip="收起设置"/>
+              <Button Style="{StaticResource Icon}" Content="&#xE70E;" HorizontalAlignment="Right" Click="Settings_Click" ToolTip="{DynamicResource UiCollapseSettings}"/>
             </Grid>
-            <DockPanel Margin="0,5,0,5">
-              <Button DockPanel.Dock="Right" x:Name="DiscoverButton" Click="DetectLocal" Content="查找本机模型" Foreground="#2058D5" Margin="10,0,0,0"/>
-              <ComboBox x:Name="Service" SelectionChanged="ChangeService" Padding="7,5" AutomationProperties.Name="API 服务">
-                <ComboBoxItem Content="DeepSeek"/>
-                <ComboBoxItem Content="OpenAI"/>
-                <ComboBoxItem Content="OpenAI 兼容服务 / 本机"/>
+            <DockPanel Margin="0,3,0,5">
+              <TextBlock Text="语言 / Language" VerticalAlignment="Center" Width="134" FontSize="13"/>
+              <ComboBox x:Name="LanguageChoice" AutomationProperties.Name="语言 / Language" Padding="7,4">
+                <ComboBoxItem Content="简体中文"/>
+                <ComboBoxItem Content="English"/>
               </ComboBox>
             </DockPanel>
-            <TextBox x:Name="BaseUrl" Visibility="Collapsed" ToolTip="Base URL，通常以 /v1 结尾" AutomationProperties.Name="Base URL" Padding="7,5" Margin="0,0,0,6" TextChanged="ChangeUrl" MaxLength="500"/>
+            <DockPanel Margin="0,5,0,5">
+              <Button DockPanel.Dock="Right" x:Name="DiscoverButton" Click="DetectLocal" Content="{DynamicResource UiFindLocal}" Foreground="#2058D5" Margin="10,0,0,0"/>
+              <ComboBox x:Name="Service" SelectionChanged="ChangeService" Padding="7,5" AutomationProperties.Name="{DynamicResource UiService}">
+                <ComboBoxItem Content="DeepSeek"/>
+                <ComboBoxItem Content="OpenAI"/>
+                <ComboBoxItem Content="{DynamicResource UiCompatible}"/>
+              </ComboBox>
+            </DockPanel>
+            <TextBox x:Name="BaseUrl" Visibility="Collapsed" ToolTip="{DynamicResource UiUrlHelp}" AutomationProperties.Name="Base URL" Padding="7,5" Margin="0,0,0,6" TextChanged="ChangeUrl" MaxLength="500"/>
             <DockPanel Margin="0,0,0,5">
-              <TextBlock Width="64" VerticalAlignment="Center" Text="模型 ID" FontSize="12"/>
-              <ComboBox x:Name="ModelName" IsEditable="True" IsTextSearchEnabled="False" Padding="6,4" AutomationProperties.Name="模型 ID"/>
+              <TextBlock Width="64" VerticalAlignment="Center" Text="{DynamicResource UiModelId}" FontSize="12"/>
+              <ComboBox x:Name="ModelName" IsEditable="True" IsTextSearchEnabled="False" Padding="6,4" AutomationProperties.Name="{DynamicResource UiModelId}"/>
             </DockPanel>
             <TextBlock Text="API Key" FontSize="12" Margin="0,0,0,3"/>
             <PasswordBox x:Name="Password" Padding="8,5" BorderBrush="#CBD7EE" MaxLength="256" PasswordChanged="UpdateKey"/>
             <TextBlock x:Name="KeyHint" Margin="0,5,0,3" FontSize="11" Foreground="#536B89" TextWrapping="Wrap"/>
             <StackPanel Orientation="Horizontal" Margin="0,0,0,7">
-              <Button x:Name="Ping" Click="CheckApi" Content="测试连接" ToolTip="发送一条简短的 JSON 测试请求，可能计费" Foreground="#215DDC"/>
-              <Button Click="SaveApi" Content="保存到本机" ToolTip="将当前配置和密钥用 Windows 用户账户加密保存" Foreground="#215DDC"/>
-              <Button Click="ForgetApi" Content="清除保存" Foreground="#536B89"/>
+              <Button x:Name="Ping" Click="CheckApi" Content="{DynamicResource UiTest}" ToolTip="{DynamicResource UiTestHelp}" Foreground="#215DDC"/>
+              <Button Click="SaveApi" Content="{DynamicResource UiSaveProfile}" ToolTip="{DynamicResource UiSaveHelp}" Foreground="#215DDC"/>
+              <Button Click="ForgetApi" Content="{DynamicResource UiClearProfile}" Foreground="#536B89"/>
             </StackPanel>
-            <CheckBox x:Name="AutoVision" Content="控件不足时自动看图" FontSize="13" Margin="0,1,0,8" IsChecked="True"/>
-            <CheckBox x:Name="HideDuringControl" Content="操作期间隐藏浮窗" FontSize="13" Margin="0,1,0,8"
-                ToolTip="默认仅在挡住操作点时让开。开启后按 Ctrl + Alt + Space 可暂停并唤回。语音监听时保留浮窗。"/>
-            <CheckBox x:Name="UseSystemMouse" Content="系统鼠标兼容模式 · 双击、右键、滚轮和拖动" FontSize="13" Margin="0,1,0,8"
-                ToolTip="临时移动主鼠标，正常结束后归位。手动移动或按 Esc 会打断。"/>
-            <CheckBox x:Name="ReadAloud" Content="朗读语音提问的回复" IsChecked="True" FontSize="13"/>
-            <Button Click="EditMemory" Content="管理记忆   ·   偏好与别称" HorizontalAlignment="Left" Foreground="#235DD5" Margin="0,8,0,0"/>
-            <TextBlock Margin="0,6,0,0" Text="听写在本机完成。当前服务会收到近期对话、已启用的记忆和控件信息。自动视觉可能发送目标窗口截图。" TextWrapping="Wrap" Foreground="#536B89" FontSize="11"/>
+            <CheckBox x:Name="AutoVision" Content="{DynamicResource UiVision}" FontSize="13" Margin="0,1,0,8" IsChecked="True"/>
+            <CheckBox x:Name="HideDuringControl" Content="{DynamicResource UiHide}" FontSize="13" Margin="0,1,0,8"
+                ToolTip="{DynamicResource UiHideHelp}"/>
+            <CheckBox x:Name="UseSystemMouse" Content="{DynamicResource UiSystemMouse}" FontSize="13" Margin="0,1,0,8"
+                ToolTip="{DynamicResource UiMouseHelp}"/>
+            <CheckBox x:Name="ReadAloud" Content="{DynamicResource UiAloud}" IsChecked="True" FontSize="13"/>
+            <Button Click="EditMemory" Content="{DynamicResource UiManage}" HorizontalAlignment="Left" Foreground="#235DD5" Margin="0,8,0,0"/>
+            <TextBlock Margin="0,6,0,0" Text="{DynamicResource UiPrivacy}" TextWrapping="Wrap" Foreground="#536B89" FontSize="11"/>
             <DockPanel x:Name="Updates" Margin="0,5,0,0">
-              <CheckBox x:Name="AutoUpdate" Content="自动更新" VerticalAlignment="Center" FontSize="12" ToolTip="后台检查并下载正式版，退出时安装。"/>
-              <Button x:Name="UpdateButton" Content="检查更新" DockPanel.Dock="Right" Foreground="#215DDC"/>
+              <CheckBox x:Name="AutoUpdate" Content="{DynamicResource UiAutoUpdate}" VerticalAlignment="Center" FontSize="12" ToolTip="{DynamicResource UiUpdatesHelp}"/>
+              <Button x:Name="UpdateButton" Content="{DynamicResource UiCheck}" DockPanel.Dock="Right" Foreground="#215DDC"/>
               <TextBlock x:Name="VersionText" FontSize="11" VerticalAlignment="Center" TextAlignment="Center" Foreground="#536B89"/>
             </DockPanel>
-            <TextBlock x:Name="Shortcut" Text="Ctrl + Alt + Space  唤出或收起     ·     Esc  停止" Margin="0,10,0,0" FontSize="12" Foreground="#315EAD"/>
+            <TextBlock x:Name="Shortcut" Text="{DynamicResource UiShortcuts}" Margin="0,10,0,0" FontSize="12" Foreground="#315EAD"/>
           </StackPanel>
         </Border>
         <StackPanel x:Name="Conversation" Visibility="Collapsed" Margin="4,1,4,8">
           <Grid Margin="5,0,2,6">
-            <TextBlock Text="对话" FontSize="15" FontWeight="SemiBold" VerticalAlignment="Center"/>
+            <TextBlock Text="{DynamicResource UiChat}" FontSize="15" FontWeight="SemiBold" VerticalAlignment="Center"/>
             <StackPanel HorizontalAlignment="Right" Orientation="Horizontal">
-              <Button Click="ResetChat" Content="新对话" Foreground="#1F5BCD" ToolTip="清空本次对话"/>
-              <Button Style="{StaticResource Icon}" Click="Chat_Click" Content="&#xE70E;" ToolTip="收起对话"/>
+              <Button Click="ResetChat" Content="{DynamicResource UiNew}" Foreground="#1F5BCD" ToolTip="{DynamicResource UiClearHelp}"/>
+              <Button Style="{StaticResource Icon}" Click="Chat_Click" Content="&#xE70E;" ToolTip="{DynamicResource UiCollapse}"/>
             </StackPanel>
           </Grid>
-          <TextBlock x:Name="Empty" Text="还没有对话" TextAlignment="Center" Margin="0,18,0,24" Foreground="#657B9C"/>
+          <TextBlock x:Name="Empty" Text="{DynamicResource UiEmpty}" TextAlignment="Center" Margin="0,18,0,24" Foreground="#657B9C"/>
           <ScrollViewer x:Name="ThreadView" MaxHeight="240" Visibility="Collapsed" VerticalScrollBarVisibility="Auto" HorizontalScrollBarVisibility="Disabled">
             <StackPanel x:Name="Messages"/>
           </ScrollViewer>
@@ -126,14 +133,14 @@
                   </Image.Style>
                 </Image>
                 <Canvas x:Name="FailureIcon" Width="24" Height="24" Margin="4,0,4,0" VerticalAlignment="Center"
-                        Visibility="Collapsed" IsHitTestVisible="False" AutomationProperties.Name="操作异常">
+                        Visibility="Collapsed" IsHitTestVisible="False" AutomationProperties.Name="{DynamicResource UiIssue}">
                   <Canvas.Effect><DropShadowEffect Color="#805000" BlurRadius="2.5" ShadowDepth="0.65" Direction="270" Opacity=".4"/></Canvas.Effect>
                   <Path Stroke="#FFBD00" StrokeThickness="2.1" StrokeLineJoin="Round"
                         Data="M10.25,4.05 C11.03,2.7 12.97,2.7 13.75,4.05 L22.1,18.4 C22.86,19.74 21.91,21.4 20.36,21.4 H3.64 C2.09,21.4 1.14,19.74 1.9,18.4 Z"/>
                   <Path Stroke="#FFBD00" StrokeThickness="2.25" StrokeStartLineCap="Round" StrokeEndLineCap="Round" Data="M12,9 L12,13.4"/>
                   <Ellipse Fill="#FFBD00" Width="2.5" Height="2.5" Canvas.Left="10.75" Canvas.Top="16"/>
                 </Canvas>
-                <TextBox x:Name="Goal" Grid.Column="1" MinHeight="28" MaxHeight="116" Padding="0,2" VerticalContentAlignment="Center" FontSize="17" Foreground="#081B35" Background="Transparent" BorderThickness="0" TextWrapping="Wrap" VerticalScrollBarVisibility="Auto" AcceptsReturn="True" MaxLength="1800" TextChanged="GoalChanged" AutomationProperties.Name="指令或问题">
+                <TextBox x:Name="Goal" Grid.Column="1" MinHeight="28" MaxHeight="116" Padding="0,2" VerticalContentAlignment="Center" FontSize="17" Foreground="#081B35" Background="Transparent" BorderThickness="0" TextWrapping="Wrap" VerticalScrollBarVisibility="Auto" AcceptsReturn="True" MaxLength="1800" TextChanged="GoalChanged" AutomationProperties.Name="{DynamicResource UiPrompt}">
                   <TextBox.Style>
                     <Style TargetType="TextBox">
                       <Setter Property="CaretBrush" Value="#165AEE"/>
@@ -150,7 +157,7 @@
                   </TextBox.Style>
                 </TextBox>
                 <TextBlock x:Name="Hint" Grid.Column="1" FontSize="16" Margin="5,0,0,0" VerticalAlignment="Center"
-                           TextWrapping="Wrap" TextTrimming="CharacterEllipsis" MaxHeight="76" Text="想让我做什么？" IsHitTestVisible="False">
+                           TextWrapping="Wrap" TextTrimming="CharacterEllipsis" MaxHeight="76" Text="{DynamicResource UiHint}" IsHitTestVisible="False">
                   <TextBlock.Style>
                     <Style TargetType="TextBlock">
                       <Setter Property="Foreground" Value="#818995"/>
@@ -164,17 +171,17 @@
                 </TextBlock>
               </Grid>
               <StackPanel Orientation="Horizontal" Grid.Column="1" VerticalAlignment="Center">
-                <Button x:Name="More" ToolTip="对话、设置与窗口选项" AutomationProperties.Name="更多选项" Width="32" Height="34" Padding="5" Margin="0,0,5,0" Click="More_Click">
+                <Button x:Name="More" ToolTip="{DynamicResource UiMenuHelp}" AutomationProperties.Name="{DynamicResource UiMore}" Width="32" Height="34" Padding="5" Margin="0,0,5,0" Click="More_Click">
                   <StackPanel Orientation="Horizontal">
                     <Ellipse Width="3.6" Height="3.6" Fill="#18365C"/>
                     <Ellipse Width="3.6" Height="3.6" Fill="#18365C" Margin="3,0"/>
                     <Ellipse Width="3.6" Height="3.6" Fill="#18365C"/>
                   </StackPanel>
                 </Button>
-                <Button x:Name="Mic" Width="36" Height="36" Padding="6" Click="Voice_Click" ToolTip="语音输入  ·  Ctrl + M" AutomationProperties.Name="语音输入" Foreground="#255DE2" Background="#A5FFFFFF">
+                <Button x:Name="Mic" Width="36" Height="36" Padding="6" Click="Voice_Click" ToolTip="{DynamicResource UiVoiceHelp}" AutomationProperties.Name="{DynamicResource UiVoice}" Foreground="#255DE2" Background="#A5FFFFFF">
                   <Path x:Name="MicIcon" Stroke="{Binding Foreground,ElementName=Mic}" StrokeThickness="1.75" StrokeStartLineCap="Round" StrokeEndLineCap="Round" Data="M9,1 A3.25,3.25 0 0 0 5.75,4.25 L5.75,9 A3.25,3.25 0 0 0 12.25,9 L12.25,4.25 A3.25,3.25 0 0 0 9,1 M2.5,8.5 A6.5,6.5 0 0 0 15.5,8.5 M9,15 L9,18 M6.5,18 L11.5,18" Stretch="Uniform" Width="16" Height="20"/>
                 </Button>
-                <Button x:Name="Send" Width="40" Height="40" Margin="7,0,0,0" Background="{StaticResource Blue}" Foreground="White" Padding="6" Click="Run_Click" ToolTip="发送  ·  Enter    换行  ·  Shift + Enter" AutomationProperties.Name="发送">
+                <Button x:Name="Send" Width="40" Height="40" Margin="7,0,0,0" Background="{StaticResource Blue}" Foreground="White" Padding="6" Click="Run_Click" ToolTip="{DynamicResource UiSendHelp}" AutomationProperties.Name="{DynamicResource UiSend}">
                   <Button.Effect><DropShadowEffect Color="#345FED" ShadowDepth="2" BlurRadius="7" Opacity=".38" Direction="270"/></Button.Effect>
                   <Grid>
                     <Path x:Name="Up" Data="M1,8 L8,1 L15,8 M8,1 L8,17" Stroke="White" StrokeLineJoin="Round" StrokeThickness="2" StrokeStartLineCap="Round" StrokeEndLineCap="Round"/>
@@ -189,20 +196,20 @@
           <StackPanel Orientation="Horizontal" VerticalAlignment="Center" Margin="9,0,0,0" HorizontalAlignment="Left">
             <Path Width="14" Height="14" Stretch="Uniform" Stroke="#3A6BCD" StrokeThickness="1.45" StrokeStartLineCap="Round" StrokeEndLineCap="Round" StrokeLineJoin="Round"
                   Data="M5,1 H2 Q1,1 1,2 V5 M11,1 H14 Q15,1 15,2 V5 M1,11 V14 Q1,15 2,15 H5 M15,11 V14 Q15,15 14,15 H11 M5,8 A3,3 0 1 1 11,8 A3,3 0 1 1 5,8"/>
-            <TextBlock x:Name="ModeLabel" Text="自动视觉" Foreground="#395C94" Margin="7,0,0,0" FontSize="12" VerticalAlignment="Center"
-                       ToolTip="自动定位窗口，控件不足时才向当前服务 发送目标窗口截图。可在设置关闭。"/>
+            <TextBlock x:Name="ModeLabel" Text="{DynamicResource UiAutoVision}" Foreground="#395C94" Margin="7,0,0,0" FontSize="12" VerticalAlignment="Center"
+                       ToolTip="{DynamicResource UiVisionHelp}"/>
           </StackPanel>
           <StackPanel Orientation="Horizontal" HorizontalAlignment="Right">
-            <Button Click="Chat_Click" x:Name="ChatButton" ToolTip="对话记录  ·  Ctrl + H">
+            <Button Click="Chat_Click" x:Name="ChatButton" ToolTip="{DynamicResource UiChatHelp}">
               <StackPanel Orientation="Horizontal">
                 <TextBlock Text="&#xE8F2;" FontFamily="Segoe Fluent Icons, Segoe MDL2 Assets" FontSize="14" VerticalAlignment="Center"/>
-                <TextBlock x:Name="ChatText" Text="对话" Margin="5,0,0,0"/>
+                <TextBlock x:Name="ChatText" Text="{DynamicResource UiChat}" Margin="5,0,0,0"/>
               </StackPanel>
             </Button>
             <Border Width="1" Background="#425F81AC" Height="13" Margin="5,0"/>
-            <Button Style="{StaticResource Icon}" Content="&#xE713;" ToolTip="设置" Click="Settings_Click"/>
-            <Button Style="{StaticResource Icon}" Content="&#xE921;" ToolTip="最小化" Click="Minimize_Click"/>
-            <Button x:Name="ExitButton" Style="{StaticResource Icon}" Content="&#xE8BB;" ToolTip="退出" Click="Close_Click"/>
+            <Button Style="{StaticResource Icon}" Content="&#xE713;" ToolTip="{DynamicResource UiSettings}" Click="Settings_Click"/>
+            <Button Style="{StaticResource Icon}" Content="&#xE921;" ToolTip="{DynamicResource UiMinimize}" Click="Minimize_Click"/>
+            <Button x:Name="ExitButton" Style="{StaticResource Icon}" Content="&#xE8BB;" ToolTip="{DynamicResource UiQuit}" Click="Close_Click"/>
           </StackPanel>
         </Grid>
         <Grid x:Name="VoiceBar" Visibility="Collapsed" Margin="11,6,9,4">
@@ -210,7 +217,7 @@
             <ProgressBar x:Name="Level" Height="5" Width="54" Background="#AACBFF" BorderThickness="0" Foreground="#275AFF"/>
             <TextBlock x:Name="VoiceState" MaxWidth="292" TextTrimming="CharacterEllipsis" Foreground="#154EBA" Margin="9,0,0,0" FontSize="12"/>
           </StackPanel>
-          <Button x:Name="CancelVoice" HorizontalAlignment="Right" Content="取消" Click="CancelVoice_Click" Foreground="#224F96"/>
+          <Button x:Name="CancelVoice" HorizontalAlignment="Right" Content="{DynamicResource UiCancel}" Click="CancelVoice_Click" Foreground="#224F96"/>
         </Grid>
         <TextBlock x:Name="Notice" FontSize="12" TextWrapping="Wrap" Foreground="#285AC0" Margin="11,4,11,6" Visibility="Collapsed"/>
 

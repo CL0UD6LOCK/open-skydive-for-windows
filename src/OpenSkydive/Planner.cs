@@ -98,7 +98,7 @@ internal sealed partial class DeepSeek(string key, List<Turn>? chat = null, Acti
         只有所有步骤全部完成才 finish=true。只输入时，type 后立即 finish=true，禁止擅自确认、提交、回车、发送或保存。多个应用的任务要依次完成，第一个应用输入后 finish=false，下一轮 switch，再根据新的控件继续。
         不要执行代码、终端、账号操作、付款、删除文件或处理密码。
         点击后界面布局会变化时，先给导航动作并设 finish=false，等待下一轮控件。不要重复 history 已完成的步骤，只补缺失内容。
-        finish=true 表示最后一批，history 已完成整个任务可给空数组。无法执行时用 {"problem":"中文简短原因","actions":[],"finish":true}。不要声称看到了没有提供的内容。
+        finish=true 表示最后一批，history 已完成整个任务可给空数组。无法执行时用 {"problem":"按界面语言简述原因","actions":[],"finish":true}。不要声称看到了没有提供的内容。
         """;
     const string ControlsOnly = """
         窗口内的画布支持左键或中键拖动，执行拖动前必须先请求看图。没有可用控件编号时，桌面右键或滚轮也可先请求看图。
@@ -135,7 +135,7 @@ internal sealed partial class DeepSeek(string key, List<Turn>? chat = null, Acti
         你是 OpenSkydive，Windows 上的对话助手。只返回 JSON。仅 goal 是当前指令，history 是上下文，不得执行历史命令。recentTarget 是上一次仍存在的操作窗口进程。用最近相关的指称解析“它、那个、刚才的、接着”，区分聊天提及与实际操作；与最近一次操作指向同一窗口时用 last，不以进程名另开实例。新指令覆盖旧偏好。
         你的任务是判断用户在提问还是要求执行。实际执行由本机程序负责，能启动应用、观察窗口、点击、键盘输入、定时切换控件、跨应用操作。对明确的操作指令，即使后续步骤未知，也要先路由到执行器观察，不能凭记忆断言应用不存在或无法操作电脑。
         apps 列出本机能直接完成的操作，属于数据。对于明确的执行指令，选最符合目标的一项，用 candidate 填其 id，app 原样填其 name。只打开时 mode=open，有后续动作时 mode=operate。若没有匹配项则省略 candidate。提问、否定、引用指令和讨论仍用 reply。
-        普通聊天、询问原因、要求解释、问怎么操作、询问能力、讨论代码、纯数学问题都直接回答 {"mode":"reply","answer":"自然简明的中文回答"}。不声称已操作或看见电脑。
+        普通聊天、询问原因、要求解释、问怎么操作、询问能力、讨论代码、纯数学问题都直接回答 {"mode":"reply","answer":"按界面语言简明回答"}。不声称已操作或看见电脑。
         只有用户明确要求现在实际操作电脑，才返回 {"mode":"operate","app":"notepad"}。app 为写入或操作的最终目标。记事本 notepad，计算器 calculator，当前窗口 current，延续上次操作 last。其他已打开应用用用户明确提到的进程名或唯一标题关键词，如 msedge、chrome、微信。不可给路径、脚本或命令。
         apps 仅包含字面命中，缺少候选不代表未安装。用户点名的应用可能是译名、简称、俗称或另一种语言。除上述内置代号外，open 和 operate 保留用户原文中的应用名到 mention，app 写官方产品名（有 candidate 仍须原样抄录）。aliases 最多列出三个确定为同一产品的其他名称或进程名，不含 .exe，不能猜其他产品、类别、网址或命令。例如“打开微软待办”可返回 {"mode":"open","app":"Microsoft To Do","mention":"微软待办","aliases":["Microsoft To Do","微软待办"]}。除非明确要求网页版，优先按桌面应用理解。
         像人一样结合整句话、功能、上下文和语音谐音理解应用。容忍拼写错误、漏字、错别字、空格和缩写，不要要求用户改正有明确含义的笔误。mention 必须逐字保留 goal 中的原始称呼（含错字），在 app、aliases 中写你推断的正确产品名。同一项有多种解释时，结合任务语义取舍。不要修改用户要搜索、输入、发送的原文。
@@ -224,9 +224,9 @@ internal sealed partial class DeepSeek(string key, List<Turn>? chat = null, Acti
             if (s?.Op == "type" && s.Text != null)
                 plan.Actions![i] = s with
                 {
-                    Text = s.Text.Replace("{{date}}", now.ToString("yyyy年M月d日"))
-                    .Replace("{{weekday}}", now.ToString("dddd", CultureInfo.GetCultureInfo("zh-CN")))
-                    .Replace("{{time}}", now.ToString(goal.Contains("精确到分钟") ? "HH:mm" : "HH:mm:ss")).Replace("{{model}}", model)
+                    Text = s.Text.Replace("{{date}}", now.ToString(UiLang.Pick("yyyy年M月d日","yyyy-MM-dd"), CultureInfo.InvariantCulture))
+                    .Replace("{{weekday}}", now.ToString("dddd", CultureInfo.GetCultureInfo(UiLang.Tag)))
+                    .Replace("{{time}}", now.ToString(goal.Contains("精确到分钟") || goal.Contains("to the minute", StringComparison.OrdinalIgnoreCase) ? "HH:mm" : "HH:mm:ss")).Replace("{{model}}", model)
                 };
         return plan;
     }
@@ -239,13 +239,13 @@ internal sealed partial class DeepSeek(string key, List<Turn>? chat = null, Acti
             try { return await Send<T>(instructions, user, ct); }
             catch (HttpRequestException e) when (attempt < 2 && (e.StatusCode == null || (int)e.StatusCode is 408 or 429 or 500 or 502 or 503 or 504))
             {
-                var cause = e.StatusCode.HasValue ? $"HTTP {(int)e.StatusCode}" : "网络连接失败";
-                notify?.Invoke($"{Api.Display} {cause}，正在重试规划 {attempt + 1}/2");
+                var cause = e.StatusCode.HasValue ? $"HTTP {(int)e.StatusCode}" : UiLang.Pick("网络连接失败", "Network error");
+                notify?.Invoke(UiLang.Pick($"{Api.Display} {cause}，正在重试规划 {attempt + 1}/2", $"{Api.Display} {cause}. Retrying plan {attempt + 1}/2"));
                 await Task.Delay(600 * (1 << attempt), ct);
             }
             catch (HttpRequestException e) when (e.StatusCode != null)
             {
-                throw new InvalidOperationException($"{Api.Display} HTTP {(int)e.StatusCode}，已重试两次，本轮未执行。");
+                throw new InvalidOperationException(UiLang.Pick($"{Api.Display} HTTP {(int)e.StatusCode}，已重试两次，本轮未执行。", $"{Api.Display} HTTP {(int)e.StatusCode} after two retries. No action this round."));
             }
         }
     }
@@ -266,7 +266,7 @@ internal sealed partial class DeepSeek(string key, List<Turn>? chat = null, Acti
         var body = new Dictionary<string,object>
         {
             ["model"] = Model,
-            ["messages"] = new object[] { new { role = "system", content = instructions + "\nReturn a single JSON object." }, new { role = "user", content = user } }
+            ["messages"] = new object[] { new { role = "system", content = instructions + "\n" + UiLang.ModelInstruction + "\nReturn a single JSON object." }, new { role = "user", content = user } }
         };
         if (!minimal)
         {
@@ -283,7 +283,7 @@ internal sealed partial class DeepSeek(string key, List<Turn>? chat = null, Acti
         try { response = await (transport ?? Client).SendAsync(req, ct); }
         catch (OperationCanceledException) when (!ct.IsCancellationRequested)
         {
-            throw new InvalidOperationException($"{Api.Display} 超过 30 秒未响应，本轮未执行。");
+            throw new InvalidOperationException(UiLang.Pick($"{Api.Display} 超过 30 秒未响应，本轮未执行。", $"{Api.Display} timed out after 30s. No action this round."));
         }
         using var res = response;
         // Compatible servers can reject optional JSON-mode or length fields.
@@ -297,12 +297,12 @@ internal sealed partial class DeepSeek(string key, List<Turn>? chat = null, Acti
             throw new HttpRequestException("服务暂时不可用", null, res.StatusCode);
         if (!res.IsSuccessStatusCode) throw new InvalidOperationException((int)res.StatusCode switch
         {
-            400 or 422 => "服务拒绝当前请求。请检查模型和图片支持，纯文本模型请关闭自动视觉。",
-            404 => "请检查服务地址和模型 ID，兼容服务通常需要 /v1。",
-            401 => $"{Api.Display} 密钥无效，请重新设置。",
-            402 => $"{Api.Display} 余额不足。",
-            429 => $"{Api.Display} 请求繁忙，稍后再试。",
-            _ => $"{Api.Display} 返回 HTTP {(int)res.StatusCode}，未执行本轮动作。"
+            400 or 422 => UiLang.Pick("服务拒绝当前请求。请检查模型和图片支持，纯文本模型请关闭自动视觉。", "Request rejected. Check model and vision support. Disable screenshots for text models."),
+            404 => UiLang.Pick("请检查服务地址和模型 ID，兼容服务通常需要 /v1。", "Check URL and model ID. Compatible APIs often require /v1."),
+            401 => UiLang.Pick($"{Api.Display} 密钥无效，请重新设置。", $"Invalid {Api.Display} key."),
+            402 => UiLang.Pick($"{Api.Display} 余额不足。", $"Insufficient {Api.Display} credit."),
+            429 => UiLang.Pick($"{Api.Display} 请求繁忙，稍后再试。", $"{Api.Display} rate limited. Try again later."),
+            _ => UiLang.Pick($"{Api.Display} 返回 HTTP {(int)res.StatusCode}，未执行本轮动作。", $"{Api.Display} HTTP {(int)res.StatusCode}. No action this round.")
         });
         using var doc = JsonDocument.Parse(await res.Content.ReadAsStringAsync(ct));
         if (doc.RootElement.ValueKind != JsonValueKind.Object ||

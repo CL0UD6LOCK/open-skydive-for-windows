@@ -23,7 +23,9 @@ internal static class ItemRank
     const string Number = @"[一二三四五六七八九十\d]+";
     const string Chinese = @"倒数第?" + Number + @"|最后[一1]?|最右(?:边|侧)?(?:第?[一1])?|最左(?:边|侧)?(?:第?[一1])?|第" +
         Number + @"|首个|末个";
-    const string English = "last|rightmost|first|leftmost";
+    const string Ordinals = "first|second|third|fourth|fifth|sixth|seventh|eighth|ninth|tenth|eleventh|twelfth";
+    static readonly string[] Positions = Ordinals.Split('|');
+    const string English = @"(?:" + Ordinals + @"|\d{1,3}(?:st|nd|rd|th))(?:[\s-]*(?:to[\s-]*)?last|[\s-]*from[\s-]*(?:the[\s-]*)?end)?|last|rightmost|leftmost";
     internal const string Phrase = Chinese + "|" + English;
     static readonly Regex Cue = new(Chinese + @"|(?<![a-z])(?:" + English + @")(?![a-z])",
         RegexOptions.IgnoreCase | RegexOptions.CultureInvariant);
@@ -33,6 +35,12 @@ internal static class ItemRank
         var pos = phrase.ToLowerInvariant();
         if (pos.StartsWith("最右") || pos.StartsWith("最后") || pos is "末个" or "last" or "rightmost") return -1;
         if (pos.StartsWith("最左") || pos is "首个" or "first" or "leftmost") return 1;
+        var ordinal = Regex.Match(pos, @"^(" + Ordinals + @"|\d{1,3}(?:st|nd|rd|th))");
+        if (ordinal.Success)
+        {
+            int index = char.IsDigit(pos[0]) ? int.Parse(ordinal.Value[..^2]) : Array.IndexOf(Positions, ordinal.Value)+1;
+            return index == 0 ? null : ordinal.Length == pos.Length ? index : -index;
+        }
         var number = pos.Replace("倒数", "").Replace("第", "");
         const string digits = "零一二三四五六七八九";
         if (!int.TryParse(number, out int value))

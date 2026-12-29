@@ -43,7 +43,7 @@ internal sealed class ControlReader
                 var result = await scan.WaitAsync(budget, ct);
                 if (result != null) return result;
                 legacy.Add(key);
-                status("检测到自绘面板，直接检查窗口画面");
+                status(UiLang.Pick("检测到自绘面板，直接检查窗口画面", "Custom UI detected. Checking screen."));
             }
             catch (TimeoutException)
             {
@@ -51,7 +51,7 @@ internal sealed class ControlReader
                 target.Guard(ct);
                 if (!autoVision) throw new InvalidOperationException("读取窗口控件超时。自动视觉已关闭，未发送截图。");
                 slow[key] = scan ?? Task.CompletedTask;
-                status("读取控件超时，改用目标窗口画面");
+                status(UiLang.Pick("读取控件超时，改用目标窗口画面", "Control timeout. Checking target image."));
             }
         }
         target.Guard(ct);

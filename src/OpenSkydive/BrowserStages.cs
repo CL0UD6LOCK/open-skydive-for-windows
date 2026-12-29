@@ -34,7 +34,7 @@ internal sealed partial class Agent
             target.Guard(ct);
             if (retry > 0)
             {
-                if (retry == 1) status("正在等输入框就绪并重新定位…");
+                if (retry == 1) status(UiLang.Pick("正在等输入框就绪并重新定位…", "Waiting for input…"));
                 await Task.Delay(Math.Min(600, retry * 120), ct);
             }
             try
@@ -80,14 +80,14 @@ internal sealed partial class Agent
                 {
                     await pointer.Click(target, box, ct, attempted: () => Interlocked.Exchange(ref focused, 1),
                         validate: () => page.Check(target, view, box),
-                        retrying: () => status("输入框移动了，正在重新定位…"));
+                        retrying: () => status(UiLang.Pick("输入框移动了，正在重新定位…", "Input moved. Relocating…")));
                     return (view, box);
                 }
                 catch (ObscuredTargetException) when (!expanded && retry >= 2 && Volatile.Read(ref focused) == 0)
                 {
                     expanded = true;
                     if (!FullScreen(target.Handle) && await ExpandIfPossible(target, view.Bounds, ct))
-                        status("输入框被遮挡，已最大化并重新定位…");
+                        status(UiLang.Pick("输入框被遮挡，已最大化并重新定位…", "Maximized to locate hidden input…"));
                 }
                 finally { pointer.Hide(); }
             }
@@ -131,7 +131,7 @@ internal sealed partial class Agent
             if (await Read(() => draft.Cleared(box, question), ct))
             {
                 Progress = "";
-                return "已按回车提交问题，输入框已清空";
+                return UiLang.Pick("已按回车提交问题，输入框已清空", "Pressed Enter to submit. Input cleared");
             }
         }
         throw new InvalidOperationException("没有观察到输入框清空，请检查页面。");

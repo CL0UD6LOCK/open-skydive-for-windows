@@ -19,7 +19,7 @@ internal sealed partial class Agent
             throw new InvalidOperationException("无法核实要调整的窗口。");
         if (minimized == target && IsIconic(hwnd))
         {
-            if (op == "minimize") return "窗口已最小化";
+            if (op == "minimize") return UiLang.Pick("窗口已最小化", "Window minimized");
             Switching = true;
             try
             {
@@ -34,11 +34,11 @@ internal sealed partial class Agent
         if (op == "maximize")
         {
             await MaximizeWindow(target, ct);
-            return "窗口已最大化";
+            return UiLang.Pick("窗口已最大化", "Window maximized");
         }
         var hide = op == "minimize";
-        if (!hide && !IsZoomed(hwnd)) return "窗口已是普通大小";
-        var result = hide ? "窗口已最小化" : "窗口已还原";
+        if (!hide && !IsZoomed(hwnd)) return UiLang.Pick("窗口已是普通大小", "Window already restored");
+        var result = hide ? UiLang.Pick("窗口已最小化", "Window minimized") : UiLang.Pick("窗口已还原", "Window restored");
         Switching = hide;
         try
         {

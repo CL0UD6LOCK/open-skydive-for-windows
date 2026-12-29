@@ -10,10 +10,10 @@ internal static class TimedControl
 {
     internal static int? Seconds(string goal)
     {
-        var hits = Regex.Matches(goal, @"(?<![\d.负零一二三四五六七八九十百])(\d{1,2}|[一二两三四五六七八九十])\s*(?:秒钟?|seconds?\b)", RegexOptions.IgnoreCase);
+        var hits = Regex.Matches(goal, @"(?<![\d.负零一二三四五六七八九十百-])(\d{1,2}|[一二两三四五六七八九十]|\b(?:" + UiLang.CardinalWords + @")\b)\s*(?:秒钟?|seconds?\b)", RegexOptions.IgnoreCase);
         if (hits.Count != 1) return null;
         var value = hits[0].Groups[1].Value;
-        var seconds = int.TryParse(value, out var n) ? n : "零一二三四五六七八九十".IndexOf(value.Replace('两', '二'));
+        var seconds = int.TryParse(value, out var n) ? n : UiLang.Cardinal(value) ?? "零一二三四五六七八九十".IndexOf(value.Replace('两', '二'));
         return seconds is >= 1 and <= 60 ? seconds : null;
     }
 
@@ -50,7 +50,7 @@ internal static class TimedControl
             } while (Environment.TickCount64 < until);
             return false;
         }
-        status($"{button.Name} · {seconds} 秒");
+        status(UiLang.Pick($"{button.Name} · {seconds} 秒", $"{button.Name} · {seconds} s"));
         bool started = false;
         try
         {

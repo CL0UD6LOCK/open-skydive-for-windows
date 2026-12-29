@@ -8,7 +8,9 @@ internal sealed record PendingSelection(string Goal, Target Window, string Conta
     string[] Names, int[] Candidates, long Created)
 {
     internal bool Expired => Environment.TickCount64 - Created > TimeSpan.FromMinutes(5).TotalMilliseconds;
-    internal string Question => $"{Window.Process} 中有 {Candidates.Length} 个匹配的标签页（原第 " +
+    internal string Question => UiLang.English ?
+        $"{Window.Process} has {Candidates.Length} matching tabs ({string.Join(", ", Candidates.Take(8).Select(i => i + 1))}). Say “close all” or choose one." :
+        $"{Window.Process} 中有 {Candidates.Length} 个匹配的标签页（原第 " +
         string.Join("、", Candidates.Take(8).Select(i => i + 1)) + (Candidates.Length > 8 ? " 等" : "") +
         " 页）。可直接说“都关掉”或选其中一个。";
 
@@ -18,7 +20,13 @@ internal sealed record PendingSelection(string Goal, Target Window, string Conta
     internal static int? Quantity(string text)
     {
         var number = Regex.Match(text, @"(?<n>\d+|[一二两三四五六七八九十]+)\s*(?:个|张|页)");
-        if (!number.Success) return null;
+        if (!number.Success)
+        {
+            var count = Regex.Match(text, @"(?i)\b(?:all\s+)?(" + UiLang.CardinalWords + @"|\d+)(?=\s+(?:of\s+them|tabs?|matches)\b|[.!]?$)");
+            if (!count.Success) return null;
+            var value = count.Groups[1].Value;
+            return UiLang.Cardinal(value) ?? (int.TryParse(value, out var n) ? n : 0);
+        }
         return ItemRank.Parse(number.Groups["n"].Value.Replace('两','二')) ??
             throw new InvalidOperationException("数量无法核实，未操作。");
     }

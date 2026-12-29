@@ -307,7 +307,7 @@ internal sealed partial class Agent
             }
             catch (Exception ex) when (attempt < 10 && ex is System.Windows.Automation.ElementNotAvailableException or UnstableStripException)
             {
-                if (attempt == 0) status("正在等待选中的网页加载…");
+                if (attempt == 0) status(UiLang.Pick("正在等待选中的网页加载…", "Waiting for selected page…"));
                 await Task.Delay(Math.Min(600, 100 * (attempt + 1)), ct);
             }
         }
@@ -338,14 +338,14 @@ internal sealed partial class Agent
         foreach (var (i, step) in steps.Index())
         {
             ct.ThrowIfCancellationRequested();
-            status($"第 {i + 1}/{steps.Length} 步 · {step.Text}");
+            status(UiLang.Pick($"第 {i + 1}/{steps.Length} 步 · {step.Text}", $"Step {i + 1}/{steps.Length} · {step.Text}"));
             try
             {
                 if (step.Op == "createdocument")
                 {
                     if (TabCloseRequest.BrowserWindow(target)) throw new InvalidOperationException("需要桌面编辑器。");
                     (target, _) = await PrepareDocument(target, pointer, ct);
-                    done.Add("已新建空白文档");
+                    done.Add(UiLang.Pick("已新建空白文档", "Created blank document"));
                     continue;
                 }
                 if (step.Op == "closewindow")
@@ -371,7 +371,7 @@ internal sealed partial class Agent
                     if (Count == start) throw new InvalidOperationException("没有观察到应用操作。");
                     if (ActiveTarget is { } active && active.Handle != target.Handle)
                         throw new InvalidOperationException("应用切换了目标窗口，未在其他窗口继续。");
-                    done.Add(Outcome ?? "已执行应用操作");
+                    done.Add(Outcome ?? UiLang.Pick("已执行应用操作", "App action taken"));
                     continue;
                 }
                 if (strip == null) throw new InvalidOperationException("当前步骤需要浏览器。");
@@ -394,7 +394,7 @@ internal sealed partial class Agent
                     {
                         if (Closures.Used) throw new InvalidOperationException("已执行过关闭，未重复。");
                         strip = await CloseBoundTab(target, new(target.Process, null), strip, index, pointer, true, ct);
-                        done.Add($"已关闭原第 {index + 1} 页");
+                        done.Add(UiLang.Pick($"已关闭原第 {index + 1} 页", $"Closed original tab {index + 1}"));
                     }
                     else
                     {
@@ -403,7 +403,7 @@ internal sealed partial class Agent
                             strip = await SelectTab(target, strip, index, ct);
                             Count++;
                         }
-                        done.Add($"已选中当前第 {index + 1} 页");
+                        done.Add(UiLang.Pick($"已选中当前第 {index + 1} 页", $"Selected current tab {index + 1}"));
                         Dispatched.Add(done[^1]);
                     }
                     continue;
@@ -425,7 +425,7 @@ internal sealed partial class Agent
                         if (!FullScreen(target.Handle)) throw new InvalidOperationException("未确认进入全屏，未重复按键。");
                         await Task.Delay(350, ct);
                     }
-                    done.Add("已全屏");
+                    done.Add(UiLang.Pick("已全屏", "Entered full screen"));
                 }
                 else if (step.Op == "ask")
                 {
@@ -438,17 +438,17 @@ internal sealed partial class Agent
                     Outcome = null;
                     await Run(target, step.Text, ct, page);
                     if (Count == prior) throw new InvalidOperationException("未确认网页操作。");
-                    done.Add(Outcome ?? "已执行网页操作");
+                    done.Add(Outcome ?? UiLang.Pick("已执行网页操作", "Page action taken"));
                     recheck = !FullScreen(target.Handle);
                 }
                 else throw new InvalidOperationException("缺少对应执行器，未继续。");
             }
             catch (Exception ex) when (ex is not OperationCanceledException)
             {
-                var prefix = done.Count == 0 ? "" : string.Join("，", done) + "。";
-                throw new InvalidOperationException($"{prefix}第 {i + 1}/{steps.Length} 步未完成。{ex.Message}", ex);
+                var prefix = done.Count == 0 ? "" : string.Join(UiLang.Pick("，", ", "), done) + UiLang.Pick("。", ". ");
+                throw new InvalidOperationException(UiLang.Pick($"{prefix}第 {i + 1}/{steps.Length} 步未完成。{ex.Message}", $"{prefix}Step {i + 1}/{steps.Length} incomplete. {UiLang.Diagnostic(ex.Message)}"), ex);
             }
         }
-        Outcome = string.Join("，", done) + "。";
+        Outcome = string.Join(UiLang.Pick("，", ", "), done) + UiLang.Pick("。", ". ");
     }
 }

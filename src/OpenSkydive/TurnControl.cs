@@ -79,8 +79,8 @@ internal sealed partial class Agent
                 choices = selection?.Options.Select(p => p.Text).ToArray()
             };
             status(feedback.avoid.Length > 0
-                ? $"正在尝试其他位置 · 已操作 {Count} 步"
-                : $"观察回合 · 已操作 {Count} 步");
+                ? UiLang.Pick($"正在尝试其他位置 · 已操作 {Count} 步", $"Trying a different position · Actions: {Count}")
+                : UiLang.Pick($"观察回合 · 已操作 {Count} 步", $"Observing turn · Actions: {Count}"));
             var start = Environment.TickCount64;
             ModelCalls++;
             TurnDecision plan;
@@ -120,7 +120,7 @@ internal sealed partial class Agent
             if (plan.State == "wait")
             {
                 selection = null;
-                status("正在等下一回合 · Esc 停止");
+                status(UiLang.Pick("正在等下一回合 · Esc 停止", "Waiting for next turn · Esc to stop"));
                 await FrameWatch.WaitForPaint(target, view, Environment.TickCount64 + 5500, ct);
                 if (prior != null && Bounds(target.Handle) == view.Bounds)
                 {
@@ -133,7 +133,7 @@ internal sealed partial class Agent
             }
             if (plan.State == "done" && played && evidence.Length > 0)
             {
-                Outcome = "模型根据画面判断已结束 · " + evidence;
+                Outcome = UiLang.Pick("模型根据画面判断已结束 · ", "Model reports completion from screen · ") + evidence;
                 return;
             }
             Step[] steps;

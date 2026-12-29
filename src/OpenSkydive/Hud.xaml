@@ -6,7 +6,7 @@
     <DockPanel>
       <Viewbox DockPanel.Dock="Left" Width="31" Height="31"><ContentControl Content="{StaticResource Compass}"/></Viewbox>
       <Border DockPanel.Dock="Right" Background="#CFDDE8FF" Padding="9,5" CornerRadius="14" VerticalAlignment="Center">
-        <TextBlock Text="Esc  停止" FontSize="12" Foreground="#224EAD"/>
+        <TextBlock Text="{DynamicResource UiStop}" FontSize="12" Foreground="#224EAD"/>
       </Border>
       <TextBlock x:Name="Current" Margin="9,0,6,0" FontSize="13" TextTrimming="CharacterEllipsis" Foreground="#122E57" VerticalAlignment="Center"/>
     </DockPanel>

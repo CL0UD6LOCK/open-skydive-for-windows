@@ -8,10 +8,12 @@ internal static class App
     static int Main(string[] args)
     {
         var app = new Application();
+        UiLang.Initialize(args.Length != 0);
 #if DEVTOOLS
         if (args is ["--measure-window", var process]) return Acceptance.MeasureWindow(process);
         if (args is ["--measure-control", var appProcess, var match]) return Acceptance.MeasureWindow(appProcess, controlName: match);
         if (args is ["--measure-button", var appName, var label]) return Acceptance.MeasureWindow(appName, label);
+        if (args is ["--update-live"]) return Task.Run(Acceptance.VerifyPublicUpdate).GetAwaiter().GetResult();
         if (args is ["--delivery-test" or "--api-live"]) return Task.Run(()=>Acceptance.VerifyDelivery(args[0]=="--api-live")).GetAwaiter().GetResult();
         if (args is ["--turn-test"]) return Acceptance.Run(app, args[0]);
         if (args is ["--snake"]) return app.Run(new SnakeWindow());

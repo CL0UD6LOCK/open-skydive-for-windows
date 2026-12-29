@@ -94,7 +94,7 @@ internal sealed partial class Agent
         var deadline = Environment.TickCount64 + 5500;
         bool Gone() => Pid(parent.Handle) != parent.Pid || !IsWindowVisible(parent.Handle);
         bool Related(nint h) => h == parent.Handle || popups.NewOwnedDialog(h, parent);
-        status("正在核实关闭结果");
+        status(UiLang.Pick("正在核实关闭结果", "Verifying closure"));
         while (Environment.TickCount64 < deadline)
         {
             await Task.Delay(100, ct);
@@ -102,7 +102,7 @@ internal sealed partial class Agent
             {
                 await Task.Delay(140, ct);
                 if (!Gone()) continue;
-                Outcome = answered ? "已选择「不保存」，并确认原窗口已关闭。" : "已确认原窗口已关闭。";
+                Outcome = answered ? UiLang.Pick("已选择「不保存」，并确认原窗口已关闭。", "Selected “Don’t save” and verified the window closed.") : UiLang.Pick("已确认原窗口已关闭。", "Verified the window closed.");
                 return;
             }
             var h = GetForegroundWindow();

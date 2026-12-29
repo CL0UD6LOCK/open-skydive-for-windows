@@ -23,14 +23,14 @@ public partial class MainWindow
         var label = new StackPanel { Margin = new Thickness(12, 0, 6, 0), VerticalAlignment = VerticalAlignment.Center };
         label.Children.Add(new TextBlock
         {
-            Text = $"桌面截图  ·  {pixels.PixelWidth} × {pixels.PixelHeight}",
+            Text = UiLang.Pick($"桌面截图  ·  {pixels.PixelWidth} × {pixels.PixelHeight}", $"Screenshot  ·  {pixels.PixelWidth} × {pixels.PixelHeight}"),
             FontWeight = FontWeights.SemiBold,
             Foreground = Foreground,
             FontSize = 13
         });
         label.Children.Add(new TextBlock
         {
-            Text = "查看原图  ↗",
+            Text = UiLang.Pick("查看原图  ↗", "View full size  ↗"),
             Margin = new Thickness(0, 5, 0, 0),
             Foreground = new SolidColorBrush(Color.FromRgb(30, 87, 202))
         });
@@ -43,9 +43,9 @@ public partial class MainWindow
             Margin = new Thickness(0, 4, 8, 4),
             HorizontalAlignment = HorizontalAlignment.Left,
             Background = new SolidColorBrush(Color.FromArgb(223, 255, 255, 255)),
-            ToolTip = "查看或另存为 PNG"
+            ToolTip = UiLang.Pick("查看或另存为 PNG", "View or save as PNG")
         };
-        System.Windows.Automation.AutomationProperties.SetName(captureCard, "查看桌面截图");
+        System.Windows.Automation.AutomationProperties.SetName(captureCard, UiLang.Pick("查看桌面截图", "View desktop screenshot"));
         captureCard.Click += (_, _) => { if (!Busy) ShowCapture(pixels); };
         Messages.Children.Add(captureCard);
         ThreadView.ScrollToEnd();
@@ -57,7 +57,7 @@ public partial class MainWindow
         var viewer = new Window
         {
             Owner = this,
-            Title = $"桌面截图  ·  {pixels.PixelWidth} × {pixels.PixelHeight}",
+            Title = UiLang.Pick($"桌面截图  ·  {pixels.PixelWidth} × {pixels.PixelHeight}", $"Screenshot  ·  {pixels.PixelWidth} × {pixels.PixelHeight}"),
             Width = Math.Min(1080, SystemParameters.WorkArea.Width * .86),
             Height = Math.Min(760, SystemParameters.WorkArea.Height * .85),
             WindowStartupLocation = WindowStartupLocation.CenterScreen,
@@ -66,7 +66,7 @@ public partial class MainWindow
         };
         var save = new Button
         {
-            Content = "另存为 PNG…",
+            Content = UiLang.Pick("另存为 PNG…", "Save as PNG…"),
             Padding = new Thickness(14, 6, 14, 6),
             HorizontalAlignment = HorizontalAlignment.Right,
             Margin = new Thickness(12)
@@ -79,8 +79,8 @@ public partial class MainWindow
         {
             var picker = new Microsoft.Win32.SaveFileDialog
             {
-                FileName = $"桌面截图-{DateTime.Now:yyyyMMdd-HHmmss}.png",
-                Filter = "PNG 图片|*.png",
+                FileName = UiLang.Pick($"桌面截图-{DateTime.Now:yyyyMMdd-HHmmss}.png", $"Desktop-{DateTime.Now:yyyyMMdd-HHmmss}.png"),
+                Filter = UiLang.Pick("PNG 图片|*.png","PNG image|*.png"),
                 DefaultExt = ".png"
             };
             if (picker.ShowDialog(viewer) != true) return;
@@ -93,7 +93,7 @@ public partial class MainWindow
             }
             catch (Exception e) when (e is IOException or UnauthorizedAccessException)
             {
-                MessageBox.Show(viewer, e.Message, "未能保存图片", MessageBoxButton.OK, MessageBoxImage.Warning);
+                MessageBox.Show(viewer, e.Message, UiLang.Pick("未能保存图片", "Could not save image"), MessageBoxButton.OK, MessageBoxImage.Warning);
             }
         };
         viewer.ShowDialog();

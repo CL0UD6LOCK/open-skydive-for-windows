@@ -64,7 +64,7 @@ internal sealed partial class Agent
 
     async Task<(Target, Snapshot)> PrepareDocument(Target original, PointerWindow pointer, CancellationToken ct)
     {
-        status("正在新建空白文档");
+        status(UiLang.Pick("正在新建空白文档", "Creating blank document"));
         // A freshly launched editor can show an empty splash surface before
         // its home page. Never fire Ctrl+N into that transient window.
         var deadlineReady = Environment.TickCount64 + 6000;

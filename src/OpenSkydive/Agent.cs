@@ -217,7 +217,7 @@ internal sealed partial class Agent(IPlanner planner, Action<string> status, boo
         Target calc = target;
         if (!selected)
         {
-            status("正在打开 Windows 计算器");
+            status(UiLang.Pick("正在打开 Windows 计算器", "Opening Windows Calculator"));
             Switching = true;
             try
             {
@@ -229,7 +229,7 @@ internal sealed partial class Agent(IPlanner planner, Action<string> status, boo
             await Task.Delay(300, ct);
         }
         var result = await Calculator.Execute(calc, task, pointer, status, () => Count++, ct);
-        CalculationReport = $"计算器 · {task.Formula} = {result}";
+        CalculationReport = UiLang.Pick($"计算器 · {task.Formula} = {result}", $"Calculator · {task.Formula} = {result}");
         status(CalculationReport);
         await Task.Delay(350, ct);
         if (!selected)
@@ -273,7 +273,17 @@ internal sealed partial class Agent(IPlanner planner, Action<string> status, boo
             && !Regex.IsMatch(goal, @"确认|确定|提交|发送|\b(ok|confirm|submit|send)\b", RegexOptions.IgnoreCase)
             && !(s.Chat == "send" && DirectMessage.Parse(goal)?.Matches(s) == true && DirectMessage.IsSendLabel(label)))
             throw new InvalidOperationException("指令没有要求确认或提交，已跳过该点击。");
-        var msg = s.Op switch
+        var msg = UiLang.English ? s.Op switch
+        {
+            "click" => "Click " + label,
+            "doubleClick" => "Double-click " + label,
+            "rightClick" => "Right-click " + label,
+            "scroll" => $"Scroll {s.Direction} {s.Notches} · {label}",
+            "type" when search => $"Search {label} for “{s.Text}” and press Enter",
+            "type" => "Type in " + label,
+            "point" => $"Click {s.Text} ({s.X / 10.0:0.#}%, {s.Y / 10.0:0.#}%)",
+            _ => "Press " + label
+        } : s.Op switch
         {
             "click" => "点按 " + label,
             "doubleClick" => "双击 " + label,
@@ -358,7 +368,7 @@ internal sealed partial class Agent(IPlanner planner, Action<string> status, boo
             // A visual click can focus an editor with unreliable hit testing.
             if (hasFocus) await Read(() => { browser?.Check(target, view, control); return Desktop.CheckKeyboard(target, control, ct); }, ct);
             else await pointer.Click(target, control, ct, point, Attempted,
-                () => browser?.Check(target, view, control), () => status("控件移动了，正在重新定位…"));
+                () => browser?.Check(target, view, control), () => status(UiLang.Pick("控件移动了，正在重新定位…", "Relocating a control…")));
             if (s.Op == "type")
             {
                 await Write(target, control, s, id, replaceQuery, ct,
@@ -449,7 +459,7 @@ internal sealed partial class Agent(IPlanner planner, Action<string> status, boo
     async Task<Snapshot> WithImage(Target t, Browser? browser, Snapshot controls, bool media, CancellationToken ct, bool detail = false)
     {
         if (!autoVision) throw new InvalidOperationException("仅凭控件无法定位目标。设置中已关闭自动视觉，未发送截图。");
-        status($"自动看图 · {t.Process} · 仅目标窗口");
+        status(UiLang.Pick($"自动看图 · {t.Process} · 仅目标窗口", $"Vision · {t.Process} · Target window only"));
         // Browser observations still require a fresh origin and document check.
         var snapshot = browser == null ? await Controls.WithImage(t, controls, ct, detail) :
             await Read(() => browser.Inspect(t, ct, true, media), ct);
@@ -600,7 +610,7 @@ internal sealed partial class Agent(IPlanner planner, Action<string> status, boo
             for (int round = 0; ; round++)
             {
                 pointer.Hide();
-                status($"第 {round + 1} 轮 · 观察 {target.Process}");
+                status(UiLang.Pick($"第 {round + 1} 轮 · 观察 {target.Process}", $"Round {round + 1} · Observing {target.Process}"));
                 popups.CheckParents(target);
                 var observedAt = Environment.TickCount64;
                 var view = prepared ?? await Observe(target, browser, media, last, expectChange && !needImage && lastPoint == null, ct,
@@ -657,7 +667,7 @@ internal sealed partial class Agent(IPlanner planner, Action<string> status, boo
                     plan = new Plan([], false, NeedVision: true);
                 else
                 {
-                    status($"第 {round + 1} 轮 · 模型规划下一步");
+                    status(UiLang.Pick($"第 {round + 1} 轮 · 模型规划下一步", $"Round {round + 1} · Planning next action"));
                     plan = await PlanNext(goal, target, view, history, ct);
                 }
                 needImage = false;
@@ -682,7 +692,7 @@ internal sealed partial class Agent(IPlanner planner, Action<string> status, boo
                         CaptureMs += Environment.TickCount64 - captureAt;
                         deferredImage = target.Handle;
                         Controls.Reconsider(target);
-                        status("未发送截图，正在重新读取控件和输入焦点");
+                        status(UiLang.Pick("未发送截图，正在重新读取控件和输入焦点", "No screenshot sent. Rechecking controls and focus."));
                         history.Add("本轮截图保护检查超时，未发送画面或执行动作。改用新控件和焦点继续，不重复已执行的操作。");
                         last = null;
                         detail = false;
@@ -707,10 +717,10 @@ internal sealed partial class Agent(IPlanner planner, Action<string> status, boo
                         if (triedAlternative) throw new InvalidOperationException(noEffect + hint);
                         triedAlternative = true;
                         history.Add(noEffect + "只在确定安全且有等效替代方法时改用另一种方式（快捷键或拖动）。不能重放原动作或声称完成。");
-                        status("画面未变化，正在检查其他操作方式");
+                        status(UiLang.Pick("画面未变化，正在检查其他操作方式", "Screen unchanged. Checking alternatives."));
                     }
                     beforeGesture = null;
-                    status($"第 {round + 1} 轮 · 模型正在识别画面");
+                    status(UiLang.Pick($"第 {round + 1} 轮 · 模型正在识别画面", $"Round {round + 1} · Reading screen"));
                     var planned = PlanNext(goal, target, view with { Baseline = baseline }, history, ct);
                     var changed = await FrameWatch.Monitor(target, view, planned, ct);
                     plan = await planned;
@@ -722,7 +732,7 @@ internal sealed partial class Agent(IPlanner planner, Action<string> status, boo
                         if (detail || browser != null || plan.Actions is { Length: > 0 })
                             throw new InvalidOperationException("仍无法辨认目标，已停止，未重复点击。");
                         history.Add("已提供目标窗口画面。即将重新观察高清画面，禁止再请求看图，不要重复点按。看不到目标时请说明缺少哪项。");
-                        status("正在重新检查高清画面");
+                        status(UiLang.Pick("正在重新检查高清画面", "Checking the high-resolution view"));
                         detail = needImage = true;
                         continue;
                     }
@@ -747,7 +757,7 @@ internal sealed partial class Agent(IPlanner planner, Action<string> status, boo
                             target.Guard(ct);
                             if (baseline.Reached(plan.Counter))
                             {
-                                Outcome = $"画面显示{baseline.Label}从 {baseline.Value} 变为 {plan.Counter!.Value}，已停止。";
+                                Outcome = UiLang.Pick($"画面显示{baseline.Label}从 {baseline.Value} 变为 {plan.Counter!.Value}，已停止。", $"Stopped. {baseline.Label} changed from {baseline.Value} to {plan.Counter!.Value}.");
                                 return;
                             }
                             if (plan.Counter?.Value == null || plan.Counter.Label != baseline.Label)
@@ -795,7 +805,7 @@ internal sealed partial class Agent(IPlanner planner, Action<string> status, boo
                 {
                     requestedCorrection = true;
                     detail = needImage = true;
-                    status("正在放大核对上次落点");
+                    status(UiLang.Pick("正在放大核对上次落点", "Rechecking last click at higher zoom"));
                     history.Add("本轮坐标与之前重叠，未点击。检查高清图。若同一目标确实没反应，按 clickFeedback 保留 purpose，返回 retry:true 和可点击范围 region。否则继续下一目标或等待。");
                     continue;
                 }
@@ -838,7 +848,7 @@ internal sealed partial class Agent(IPlanner planner, Action<string> status, boo
                     needImage = failed.Count > 0 || view.Image != null;
                     history.Add(message == null ? "上一轮动作或参数不受支持，整轮都未执行。请改用规定的控件、按键或请求看图，禁止重复已经完成的步骤。" :
                         "本轮未执行。每轮只给一个动作，填写 chat=navigate、compose 或 send，后两种要填实际会话名 recipient。");
-                    status("正在调整操作方式");
+                    status(UiLang.Pick("正在调整操作方式", "Adjusting approach"));
                     continue;
                 }
                 repairing = detail = false;
@@ -846,7 +856,7 @@ internal sealed partial class Agent(IPlanner planner, Action<string> status, boo
                 {
                     history.Add("该位置和输入方式已尝试但没有确认效果，本轮未重做。请换滚动区域、焦点明确的键盘操作或其他入口。");
                     needImage = autoVision && !controlsOnly;
-                    status("正在寻找其他操作方式");
+                    status(UiLang.Pick("正在寻找其他操作方式", "Looking for another way"));
                     continue;
                 }
                 var scene = HashCode.Combine(target.Handle, view.Location, Signature(view), SceneKey(view.LocalFrame));
@@ -937,7 +947,7 @@ internal sealed partial class Agent(IPlanner planner, Action<string> status, boo
                         string.Equals(item.State, action.Purpose, StringComparison.OrdinalIgnoreCase))
                     {
                         history.Add("该控件已达到目标状态，未再次切换。");
-                        if (plan.Finish) { Outcome = "已核实目标状态，无需再次切换。"; return; }
+                        if (plan.Finish) { Outcome = UiLang.Pick("已核实目标状态，无需再次切换。", "Verified the requested state. No further toggle needed."); return; }
                         break;
                     }
                     if (item != null && evidence is { Purpose: "on" or "off" } && item.Id == evidence.CurrentId)
@@ -1042,7 +1052,7 @@ internal sealed partial class Agent(IPlanner planner, Action<string> status, boo
                             break;
                         }
                         action = attempts.Adjust(view, action);
-                        status($"目标未响应，正在尝试第 {view.Feedback!.Tried.Length + 1} 个落点");
+                        status(UiLang.Pick($"目标未响应，正在尝试第 {view.Feedback!.Tried.Length + 1} 个落点", $"No response. Trying position {view.Feedback!.Tried.Length + 1}"));
                     }
                     else if (action.Retry || lastPoint != null && SamePoint(action, lastPoint))
                         throw new InvalidOperationException("已点过这个位置，未重复点击。请检查应用是否已有响应。");
@@ -1066,7 +1076,7 @@ internal sealed partial class Agent(IPlanner planner, Action<string> status, boo
                         {
                             if (browser == null && !TabCloseRequest.BrowserWindow(target) && SavePrompt.DiscardRequested(goal))
                                 await FinishClose(target, goal, pointer, ct);
-                            else Outcome = "已派发一次关闭操作，未重复执行。";
+                            else Outcome = UiLang.Pick("已派发一次关闭操作，未重复执行。", "Sent one close request. Please verify the result.");
                             return;
                         }
                         trials.Sent(target, view, Signature(view), action);
@@ -1083,7 +1093,7 @@ internal sealed partial class Agent(IPlanner planner, Action<string> status, boo
                         Controls.Reconsider(target);
                         if (message != null && action.Chat == "send")
                         {
-                            Outcome = "已执行一次发送操作，请在会话中核实送达情况。";
+                            Outcome = UiLang.Pick("已执行一次发送操作，请在会话中核实送达情况。", "Sent once. Check delivery in the conversation.");
                             return;
                         }
                         if (message != null && action.Chat == "compose")
@@ -1094,7 +1104,7 @@ internal sealed partial class Agent(IPlanner planner, Action<string> status, boo
                             target = ActiveTarget = nextWindow;
                             pendingInteraction = null;
                             history.Add(popups.InPopup ? "已进入本次点击打开的弹窗。仅按新窗口的控件和画面继续，旧坐标已失效。" : "弹窗已关闭，已回到原窗口。");
-                            status(popups.InPopup ? "正在观察应用弹窗" : "已回到原窗口");
+                            status(popups.InPopup ? UiLang.Pick("正在观察应用弹窗", "Checking the app dialog") : UiLang.Pick("已回到原窗口", "Back in the original window"));
                             last = null;
                             lastPoint = null;
                             attempts = null;
@@ -1102,7 +1112,7 @@ internal sealed partial class Agent(IPlanner planner, Action<string> status, boo
                             failed.Clear();
                             stalls = 0;
                             expectChange = !plan.Finish;
-                            if (plan.Finish && action.Op == "point") Outcome = "已派发画面点击，弹窗已切换，操作结果尚未核实。";
+                            if (plan.Finish && action.Op == "point") Outcome = UiLang.Pick("已派发画面点击，弹窗已切换，操作结果尚未核实。", "Clicked. Dialog changed. Result unverified.");
                             break;
                         }
                     }
@@ -1120,7 +1130,7 @@ internal sealed partial class Agent(IPlanner planner, Action<string> status, boo
                         if (ex is ObscuredTargetException && !view.InMenu && !popups.InPopup && expansionAttempts.Add(target.Handle) &&
                             await ExpandIfPossible(target, view.Bounds, ct))
                         {
-                            status("目标被遮挡，已最大化并重新定位");
+                            status(UiLang.Pick("目标被遮挡，已最大化并重新定位", "Maximized to locate hidden target"));
                             history.Add("上一步目标被遮挡，未执行。窗口已最大化，忽略旧编号和坐标，按新布局继续，勿重复已完成的动作。");
                             last = null;
                             failed.Clear();
@@ -1147,7 +1157,7 @@ internal sealed partial class Agent(IPlanner planner, Action<string> status, boo
                         }
                         else history.Add("本动作未派发：" + ex.Message + " 请重新定位，禁止重复已完成的步骤。");
                         needImage = autoVision;
-                        status(needImage ? "控件无法定位，切换到画面" : "位置已改变，重新观察目标");
+                        status(needImage ? UiLang.Pick("控件无法定位，切换到画面", "Switching to vision") : UiLang.Pick("位置已改变，重新观察目标", "Layout changed. Checking target."));
                         expectChange = true;
                         break;
                     }
@@ -1181,10 +1191,10 @@ internal sealed partial class Agent(IPlanner planner, Action<string> status, boo
                 }
                 if (plan.Finish && !expectChange)
                 {
-                    if (lastPoint != null) Outcome = "已派发画面点击，应用是否接受该操作尚未核实。";
-                    if (browser != null && media) Outcome = view.Page?.Playing == true ? "检测到播放进度正在前进。" : "已操作网页，未能确认播放进度。";
+                    if (lastPoint != null) Outcome = UiLang.Pick("已派发画面点击，应用是否接受该操作尚未核实。", "Clicked. App response unverified.");
+                    if (browser != null && media) Outcome = view.Page?.Playing == true ? UiLang.Pick("检测到播放进度正在前进。", "Playback is advancing.") : UiLang.Pick("已操作网页，未能确认播放进度。", "Page interaction complete. Playback unverified.");
                     if (result != null && !DidWrite) throw new InvalidOperationException($"计算结果 {result} 尚未写入。");
-                    if (newBody != null && DidWrite) Outcome = (CalculationReport == null ? "" : CalculationReport + "\n") + "已写入新文档并核对正文。";
+                    if (newBody != null && DidWrite) Outcome = (CalculationReport == null ? "" : CalculationReport + "\n") + UiLang.Pick("已写入新文档并核对正文。", "Verified the text in the new document.");
                     return;
                 }
                 // A window handoff already waited for stable bounds and focus.

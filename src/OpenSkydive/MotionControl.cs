@@ -80,7 +80,7 @@ internal sealed partial class Agent
             var frame = view.LocalFrame!;
             var detector = new Detector(frame.Width, frame.Height);
             var marks = detector.Detect(frame);
-            status("正在识别运动区域和目标");
+            status(UiLang.Pick("正在识别运动区域和目标", "Identifying movement and targets"));
             then = Stopwatch.GetTimestamp();
             ModelCalls++;
             var guide = await model.LocateMotion(goal, view, marks, Dispatched, ct);
@@ -132,7 +132,7 @@ internal sealed partial class Agent
             bool started = false;
             bool recovered = false;
             bool pause = guide.Pause == "space";
-            status("本机实时跟踪 · Esc 停止");
+            status(UiLang.Pick("本机实时跟踪 · Esc 停止", "Local tracking · Esc to stop"));
             try
             {
                 while (clock.ElapsedMilliseconds < 30000 && Count < 78)
@@ -213,7 +213,7 @@ internal sealed partial class Agent
                     Press("space");
             }
             if (hits < count) throw new InvalidOperationException($"本轮跟踪结束，观察到 {hits} 次触达。");
-            Outcome = $"实时跟踪已触达 {hits} 个目标{(pause ? "，已按暂停键" : "")}。\n本机 {LocalFrames} 帧 · 采样到转向最慢 {MaxKeyMs:0} 毫秒";
+            Outcome = UiLang.English ? $"Reached {hits} targets{(pause ? ", pause key sent" : "")}.\nLocal frames: {LocalFrames} · Max sample-to-key delay: {MaxKeyMs:0} ms" : $"实时跟踪已触达 {hits} 个目标{(pause ? "，已按暂停键" : "")}。\n本机 {LocalFrames} 帧 · 采样到转向最慢 {MaxKeyMs:0} 毫秒";
             return true;
         }
         return false;

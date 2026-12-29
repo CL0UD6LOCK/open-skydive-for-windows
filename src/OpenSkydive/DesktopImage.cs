@@ -120,7 +120,7 @@ internal sealed partial class Agent
     {
         if (BodyOf(view) is not { } body || newBody != null && newBody != target.Handle + ":" + Identity(body))
             throw new InvalidOperationException("已截取桌面，但未找到文档正文，未粘贴。");
-        status("正在将桌面截图插入正文");
+        status(UiLang.Pick("正在将桌面截图插入正文", "Inserting screenshot into document"));
         var before = await Read(() =>
         {
             Desktop.CheckKeyboard(target, body, ct);
@@ -143,7 +143,7 @@ internal sealed partial class Agent
             if (await Read(() => PictureCount(body, false), ct) <= before) continue;
             DidWrite = true;
             Progress = "";
-            Outcome = newBody == null ? "已在正文中核实新增的桌面截图。" : "已新建文档并核实正文中的桌面截图。";
+            Outcome = newBody == null ? UiLang.Pick("已在正文中核实新增的桌面截图。", "Verified the screenshot in the document.") : UiLang.Pick("已新建文档并核实正文中的桌面截图。", "Created a document and verified the screenshot inside.");
             return;
         }
         throw new InvalidOperationException("未能核实新增图片，未重复粘贴。");

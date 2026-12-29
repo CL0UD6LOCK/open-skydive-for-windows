@@ -240,7 +240,7 @@ internal sealed partial class Agent
         var names = before.Names;
         if (ItemSelection.UniqueName(names, request.Title, request.Rank) is int hit) return hit;
         if (planner is not IItemSelector selector) throw new InvalidOperationException("无法根据描述选定标签页，未关闭。");
-        status("正在根据标签标题和相对位置查找…");
+        status(UiLang.Pick("正在根据标签标题和相对位置查找…", "Matching tabs by title and position…"));
         var start = Environment.TickCount64;
         ModelCalls++;
         try
@@ -256,7 +256,7 @@ internal sealed partial class Agent
     async Task CloseTabs(Target target, string goal, TabCloseRequest request, PointerWindow pointer, CancellationToken ct)
     {
         if (!request.Accepts(target)) throw new InvalidOperationException("目标浏览器不匹配，未关闭。");
-        status("正在核对标签页顺序…");
+        status(UiLang.Pick("正在核对标签页顺序…", "Checking tab order…"));
         var before = await Read(() => ReadStrip(target, ct), ct);
         string[] ids;
         if (request.Selection is { } selection)
@@ -299,8 +299,8 @@ internal sealed partial class Agent
             current = await CloseBoundTab(target, request, current, index, pointer, id == ids[0], ct);
         }
         Outcome = ids.Length == 1
-            ? $"已关闭原第 {Array.IndexOf(before.Order, ids[0]) + 1} 个标签页，标签数从 {before.Tabs.Length} 减至 {current.Tabs.Length}，其他标签均保留。"
-            : $"已关闭刚才匹配的 {ids.Length} 个标签页，其余 {current.Tabs.Length} 个均保留。";
+            ? UiLang.Pick($"已关闭原第 {Array.IndexOf(before.Order, ids[0]) + 1} 个标签页，标签数从 {before.Tabs.Length} 减至 {current.Tabs.Length}，其他标签均保留。", $"Closed original tab {Array.IndexOf(before.Order, ids[0]) + 1}. Tab count changed from {before.Tabs.Length} to {current.Tabs.Length}. Other tabs preserved.")
+            : UiLang.Pick($"已关闭刚才匹配的 {ids.Length} 个标签页，其余 {current.Tabs.Length} 个均保留。", $"Closed {ids.Length} matching tabs. Preserved the other {current.Tabs.Length}.");
     }
 
     async Task<(ControlRef Button, Pt Point)?> LocateTabClose(Target target, TabEntry bound, CancellationToken ct)
@@ -342,7 +342,7 @@ internal sealed partial class Agent
         if (!bound.Selected && before.Current >= 0 && await Read(() =>
             FindCloseButton(bound) == null && bound.Element.GetCurrentPropertyValue(UI.IsSelectionItemPatternAvailableProperty) is true, ct))
         {
-            status("关闭按钮已隐藏，正在选中目标标签…");
+            status(UiLang.Pick("关闭按钮已隐藏，正在选中目标标签…", "Close button hidden. Selecting tab…"));
             restore = before.Tabs[before.Current].Id;
             before = await SelectTab(target, before, index, ct);
             bound = before.Tabs[index];
@@ -354,7 +354,7 @@ internal sealed partial class Agent
         var located = await LocateTabClose(target, bound, ct);
         if (located == null)
         {
-            status("关闭按钮不可见，正在尝试最大化窗口…");
+            status(UiLang.Pick("关闭按钮不可见，正在尝试最大化窗口…", "Maximizing to find hidden close button…"));
             if (!await ExpandIfPossible(target, Bounds(target.Handle), ct))
                 throw new InvalidOperationException("关闭按钮仍不可见，未关闭。");
             var expanded = await Read(() => ReadStrip(target, ct), ct);
@@ -365,7 +365,7 @@ internal sealed partial class Agent
         }
         var (button, point) = located ?? throw new InvalidOperationException("最大化后关闭按钮仍然不可见，未关闭。");
         await pointer.Move(point, Bounds(target.Handle), ct);
-        status($"正在关闭第 {index + 1} 个标签页…");
+        status(UiLang.Pick($"正在关闭第 {index + 1} 个标签页…", $"Closing tab {index + 1}…"));
         await PointerWindow.DispatchOnce(target, commit =>
         {
             var now = ReadStrip(target, ct);
@@ -409,7 +409,7 @@ internal sealed partial class Agent
                 int original = restore == null ? -1 : Array.IndexOf(after.Order, restore);
                 if (original >= 0 && after.Current != original)
                 {
-                    status("已关闭目标，正在返回原标签页…");
+                    status(UiLang.Pick("已关闭目标，正在返回原标签页…", "Closed target. Returning to original tab…"));
                     return await SelectTab(target, after, original, ct);
                 }
                 return after;

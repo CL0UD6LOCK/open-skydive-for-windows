@@ -23,7 +23,7 @@ public partial class MainWindow
         if (!Busy || !live || finished || run!.IsCancellationRequested) return;
         editing = true;
         run.Cancel();
-        Inform("正在暂停，输入补充要求后按 Enter");
+        Inform(UiLang.Pick("正在暂停，输入补充要求后按 Enter", "Pausing. Add instructions and press Enter."));
     }
 
     internal void SubmitUpdate(string text)
@@ -35,7 +35,7 @@ public partial class MainWindow
         queued = queued == null ? text : Limit(queued + "，" + text);
         if (!finished) PauseForEdit();
         else run.Cancel();
-        Inform("收到补充，正在调整…");
+        Inform(UiLang.Pick("收到补充，正在调整…", "Adjusting to your instructions…"));
     }
 
     void UpdateSend()
@@ -44,12 +44,12 @@ public partial class MainWindow
         bool stop = Busy && string.IsNullOrWhiteSpace(Goal.Text);
         Up.Visibility = stop ? Visibility.Collapsed : Visibility.Visible;
         StopMark.Visibility = stop ? Visibility.Visible : Visibility.Collapsed;
-        string label = stop ? "停止" : Busy || revisions.Count > 0 ? "提交补充" : "发送";
-        Send.ToolTip = stop ? "停止  ·  Esc" : label + "  ·  Enter    换行  ·  Shift + Enter";
+        string label = stop ? UiLang.Pick("停止", "Stop") : Busy || revisions.Count > 0 ? UiLang.Pick("提交补充", "Update") : UiLang.Pick("发送", "Send");
+        Send.ToolTip = stop ? UiLang.Pick("停止  ·  Esc", "Stop  ·  Esc") : label + UiLang.Pick("  ·  Enter    换行  ·  Shift + Enter", "  ·  Enter    New line  ·  Shift + Enter");
         System.Windows.Automation.AutomationProperties.SetName(Send, label);
         Hint.Visibility = Goal.Text.Length == 0 ? Visibility.Visible : Visibility.Collapsed;
         FailureIcon.Visibility = failureHint == null ? Visibility.Collapsed : Visibility.Visible;
-        Hint.Text = failureHint ?? (Busy ? "随时补充要求…" : revisions.Count > 0 ? "补充要求，或输入“继续”…" : "想让我做什么？");
+        Hint.Text = failureHint ?? (Busy ? UiLang.Pick("随时补充要求…", "Add instructions anytime…") : revisions.Count > 0 ? UiLang.Pick("补充要求，或输入“继续”…", "Add instructions or type “continue”…") : UiLang.Pick("想让我做什么？", "What would you like me to do?"));
     }
 
     // Expose the target for hit testing without changing the user's placement.
@@ -103,9 +103,9 @@ public partial class MainWindow
         previousBrowser = previous?.Handle == target?.Handle ? browser : null;
         revisions.Add(new(goal, previous?.Process, agent.Dispatched.TakeLast(10).ToArray(), agent.Progress));
         if (revisions.Count > 6) revisions.RemoveAt(1);
-        var note = $"已暂停 · 已执行 {agent.Count} 步";
+        var note = UiLang.Pick($"已暂停 · 已执行 {agent.Count} 步", $"Paused · Actions taken: {agent.Count}");
         RememberTurn(goal, note);
         Message(note, false);
-        if (queued == null) Inform(note + "，输入补充后按 Enter，Esc 结束");
+        if (queued == null) Inform(note + UiLang.Pick("，输入补充后按 Enter，Esc 结束", ". Enter to resume, Esc to stop."));
     }
 }
