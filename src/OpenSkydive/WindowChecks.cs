@@ -7,22 +7,48 @@ using static OpenSkydive.Native;
 
 namespace OpenSkydive;
 
-// This surface exposes no UI Automation buttons, hit testing is done by WPF.
+// In hybrid mode a stale automation button sits behind the painted surface.
 internal sealed class Surface : Window
 {
-    public Surface()
+    public Surface(bool hybrid = false)
     {
         Width = 620; Height = 400; WindowStyle = WindowStyle.None; ResizeMode = ResizeMode.NoResize;
         Title = "OpenSkydive · Canvas"; WindowStartupLocation = WindowStartupLocation.CenterScreen;
         var canvas = new System.Windows.Controls.Canvas { Background = Brushes.White };
         Content = canvas;
+        if (hybrid)
+        {
+            var old = new System.Windows.Controls.Button { Content = "橙色色块", Width = 190, Height = 100, Focusable = false };
+            System.Windows.Controls.Canvas.SetTop(old, 130);
+            System.Windows.Controls.Canvas.SetLeft(old, 55);
+            old.Click += (_, _) => Title = "Canvas WRONG CONTROL";
+            canvas.Children.Add(old);
+        }
         foreach (var (x, color) in new[] { (42, Brushes.DarkOrange), (352, Brushes.RoyalBlue) })
         {
             var rect = new System.Windows.Shapes.Rectangle { Width = 218, Height = 140, Fill = color, RadiusX = 15, RadiusY = 15 };
             System.Windows.Controls.Canvas.SetTop(rect, 115);
             System.Windows.Controls.Canvas.SetLeft(rect, x);
             canvas.Children.Add(rect);
-            rect.MouseLeftButtonUp += (_, _) => Title = color == Brushes.RoyalBlue ? "Canvas OK" : "Canvas MISSED";
+            UIElement hit = rect;
+            if (hybrid)
+            {
+                var painted = new System.Windows.Controls.TextBlock { Text = " ", Background = Brushes.Transparent, Width = 208, Height = 130 };
+                System.Windows.Controls.Canvas.SetTop(painted, 120);
+                System.Windows.Controls.Canvas.SetLeft(painted, x + 5);
+                canvas.Children.Add(painted);
+                hit = painted;
+            }
+            hit.MouseLeftButtonUp += (_, _) =>
+            {
+                if (!hybrid) Title = color == Brushes.RoyalBlue ? "Canvas OK" : "Canvas MISSED";
+                else if (Title == "OpenSkydive · Canvas" && color == Brushes.DarkOrange)
+                {
+                    rect.Fill = Brushes.ForestGreen;
+                    Title = "Canvas ONE";
+                }
+                else Title = Title == "Canvas ONE" && color == Brushes.RoyalBlue ? "Canvas OK" : "Canvas MISSED";
+            };
         }
     }
 }
@@ -117,7 +143,45 @@ internal static partial class Acceptance
         await t.Activate(ct);
         await Task.Delay(350, ct);
     }
-    static async Task Vision(Process child)
+    sealed class FallbackProbe(IPlanner live) : IPlanner
+    {
+        int calls;
+        public async Task<Plan> Next(string goal, Target t, Snapshot view, List<string> history, CancellationToken ct)
+        {
+            calls++;
+            if (calls == 1)
+            {
+                var bad = view.Items.Single(i => i.Name == "橙色色块");
+                if (view.Image != null) throw new InvalidOperationException("提前看图");
+                return new Plan([new Step("click", bad.Id)], false);
+            }
+            if (view.Image == null || calls == 2 && view.Items.Any(i => i.Name == "橙色色块"))
+                throw new InvalidOperationException("未切换视觉或仍在推荐失效控件");
+            var plan = await live.Next(goal, t, view, history, ct);
+            File.AppendAllText("fallback-trace.txt", $"round={calls} {string.Join(",", plan.Actions.Select(a => a.Op))} finish={plan.Finish}\n");
+            return plan;
+        }
+    }
+    static async Task CheckFallback(Target t, Pt pos, CancellationToken ct)
+    {
+        int approved = 0;
+        bool ApproveTest(string msg, Pt? p, CancellationToken token)
+        {
+            if (!t.Active || p == null || approved >= 2) return false;
+            var b = Bounds(t.Handle);
+            double x = (p.Value.X - b.Left) / (double)b.Width, y = (p.Value.Y - b.Top) / (double)b.Height;
+            if (Math.Abs(x - (approved == 0 ? .24 : .74)) > .12 || Math.Abs(y - .46) > .13) return false;
+            approved++;
+            return true;
+        }
+        var agent = new Agent(new FallbackProbe(Live()), msg => File.AppendAllText("fallback-trace.txt", msg + "\n"), ApproveTest, true);
+        await agent.Run(t, "先点橙色色块，等变成绿色后再点击蓝色色块。两个色块各点一次。", ct);
+        await Task.Delay(300, ct);
+        if (Title(t.Handle) != "Canvas OK" || approved != 2 || agent.Count != 2 || agent.VisualRounds < 2 || pos != Pointer())
+            throw new InvalidOperationException($"画布验证失败 {Title(t.Handle)} steps={agent.Count} approvals={approved}");
+        File.WriteAllText("fallback-test.txt", $"ok=True unusableControlExcluded=True twoHits=True primaryUnchanged=True visualRounds={agent.VisualRounds}");
+    }
+    static async Task Vision(Process child, bool hybrid = false)
     {
         using var timeout = new CancellationTokenSource(45000);
         var ct = timeout.Token;
@@ -149,6 +213,11 @@ internal static partial class Acceptance
         }
         var trace = new List<string>();
         trace.Add($"test cursor inside: {Bounds(t.Handle).Contains(pos)}");
+        if (hybrid)
+        {
+            await CheckFallback(t, pos, ct);
+            return;
+        }
         var agent = new Agent(Live(), trace.Add, Approve, true);
         await agent.Run(t, "点击蓝色色块中心一次。", ct);
         await Task.Delay(350, ct);

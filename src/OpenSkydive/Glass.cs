@@ -4,7 +4,6 @@ using Windows.UI.Composition.Desktop;
 using WinRT;
 using System.Runtime.InteropServices;
 using System.Windows;
-using System.Windows.Input;
 using System.Windows.Interop;
 using System.Windows.Media;
 
@@ -30,7 +29,11 @@ public partial class MainWindow
 
     void EnableGlass()
     {
-        if (SystemParameters.HighContrast) return;
+        if (SystemParameters.HighContrast)
+        {
+            Frost.Background = Brushes.White;
+            return;
+        }
         try
         {
             // DComp visuals sit above WPF on the same HWND. Give the blur its own
@@ -54,10 +57,12 @@ public partial class MainWindow
             finally { Marshal.Release(raw); }
             glass = compositor.CreateSpriteVisual();
             glass.Brush = compositor.CreateHostBackdropBrush();
+            // Mix DWM's strongly blurred backdrop with the actual windows below it.
+            glass.Opacity = 0.58f;
             shape = compositor.CreateRoundedRectangleGeometry();
             glass.Clip = compositor.CreateGeometricClip(shape);
             backdrop.Root = glass;
-            Frost.Background = new SolidColorBrush(Color.FromArgb(104, 231, 244, 255));
+            Frost.Background = new SolidColorBrush(Color.FromArgb(137, 240, 248, 255));
             // SizeToContent raises WPF SizeChanged before the HWND has its new
             // bounds. Read the native rectangle only once Windows applies the size.
             HwndSource.FromHwnd(hwnd).AddHook(GlassWindowMessage);
@@ -101,13 +106,6 @@ public partial class MainWindow
         shape.Size = glass.Size = new Vector2(rect.Width, rect.Height);
         shape.CornerRadius = new Vector2(34 * scale);
     }
-    void Lens_Move(object sender, MouseEventArgs e)
-    {
-        var point = e.GetPosition(Pane);
-        if (Pane.ActualWidth <= 0 || Pane.ActualHeight <= 0) return;
-        Glint.Center = Glint.GradientOrigin = new Point(point.X / Pane.ActualWidth, point.Y / Pane.ActualHeight * .32);
-    }
-    void Lens_Leave(object sender, MouseEventArgs e) => Glint.Center = Glint.GradientOrigin = new Point(.23, 0);
     void More_Click(object sender, RoutedEventArgs e)
     {
         Tools.Visibility = Tools.IsVisible ? Visibility.Collapsed : Visibility.Visible;

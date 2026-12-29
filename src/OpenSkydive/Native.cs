@@ -49,6 +49,7 @@ internal static class Native
     [DllImport("user32.dll")] internal static extern bool SetForegroundWindow(nint h);
     [DllImport("user32.dll")] internal static extern nint GetForegroundWindow();
     [DllImport("user32.dll")] internal static extern nint GetAncestor(nint h, int flags);
+    [DllImport("user32.dll")] internal static extern nint GetWindow(nint h, uint command);
     [DllImport("user32.dll")] internal static extern nint WindowFromPoint(Pt p);
     [DllImport("user32.dll")] internal static extern bool GetCursorPos(out Pt p);
     [DllImport("user32.dll")] internal static extern bool GetWindowRect(nint h, out Box r);

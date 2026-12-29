@@ -21,6 +21,8 @@ internal static partial class Acceptance
             foreach (var label in new[] { "删除", "覆盖已有文件", "确认付款", "发送", "Delete", "Overwrite" })
                 if (!Agent.NeedsApproval("EXCEL", "打开", new Step("click"), label)) throw new InvalidOperationException("高风险操作未拦截");
             if (Agent.NeedsApproval("EXCEL", "新建", new Step("point"), "空白工作簿") ||
+                !Agent.NeedsApproval("Demo", "给联系人发第一个表情包", new Step("click"), "贴纸 1") ||
+                !Agent.NeedsApproval("Demo", "发给联系人", new Step("point"), "打开") ||
                 !Agent.NeedsApproval("EXCEL", "打开", new Step("point"), "") ||
                 !Agent.NeedsApproval("EXCEL", "删除文件", new Step("click"), "确定"))
                 throw new InvalidOperationException("坐标或确认按钮的风险判断有误");
@@ -84,6 +86,9 @@ internal static partial class Acceptance
 
     static async Task AutoTest(MainWindow main, Process child)
     {
+        var p = new Step("point", X: 300, Y: 500);
+        if (!Agent.SamePoint(p, p with { X = 305, Text = "another label" }) || Agent.SamePoint(p, p with { X = 680 }))
+            throw new InvalidOperationException("视觉重复点击判定错误");
         Target a = new(1, 11, "notepad", "周报.txt - Notepad"), b = new(2, 22, "notepad", "记录.txt - Notepad");
         Target[] pair = [a, b];
         if (WindowChoice.Choose(pair, "在周报里写", b, b) != a || WindowChoice.Choose(pair, "记事本里写", a, b) != a ||
@@ -135,6 +140,48 @@ internal static partial class Acceptance
             catch (InvalidOperationException ex) when (ex.Message.Contains("检测到密码框") && blocked.VisualRounds == 0) { }
         }
         finally { password.Close(); }
-        File.WriteAllText("auto-test.txt", "ok=True windowMatch=True activated=True controlsFirst=True visualRounds=1 resumedControls=True noReplay=True optOut=True passwordBlocked=True");
+        await CheckPopups(ct);
+        File.WriteAllText("auto-test.txt", "ok=True windowMatch=True activated=True controlsFirst=True visualRounds=1 resumedControls=True noReplay=True optOut=True passwordBlocked=True ownedPopup=True siblingBlocked=True");
+    }
+
+    sealed class PopupProbe : IPlanner
+    {
+        public Task<Plan> Next(string goal, Target t, Snapshot view, List<string> history, CancellationToken ct)
+        {
+            var name = history.Count == 0 ? "展开选项" : t.Title == "子面板" ? "选择蓝色" : "检查结果";
+            var button = view.Items.Single(i => i.Name == name);
+            return Task.FromResult(new Plan([new Step("click", button.Id)], name == "检查结果"));
+        }
+    }
+    static async Task CheckPopups(CancellationToken ct)
+    {
+        var open = new System.Windows.Controls.Button { Content = "展开选项" };
+        var pick = new System.Windows.Controls.Button { Content = "选择蓝色" };
+        var root = new Window { Title = "主面板", Width = 320, Height = 170, Content = open };
+        var child = new Window { Title = "子面板", Width = 280, Height = 150, Content = pick };
+        var sibling = new Window { Title = "同进程无关窗口", Width = 280, Height = 150 };
+        bool done = false;
+        open.Click += (_, _) =>
+        {
+            if (open.Content.Equals("检查结果")) done = true;
+            else { child.Owner = root; child.Show(); }
+        };
+        pick.Click += (_, _) => { open.Content = "检查结果"; child.Close(); root.Activate(); };
+        try
+        {
+            root.Show();
+            var t = new Target(new WindowInteropHelper(root).Handle, Environment.ProcessId, "OpenSkydive.Win", root.Title);
+            await FocusTest(t, ct);
+            var agent = new Agent(new PopupProbe(), msg => File.AppendAllText("auto-trace.txt", msg + "\n"), (_, _, _) => false);
+            await agent.Run(t, "查看选项", ct);
+            if (!done || agent.Count != 3 || agent.ActiveTarget != t) throw new InvalidOperationException("未回到原窗口");
+            var tracker = new PopupTracker();
+            tracker.BeforeClick(t);
+            sibling.Show();
+            await Task.Delay(140, ct);
+            try { await tracker.AfterClick(t, ct); throw new InvalidOperationException("未拦截无关窗口"); }
+            catch (InvalidOperationException ex) when (ex.Message.Contains("前台已切换")) { }
+        }
+        finally { sibling.Close(); root.Close(); }
     }
 }

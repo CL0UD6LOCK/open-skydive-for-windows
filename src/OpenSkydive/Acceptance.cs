@@ -60,7 +60,7 @@ internal static partial class Acceptance
     internal static int Run(Application app, string mode)
     {
         using var child = mode is "--preview" or "--excel-test" or "--notepad-test" or "--edge-test" or "--calc-test" or "--calc-live" or "--math-test" or "--multiline-test" or "--web-test" or "--chrome-test" or "--site-check" or "--edge-site-check" ? null :
-            App.OpenPractice(mode == "--vision-test" ? "--canvas" : "--practice");
+            App.OpenPractice(mode == "--vision-test" ? "--canvas" : mode == "--fallback-test" ? "--hybrid" : "--practice");
         var main = new MainWindow();
         app.ShutdownMode = ShutdownMode.OnExplicitShutdown;
         main.ContentRendered += async (_, _) =>
@@ -83,6 +83,7 @@ internal static partial class Acceptance
                 else if (mode is "--calc-test" or "--calc-live") { main.Hide(); await Notepad(main, mode); }
                 else if (mode == "--edge-test") { main.Hide(); await Edge(); }
                 else if (mode == "--vision-test") { main.Hide(); await Vision(child!); }
+                else if (mode == "--fallback-test") { main.Hide(); await Vision(child!, true); }
                 else if (child == null)
                 {
                     main.Settings.Visibility = Visibility.Collapsed;

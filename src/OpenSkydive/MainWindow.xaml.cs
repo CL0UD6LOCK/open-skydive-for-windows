@@ -234,6 +234,7 @@ public partial class MainWindow : Window
         var monitor = new DispatcherTimer { Interval = TimeSpan.FromMilliseconds(50) };
         monitor.Tick += (_, _) =>
         {
+            if (agent.ActiveTarget != null) currentTask = agent.ActiveTarget;
             if (!agent.Confirming && !agent.Switching && !cts.IsCancellationRequested && (agent.ActiveTarget ?? target)?.Active == false)
             {
                 interrupted = "已停止，目标窗口失去焦点。"; cts.Cancel();

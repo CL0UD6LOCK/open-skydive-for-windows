@@ -21,6 +21,19 @@ internal record ControlRef(int Id, string Role, string Name, Box Rect, UI Elemen
 }
 internal record Snapshot(Box Bounds, List<ControlRef> Items, string? Image = null, PageInfo? Page = null, Uri? Location = null)
 {
+    // IDs are snapshot-local. Reject the same visible candidate even if it has
+    // been renumbered, without hiding another row with the same label.
+    internal Snapshot WithoutFailed(IReadOnlyList<ControlRef> failed)
+    {
+        if (failed.Count == 0) return this;
+        return this with
+        {
+            Items = Items.Where(c => c is { Editable: true, Focused: true } ||
+                !failed.Any(f => f.Role == c.Role && f.Name == c.Name &&
+                    Math.Abs(f.Rect.Center.X - c.Rect.Center.X) <= 6 &&
+                    Math.Abs(f.Rect.Center.Y - c.Rect.Center.Y) <= 6)).ToList()
+        };
+    }
     public ControlRef Get(int id) => Items.Find(c => c.Id == id) ?? throw new InvalidOperationException("窗口中找不到指定控件，已停止。");
 }
 // Thrown before any UIA action or keystroke has been dispatched.
