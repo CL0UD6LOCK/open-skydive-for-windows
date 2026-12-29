@@ -71,7 +71,7 @@ public partial class MainWindow : Window
         };
         SizeChanged += (_, _) =>
         {
-            if (!IsLoaded || Busy || Conversation.Visibility != Visibility.Visible && Settings.Visibility != Visibility.Visible &&
+            if (!IsLoaded || Busy || Settings.Visibility != Visibility.Visible &&
                 Tools.Visibility != Visibility.Visible) return;
             var area = SystemParameters.WorkArea;
             if (Top >= area.Top && Top < area.Bottom && Top + ActualHeight > area.Bottom)
@@ -278,13 +278,13 @@ public partial class MainWindow : Window
             {
                 var address = webFixture ?? web.Address;
                 Inform("正在启动浏览器…");
-                target = await Browser.Launch(address, cts.Token, webFixture == null ? null : Path.Combine(Path.GetDirectoryName(webFixture.LocalPath)!, "profile"), web.Preferred);
+                var fixtureDir = webFixture == null ? null : Path.GetDirectoryName(webFixture.LocalPath);
+                target = await Browser.Launch(address, cts.Token, fixtureDir == null ? null : Path.Combine(fixtureDir, "profile"),
+                    web.Preferred, Path.GetFileName(fixtureDir));
                 if (webFixture != null)
                 {
                     TestBrowser = target;
-                    if (!target.Active) await Task.Delay(500, cts.Token);
-                    if (!target.Active)
-                        await Task.Run(() => System.Windows.Automation.AutomationElement.FromHandle(target.Handle).SetFocus(), cts.Token);
+                    await Acceptance.FocusTest(target, cts.Token);
                 }
                 openOnly = web.OpenOnly;
                 if (address != null) browser = new Browser(address);

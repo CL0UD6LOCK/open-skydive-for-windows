@@ -128,9 +128,9 @@ internal static class Desktop
                     if (vision && c.IsPassword) throw new InvalidOperationException("检测到密码框，未发送截图。");
                     if (!c.IsEnabled || c.IsPassword) continue;
                     var b = ToBox(c.BoundingRectangle);
-                    if (b.Width < 4 || b.Height < 4 || !bounds.Contains(b.Center) &&
-                        (Math.Min(bounds.Right, b.Right) - Math.Max(bounds.Left, b.Left) < 4 ||
-                         Math.Min(bounds.Bottom, b.Bottom) - Math.Max(bounds.Top, b.Top) < 4)) continue;
+                    b = new Box(Math.Max(bounds.Left, b.Left), Math.Max(bounds.Top, b.Top),
+                        Math.Min(bounds.Right, b.Right), Math.Min(bounds.Bottom, b.Bottom));
+                    if (b.Width < 4 || b.Height < 4) continue;
                     var role = c.ControlType.ProgrammaticName.Split('.').Last();
                     var name = Short(c.Name);
                     if (page != null && role == "Edit" && name.Length == 0) name = Short(c.HelpText);

@@ -88,7 +88,7 @@ internal static partial class Acceptance
                 throw new InvalidOperationException($"{name} 检查失败 zoom={IsZoomed(h)} steps={agent.Count} plans={agent.ModelCalls}");
         }
     }
-    static async Task ReflowTest()
+    static async Task ReflowTest(MainWindow main)
     {
         var id = "Layout-" + Guid.NewGuid().ToString("N");
         var page = Path.GetFullPath(id + ".html");
@@ -113,10 +113,13 @@ internal static partial class Acceptance
         foreach (var kind in new[] { BrowserKind.Edge, BrowserKind.Chrome })
         {
             using var timeout = new CancellationTokenSource(25000);
-            var t = await Browser.Launch(url, timeout.Token, Path.GetFullPath(id + kind), kind);
+            main.Show();
+            main.Activate();
+            var t = await Browser.Launch(url, timeout.Token, Path.GetFullPath(id + kind), kind, id);
             try
             {
                 await FocusTest(t, timeout.Token);
+                main.Hide();
                 var browser = new Browser(url);
                 await browser.WaitReady(t, timeout.Token);
                 await CheckReflow(t, browser);
@@ -213,9 +216,17 @@ internal static partial class Acceptance
         }
     }
     static DeepSeek Live() => new(Environment.GetEnvironmentVariable("DEEPSEEK_API_KEY") ?? throw new InvalidOperationException("缺少密钥"));
-    static async Task FocusTest(Target t, CancellationToken ct)
+    internal static async Task FocusTest(Target t, CancellationToken ct)
     {
         await Task.Delay(650, ct);
+        if (!t.Active && (t.Title.StartsWith("SkyMedia-") || t.Title.StartsWith("Layout-")) && Pid(t.Handle) == t.Pid)
+        {
+            // Some browsers don't expose a focusable top-level automation element.
+            ShowWindowAsync(t.Handle, 6);
+            await Task.Delay(330, ct);
+            ShowWindowAsync(t.Handle, 9);
+            await Task.Delay(400, ct);
+        }
         if (!t.Active) await Task.Run(() => AutomationElement.FromHandle(t.Handle).SetFocus(), ct).WaitAsync(TimeSpan.FromSeconds(4), ct);
         await t.Activate(ct);
         await Task.Delay(350, ct);

@@ -98,7 +98,8 @@ internal sealed class Browser(Uri origin)
         catch (Exception e) when (e is UnauthorizedAccessException or System.Security.SecurityException or IOException) { }
         return Executable(BrowserKind.Edge) != null ? BrowserKind.Edge : BrowserKind.Chrome;
     }
-    internal static async Task<Target> Launch(Uri? destination, CancellationToken ct, string? testProfile = null, BrowserKind? preferred = null)
+    internal static async Task<Target> Launch(Uri? destination, CancellationToken ct, string? testProfile = null, BrowserKind? preferred = null,
+        string? fixtureTitle = null)
     {
         var kind = preferred ?? (testProfile != null ? BrowserKind.Edge : DefaultKind());
         var exe = Executable(kind) ?? throw new InvalidOperationException($"未找到 {kind}，请检查安装或指定其他浏览器。");
@@ -124,7 +125,8 @@ internal sealed class Browser(Uri origin)
             await Task.Delay(120, ct);
             var windows = Native.Windows().Where(w => !before.Contains(w.Handle) &&
                 w.Process.Equals(name, StringComparison.OrdinalIgnoreCase) &&
-                (testProfile == null || w.Pid == process.Id)).ToList();
+                (testProfile == null || w.Pid == process.Id) &&
+                (fixtureTitle == null || w.Title.Contains(fixtureTitle))).ToList();
             if (windows.Count == 1 && (windows[0].Active || testProfile != null || i > 10))
                 return windows[0];
         }
