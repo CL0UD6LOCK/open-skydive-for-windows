@@ -1,0 +1,103 @@
+<Window x:Class="OpenSkydive.MainWindow" xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation" xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+  Title="OpenSkydive · Windows" WindowStyle="None" AllowsTransparency="True" Background="Transparent" Topmost="True"
+  Width="608" SizeToContent="Height" ResizeMode="NoResize" WindowStartupLocation="CenterScreen" FontFamily="Microsoft YaHei UI" Foreground="#192340"
+  PreviewKeyDown="OnKeys" UseLayoutRounding="True">
+  <Window.Resources>
+    <Style TargetType="Button">
+      <Setter Property="Cursor" Value="Hand"/><Setter Property="Foreground" Value="#344665"/><Setter Property="Background" Value="#EDF1F9"/>
+      <Setter Property="FontSize" Value="13"/><Setter Property="Padding" Value="13,8"/>
+      <Setter Property="Template"><Setter.Value><ControlTemplate TargetType="Button">
+        <Border x:Name="b" Background="{TemplateBinding Background}" CornerRadius="8" Padding="{TemplateBinding Padding}">
+          <ContentPresenter HorizontalAlignment="Center" VerticalAlignment="Center"/>
+        </Border>
+        <ControlTemplate.Triggers>
+          <Trigger Property="IsMouseOver" Value="True"><Setter TargetName="b" Property="Opacity" Value=".8"/></Trigger>
+          <Trigger Property="IsPressed" Value="True"><Setter TargetName="b" Property="Opacity" Value=".62"/></Trigger>
+          <Trigger Property="IsEnabled" Value="False"><Setter TargetName="b" Property="Opacity" Value=".48"/></Trigger>
+        </ControlTemplate.Triggers>
+      </ControlTemplate></Setter.Value></Setter>
+    </Style>
+    <Style TargetType="ListBoxItem">
+      <Setter Property="Padding" Value="12,9"/>
+      <Setter Property="HorizontalContentAlignment" Value="Stretch"/>
+    </Style>
+  </Window.Resources>
+  <Border Margin="18" CornerRadius="22" Background="#FAFBFE" BorderBrush="#CAD6EE" BorderThickness="1">
+    <Border.Effect><DropShadowEffect Color="#1B2D50" ShadowDepth="4" BlurRadius="17" Opacity="0.27"/></Border.Effect>
+    <StackPanel Margin="24,18,24,20">
+      <Grid Background="Transparent" MouseLeftButtonDown="DragPanel">
+        <StackPanel Orientation="Horizontal">
+          <Border Width="34" Height="34" CornerRadius="11" Background="#205CEE">
+            <Canvas><Path Data="M7,7 L13,27 L17,18 L27,14 Z" Fill="White"/><Path Data="M18,21 L26,29 M25,3 L25,9 M22,6 L28,6" Stroke="#9ED8FF" StrokeThickness="2" StrokeStartLineCap="Round" StrokeEndLineCap="Round"/></Canvas>
+          </Border>
+          <TextBlock Text="OpenSkydive" FontFamily="Segoe UI" FontSize="20" FontWeight="SemiBold" Margin="10,0,0,1" VerticalAlignment="Center"/>
+          <Border CornerRadius="7" Background="#E6EEFF" Padding="8,4" Margin="12,0,0,0" VerticalAlignment="Center">
+            <TextBlock Text="前台操作" Foreground="#2059C7" FontSize="11" FontWeight="SemiBold"/>
+          </Border>
+        </StackPanel>
+        <StackPanel Orientation="Horizontal" HorizontalAlignment="Right">
+          <Button FontFamily="Segoe MDL2 Assets" Background="Transparent" Padding="10" FontSize="15" Content="&#xE713;" ToolTip="API 设置" Click="Settings_Click"/>
+          <Button FontFamily="Segoe MDL2 Assets" Background="Transparent" Padding="10" Content="&#xE921;" ToolTip="最小化" Click="Minimize_Click"/>
+          <Button FontFamily="Segoe MDL2 Assets" Background="Transparent" Padding="10" Content="&#xE8BB;" ToolTip="退出" Click="Close_Click"/>
+        </StackPanel>
+      </Grid>
+      <StackPanel x:Name="Body">
+        <Border x:Name="Settings" Margin="0,15,0,0" Padding="14" CornerRadius="12" Background="#EBF1FE" Visibility="Collapsed">
+          <StackPanel>
+            <TextBlock Text="DeepSeek API Key" FontWeight="SemiBold" FontSize="14"/>
+            <PasswordBox x:Name="Password" Margin="0,9,0,7" Padding="9" BorderThickness="1" BorderBrush="#CBD7EE" MaxLength="256" PasswordChanged="UpdateKey"/>
+            <TextBlock x:Name="KeyHint" FontSize="12" Foreground="#455676" TextWrapping="Wrap"/>
+          </StackPanel>
+        </Border>
+        <Grid Margin="0,22,0,9">
+          <TextBlock Text="目标窗口" FontSize="13" FontWeight="SemiBold"/>
+          <TextBlock Text="2 号光标  ·  系统键盘" HorizontalAlignment="Right" Foreground="#5B6984" FontSize="12"/>
+        </Grid>
+        <Button x:Name="Picker" Background="#E9EFFB" HorizontalContentAlignment="Stretch" Padding="0" Click="Pick_Click">
+          <Grid Width="516" Height="45">
+            <TextBlock Margin="14,0,0,0" Text="&#xE8A7;" FontFamily="Segoe MDL2 Assets" Foreground="#2B60DA" VerticalAlignment="Center" FontSize="17"/>
+            <TextBlock x:Name="TargetTitle" Text="选择窗口" TextTrimming="CharacterEllipsis" Margin="43,0,40,0" VerticalAlignment="Center" FontSize="14"/>
+            <TextBlock Margin="0,0,16,0" Text="&#xE70D;" FontFamily="Segoe MDL2 Assets" HorizontalAlignment="Right" VerticalAlignment="Center" FontSize="13"/>
+          </Grid>
+        </Button>
+        <Popup x:Name="Choices" PlacementTarget="{Binding ElementName=Picker}" Placement="Bottom" StaysOpen="False" AllowsTransparency="True" VerticalOffset="3">
+          <Border Width="520" Padding="5" Background="White" CornerRadius="10" BorderBrush="#C9D4E7" BorderThickness="1">
+            <ListBox x:Name="WindowList" BorderThickness="0" FontSize="14" MaxHeight="245" ScrollViewer.HorizontalScrollBarVisibility="Disabled" SelectionChanged="Choose">
+              <ListBox.ItemTemplate><DataTemplate><TextBlock Text="{Binding Display}" TextTrimming="CharacterEllipsis"/></DataTemplate></ListBox.ItemTemplate>
+            </ListBox>
+          </Border>
+        </Popup>
+        <StackPanel Orientation="Horizontal" Margin="0,11,0,0">
+          <Button Content="打开练习场" Click="Practice_Click" Foreground="#2257BB" Background="#E5EDFF"/>
+          <Button Content="打开记事本" Margin="8,0" Tag="notepad" Click="Launch_Click"/>
+          <Button Content="打开计算器" Tag="calc" Click="Launch_Click"/>
+        </StackPanel>
+        <Border x:Name="InputBox" Margin="0,18,0,0" Background="White" CornerRadius="13" BorderBrush="#BFCCE5" BorderThickness="1.3" Padding="14,12">
+          <StackPanel>
+            <Grid>
+              <TextBox x:Name="Goal" Height="77" FontSize="16" Background="Transparent" BorderThickness="0" TextWrapping="Wrap" VerticalScrollBarVisibility="Auto" AcceptsReturn="True" MaxLength="1800" TextChanged="GoalChanged" GotKeyboardFocus="Highlight" LostKeyboardFocus="Unhighlight"/>
+              <TextBlock x:Name="Hint" FontSize="16" Margin="3,2,0,0" Foreground="#8190AA" Text="想让我在这个窗口做什么？" IsHitTestVisible="False"/>
+            </Grid>
+            <Grid Margin="0,8,0,0">
+              <StackPanel Orientation="Horizontal" VerticalAlignment="Center">
+                <Ellipse x:Name="Dot" Height="8" Width="8" Fill="#188269"/>
+                <TextBlock Text="DeepSeek Flash" Margin="7,0,0,0" FontFamily="Segoe UI" FontSize="14" Foreground="#334562" FontWeight="SemiBold"/>
+              </StackPanel>
+              <Button HorizontalAlignment="Right" Background="#205CEC" Foreground="White" FontSize="14" FontWeight="SemiBold" Padding="17,10" Click="Run_Click" ToolTip="按 Enter 执行，Shift + Enter 换行">
+                <StackPanel Orientation="Horizontal"><TextBlock Text="开始执行"/><TextBlock Text="&#xE72A;" FontFamily="Segoe MDL2 Assets" VerticalAlignment="Center" Margin="10,2,0,0"/></StackPanel>
+              </Button>
+            </Grid>
+          </StackPanel>
+        </Border>
+        <TextBlock Text="执行时向 DeepSeek 发送指令和目标控件名称，不发送截图。" Margin="1,10,0,0" Foreground="#576785" FontSize="12"/>
+        <TextBlock x:Name="Notice" FontSize="13" TextWrapping="Wrap" Foreground="#285AC0" Margin="0,10,0,0" Visibility="Collapsed"/>
+      </StackPanel>
+      <Border BorderThickness="0,1,0,0" BorderBrush="#DFE6F3" Margin="0,15,0,0" Padding="0,13,0,0">
+        <Grid>
+          <TextBlock x:Name="Shortcut" Text="Ctrl + Alt + Space   唤出" FontSize="12" Foreground="#506282"/>
+          <TextBlock Text="Esc   停止操作" HorizontalAlignment="Right" FontWeight="SemiBold" Foreground="#445575" FontSize="12"/>
+        </Grid>
+      </Border>
+    </StackPanel>
+  </Border>
+</Window>

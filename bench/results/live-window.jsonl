@@ -1,0 +1,5 @@
+{"name":"Mars","round":1,"live":true,"planMs":430,"ok":true,"hitMs":514,"returnMs":514}
+{"name":"Mars","round":2,"live":true,"planMs":297,"ok":true,"hitMs":347,"returnMs":347}
+{"name":"Mars","round":3,"live":true,"planMs":363,"ok":true,"hitMs":410,"returnMs":410}
+{"name":"ThinkFlow","round":1,"live":true,"planMs":275,"ok":true,"hitMs":1218,"returnMs":1232}
+{"name":"ThinkFlow","round":2,"live":true,"ok":false,"error":"timeout","timeoutMs":7000,"source":"manual record of aborted first run"}

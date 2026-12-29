@@ -1,0 +1,55 @@
+using System.Diagnostics;
+using System.Windows;
+using System.Windows.Interop;
+using System.Windows.Media;
+using static OpenSkydive.Native;
+
+namespace OpenSkydive;
+
+public partial class PointerWindow : Window
+{
+    nint handle;
+    Pt? last;
+    public PointerWindow()
+    {
+        InitializeComponent();
+        SourceInitialized += (_, _) => { handle = new WindowInteropHelper(this).Handle; Overlay(handle); };
+    }
+    internal void Place(Pt p)
+    {
+        if (!IsVisible) { Opacity = 0; Show(); }
+        var dpi = VisualTreeHelper.GetDpi(this);
+        SetWindowPos(handle, -1, p.X - (int)Math.Round(24 * dpi.DpiScaleX), p.Y - (int)Math.Round(24 * dpi.DpiScaleY), 0, 0, 0x11);
+        Opacity = 1;
+        last = p;
+    }
+    internal async Task Move(Pt to, Box bounds, CancellationToken ct)
+    {
+        var start = last ?? new Pt(bounds.Left + Math.Min(70, bounds.Width / 4), bounds.Top + 60);
+        var duration = Math.Clamp(95 + Math.Sqrt(Math.Pow(to.X - start.X, 2) + Math.Pow(to.Y - start.Y, 2)) * 0.22, 130, 370);
+        var clock = Stopwatch.StartNew();
+        while (clock.ElapsedMilliseconds < duration)
+        {
+            ct.ThrowIfCancellationRequested();
+            double t = 1 - Math.Pow(1 - clock.Elapsed.TotalMilliseconds / duration, 3);
+            Place(new((int)(start.X + (to.X - start.X) * t), (int)(start.Y + (to.Y - start.Y) * t)));
+            await Task.Delay(12, ct);
+        }
+        Place(to);
+        await Task.Delay(45, ct);
+        Place(to);
+    }
+    internal async Task Click(Target target, ControlRef control, CancellationToken ct)
+    {
+        var p = control.Rect.Center;
+        target.Guard(ct);
+        if (!Hit(target.Handle, p)) throw new InvalidOperationException("落点被其他窗口遮挡，已停止。");
+        Pulse.Visibility = Visibility.Visible;
+        try
+        {
+            await Task.Run(() => Desktop.ActAt(target, control, p, ct), ct).WaitAsync(TimeSpan.FromSeconds(3), ct);
+            await Task.Delay(120, ct);
+        }
+        finally { Pulse.Visibility = Visibility.Hidden; }
+    }
+}

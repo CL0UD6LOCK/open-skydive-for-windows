@@ -1,0 +1,172 @@
+using System.Diagnostics;
+using System.Runtime.InteropServices;
+using System.Text;
+
+namespace OpenSkydive;
+
+internal static class Native
+{
+    [StructLayout(LayoutKind.Sequential)] internal record struct Pt(int X, int Y);
+    [StructLayout(LayoutKind.Sequential)]
+    internal record struct Box(int Left, int Top, int Right, int Bottom)
+    {
+        public int Width => Right - Left;
+        public int Height => Bottom - Top;
+        public bool Contains(Pt p) => p.X >= Left && p.X < Right && p.Y >= Top && p.Y < Bottom;
+        public Pt Center => new(Left + Width / 2, Top + Height / 2);
+    }
+    [StructLayout(LayoutKind.Sequential)]
+    struct Keyboard
+    {
+        public ushort vk, scan;
+        public uint flags, time;
+        public nuint extra;
+    }
+    [StructLayout(LayoutKind.Sequential)]
+    struct Mouse
+    {
+        public int x, y;
+        public uint data, flags, time;
+        public nuint extra;
+    }
+    [StructLayout(LayoutKind.Explicit)]
+    struct Payload
+    {
+        [FieldOffset(0)] public Keyboard key;
+        [FieldOffset(0)] public Mouse mouse;
+    }
+    [StructLayout(LayoutKind.Sequential)]
+    struct Input
+    {
+        public uint type;
+        public Payload payload;
+    }
+    internal delegate bool WindowFilter(nint h, nint param);
+    [DllImport("user32.dll")] internal static extern bool EnumWindows(WindowFilter cb, nint p);
+    [DllImport("user32.dll")] internal static extern bool IsWindowVisible(nint h);
+    [DllImport("user32.dll")] internal static extern bool IsIconic(nint h);
+    [DllImport("user32.dll")] internal static extern bool ShowWindowAsync(nint h, int cmd);
+    [DllImport("user32.dll")] internal static extern bool SetForegroundWindow(nint h);
+    [DllImport("user32.dll")] internal static extern nint GetForegroundWindow();
+    [DllImport("user32.dll")] internal static extern nint GetAncestor(nint h, int flags);
+    [DllImport("user32.dll")] internal static extern nint WindowFromPoint(Pt p);
+    [DllImport("user32.dll")] internal static extern bool GetCursorPos(out Pt p);
+    [DllImport("user32.dll")] internal static extern bool GetWindowRect(nint h, out Box r);
+    [DllImport("user32.dll")] internal static extern uint GetWindowThreadProcessId(nint h, out int pid);
+    [DllImport("user32.dll", CharSet = CharSet.Unicode)] static extern int GetWindowText(nint h, StringBuilder sb, int len);
+    [DllImport("user32.dll")] internal static extern int GetWindowLongW(nint h, int i);
+    [DllImport("user32.dll")] internal static extern int SetWindowLongW(nint h, int i, int value);
+    [DllImport("user32.dll")] internal static extern bool SetWindowPos(nint h, nint after, int x, int y, int w, int height, uint flags);
+    [DllImport("user32.dll")] internal static extern bool RegisterHotKey(nint h, int id, uint mod, uint vk);
+    [DllImport("user32.dll")] internal static extern bool UnregisterHotKey(nint h, int id);
+    [DllImport("user32.dll")] internal static extern short GetAsyncKeyState(int key);
+    [DllImport("user32.dll", SetLastError = true)] static extern uint SendInput(uint count, Input[] data, int size);
+    [DllImport("dwmapi.dll")] static extern int DwmGetWindowAttribute(nint h, int key, out int value, int size);
+
+    public static int Pid(nint h) { GetWindowThreadProcessId(h, out var pid); return pid; }
+    public static string Title(nint h) { var s = new StringBuilder(512); GetWindowText(h, s, s.Capacity); return s.ToString(); }
+    public static Box Bounds(nint h) => GetWindowRect(h, out var b) ? b : throw new InvalidOperationException("目标窗口已关闭。");
+    public static bool Hit(nint h, Pt p) => GetAncestor(WindowFromPoint(p), 2) == h;
+    public static Pt Pointer() { GetCursorPos(out var p); return p; }
+    public static bool Held(int vk) => GetAsyncKeyState(vk) < 0;
+    public static bool ModifierHeld() => Held(0x11) || Held(0x12) || Held(0x10) || Held(0x5b) || Held(0x5c);
+    public static void Overlay(nint hwnd) => SetWindowLongW(hwnd, -20, GetWindowLongW(hwnd, -20) | 0x08000000 | 0x80 | 0x20);
+    public static List<Target> Windows()
+    {
+        List<Target> list = [];
+        EnumWindows((hwnd, _) =>
+        {
+            if (!IsWindowVisible(hwnd) || (GetWindowLongW(hwnd, -20) & 0x80) != 0) return true;
+            int pid = Pid(hwnd);
+            if (pid == Environment.ProcessId || pid == 0 || DwmGetWindowAttribute(hwnd, 14, out var cloak, 4) == 0 && cloak != 0) return true;
+            var title = Title(hwnd);
+            if (string.IsNullOrWhiteSpace(title) || title == "Program Manager") return true;
+            try
+            {
+                using var proc = Process.GetProcessById(pid);
+                var name = proc.ProcessName;
+                if (Blocked.Contains(name)) return true;
+                list.Add(new(hwnd, pid, name, title));
+            }
+            catch (Exception ex) when (ex is ArgumentException or InvalidOperationException or System.ComponentModel.Win32Exception) { }
+            return true;
+        }, 0);
+        return list;
+    }
+    static readonly HashSet<string> Blocked = new(StringComparer.OrdinalIgnoreCase){
+        "powershell","pwsh","cmd","conhost","WindowsTerminal","regedit","taskmgr","CredentialUIBroker",
+        "consent","LockApp","LogonUI","KeePass","KeePassXC","1Password","Bitwarden","mstsc","WindowsTerminalPreview"};
+    static Input K(ushort vk, ushort ch, uint flags) => new() { type = 1, payload = new() { key = new() { vk = vk, scan = ch, flags = flags } } };
+    static void Send(Input[] data)
+    {
+        if (SendInput((uint)data.Length, data, Marshal.SizeOf<Input>()) != data.Length)
+            throw new InvalidOperationException("Windows 拒绝输入。请确认目标没有以管理员权限运行。");
+    }
+    public static void Text(string s)
+    {
+        List<Input> batch = [];
+        foreach (char c in s)
+        {
+            batch.Add(K(0, c, 4)); batch.Add(K(0, c, 6));
+        }
+        Send(batch.ToArray());
+    }
+    public static readonly Dictionary<string, ushort> Keys = new(StringComparer.OrdinalIgnoreCase)
+    {
+        ["enter"] = 13,
+        ["tab"] = 9,
+        ["backspace"] = 8,
+        ["space"] = 32,
+        ["left"] = 37,
+        ["up"] = 38,
+        ["right"] = 39,
+        ["down"] = 40,
+        ["home"] = 36,
+        ["end"] = 35,
+        ["ctrl+a"] = 65,
+        ["ctrl+f"] = 70,
+        ["ctrl+l"] = 76,
+        ["ctrl+s"] = 83,
+        ["ctrl+z"] = 90
+    };
+    public static void Key(string name)
+    {
+        var vk = Keys[name];
+        uint ext = vk >= 35 && vk <= 40 ? 1u : 0u;
+        if (name.StartsWith("ctrl+", StringComparison.OrdinalIgnoreCase))
+            Send([K(17, 0, 0), K(vk, 0, 0), K(vk, 0, 2), K(17, 0, 2)]);
+        else Send([K(vk, 0, ext), K(vk, 0, ext | 2)]);
+    }
+    internal static void TestEscape() => Send([K(27, 0, 0), K(27, 0, 2)]);
+}
+
+internal record Target(nint Handle, int Pid, string Process, string Title)
+{
+    public string Display => $"{Process}    ·    {Title}";
+    public bool Active => Native.GetForegroundWindow() == Handle && Native.Pid(Handle) == Pid && !Native.IsIconic(Handle);
+    public void Guard(CancellationToken ct)
+    {
+        ct.ThrowIfCancellationRequested();
+        if (Native.Held(27)) throw new OperationCanceledException();
+        if (!Active) throw new InvalidOperationException("已停止，目标窗口失去焦点。");
+        if (Native.ModifierHeld() || Native.Held(1) || Native.Held(2)) throw new InvalidOperationException("检测到手动操作，已停止。");
+    }
+    public async Task Activate(CancellationToken ct)
+    {
+        ct.ThrowIfCancellationRequested();
+        if (Native.Pid(Handle) != Pid) throw new InvalidOperationException("目标已关闭，请重新选择。");
+        if (Native.IsIconic(Handle)) { Native.ShowWindowAsync(Handle, 9); await Task.Delay(160, ct); }
+        if (!Active) Native.SetForegroundWindow(Handle);
+        for (int i = 0; i < 24; i++)
+        {
+            if (Active && !Native.ModifierHeld() && !Native.Held(1)) return;
+            await Task.Delay(45, ct);
+        }
+        throw new InvalidOperationException("未能切到目标。请先打开该窗口，再唤出助手。");
+    }
+}
+
+
+
+
+

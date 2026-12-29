@@ -1,0 +1,44 @@
+using System.Diagnostics;
+using System.Windows;
+namespace OpenSkydive;
+
+internal static class App
+{
+    [STAThread]
+    static int Main(string[] args)
+    {
+        var app = new Application();
+        if (args.Contains("--practice")) return app.Run(new Practice());
+        if (args.Length == 1 && args[0] is "--smoke" or "--esc-test" or "--focus-test" or "--preview" or "--notepad-test")
+            return Acceptance.Run(app, args[0]);
+        using var single = new Mutex(true, @"Local\OpenSkydive.Win.QuickPanel.01", out bool created);
+        if (!created)
+        {
+            foreach (var w in Native.Windows().Where(w => w.Title == "OpenSkydive · Windows" && w.Process == "OpenSkydive.Win"))
+            {
+                Native.ShowWindowAsync(w.Handle, 9);
+                Native.SetForegroundWindow(w.Handle);
+                break;
+            }
+            return 0;
+        }
+        return app.Run(new MainWindow());
+    }
+    internal static Process OpenPractice()
+    {
+        var p = new ProcessStartInfo(Environment.ProcessPath!, "--practice") { UseShellExecute = false };
+        p.Environment.Remove("DEEPSEEK_API_KEY");
+        return Process.Start(p)!;
+    }
+    internal static async Task<Target> FindPractice(Process p, CancellationToken ct)
+    {
+        for (int i = 0; i < 80; i++)
+        {
+            var t = Native.Windows().FirstOrDefault(w => w.Pid == p.Id);
+            if (t != null) return t;
+            await Task.Delay(65, ct);
+        }
+        throw new InvalidOperationException("未能打开练习场。");
+    }
+}
+
