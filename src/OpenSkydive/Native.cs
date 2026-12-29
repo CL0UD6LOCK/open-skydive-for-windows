@@ -159,7 +159,7 @@ internal record Target(nint Handle, int Pid, string Process, string Title)
     public async Task Activate(CancellationToken ct)
     {
         ct.ThrowIfCancellationRequested();
-        if (Native.Pid(Handle) != Pid) throw new InvalidOperationException("目标已关闭，请重新选择。");
+        if (Native.Pid(Handle) != Pid) throw new InvalidOperationException("目标窗口已关闭，未切换到其他窗口。");
         if (Native.IsIconic(Handle)) { Native.ShowWindowAsync(Handle, 9); await Task.Delay(160, ct); }
         if (!Active) Native.SetForegroundWindow(Handle);
         for (int i = 0; i < 24; i++)

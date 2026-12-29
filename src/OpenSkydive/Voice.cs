@@ -54,7 +54,7 @@ public partial class MainWindow
     void ShowVoice(bool on)
     {
         VoiceBar.Visibility = on ? Visibility.Visible : Visibility.Collapsed;
-        Mic.Background = on ? (Brush)FindResource("Blue") : new SolidColorBrush(Color.FromRgb(225,237,255));
+        Mic.Background = on ? (Brush)FindResource("Blue") : new SolidColorBrush(Color.FromArgb(165,255,255,255));
         Mic.Foreground = on ? Brushes.White : Brushes.RoyalBlue;
         Mic.ToolTip = on ? "结束听写，保留文字" : "语音输入  ·  Ctrl + M";
         Level.Value = 0;
@@ -64,7 +64,7 @@ public partial class MainWindow
     async void Voice_Click(object sender, RoutedEventArgs e)
     {
         if (Listening || startingVoice) { EndVoice(); return; }
-        if (Busy || changing) return;
+        if (Busy) return;
         StopSpeech();
         Goal.Focus();
         Settings.Visibility = Visibility.Collapsed;

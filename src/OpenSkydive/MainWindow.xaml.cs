@@ -8,7 +8,6 @@ using System.Windows.Interop;
 using System.Windows.Media;
 using System.Windows.Threading;
 using System.Windows.Media.Imaging;
-using Button = System.Windows.Controls.Button;
 namespace OpenSkydive;
 
 public partial class Hud : Window
@@ -32,23 +31,32 @@ public partial class MainWindow : Window
 {
     readonly string configured = Environment.GetEnvironmentVariable("DEEPSEEK_API_KEY")?.Trim() ?? "";
     string KeyValue => Password.Password.Length > 0 ? Password.Password.Trim() : configured;
-    Target? selected;
+    Target? fixtureTarget;
     nint hwnd;
+    ForegroundTracker? tracker;
     CancellationTokenSource? run;
-    bool changing;
     string? interrupted;
     bool summon;
     internal string LastNotice => Notice.Text;
     internal int Completed { get; private set; }
     internal Target? TestCalculator { get; private set; }
     internal bool Busy => run != null;
-    const string Example = "在练习内容中输入“早安 Windows 2026”，然后点击“确认输入”";
     public MainWindow()
     {
         InitializeComponent();
+        AutoVision.IsChecked = VisionPreference.Enabled;
+        UpdateVisionMode();
+        AutoVision.Click += (_, _) =>
+        {
+            UpdateVisionMode();
+            if (!VisionPreference.Save(AutoVision.IsChecked == true))
+                Inform("无法保存设置，本次选择仅在当前会话生效。", true);
+        };
         SourceInitialized += (_, _) =>
         {
             hwnd = new WindowInteropHelper(this).Handle;
+            EnableGlass();
+            tracker = new ForegroundTracker(RememberForeground);
             HwndSource.FromHwnd(hwnd).AddHook(Hotkey);
             summon = Native.RegisterHotKey(hwnd, 101, 0x4003, 32);
             if (!summon) Shortcut.Text = "快捷键已被占用，可从任务栏打开";
@@ -68,10 +76,11 @@ public partial class MainWindow : Window
                 Top = Math.Max(area.Top, area.Bottom - ActualHeight);
         };
         StateChanged += (_, _) => { if (WindowState == WindowState.Minimized && !Busy) { EndVoice(); StopSpeech(); } };
-        Deactivated += (_, _) => { if (!Busy && !Choices.IsOpen && (Listening || startingVoice)) EndVoice(); };
+        Deactivated += (_, _) => { if (!Busy && (Listening || startingVoice)) EndVoice(); };
         Closed += (_, _) =>
         {
             run?.Cancel();
+            tracker?.Dispose();
             EndVoice(); StopSpeech();
             Native.UnregisterHotKey(hwnd, 101);
             Native.UnregisterHotKey(hwnd, 102);
@@ -79,6 +88,7 @@ public partial class MainWindow : Window
     }
     nint Hotkey(nint h, int msg, nint id, nint lp, ref bool handled)
     {
+        if (msg == 0x0006 && (id.ToInt64() & 0xffff) != 0 && lp != 0) RememberForeground(lp);
         if (msg != 0x312) return 0;
         if (id == 102 || id == 101 && Busy) { Stop(); handled = true; }
         else if (id == 101)
@@ -86,9 +96,7 @@ public partial class MainWindow : Window
             if (IsActive && IsVisible) WindowState = WindowState.Minimized;
             else
             {
-                var current = Native.GetForegroundWindow();
-                var match = Native.Windows().FirstOrDefault(t => t.Handle == current);
-                foreground = match;
+                RememberForeground(Native.GetForegroundWindow());
                 Summon();
             }
             handled = true;
@@ -123,16 +131,16 @@ public partial class MainWindow : Window
         e.Handled = true;
         DragMove();
     }
-    void VisionChanged(object s, RoutedEventArgs e)
+    void UpdateVisionMode()
     {
-        if (Privacy == null) return;
-        bool on = Vision.IsChecked == true;
-        Privacy.Visibility = on ? Visibility.Visible : Visibility.Collapsed;
-        Privacy.Text = "本次任务会在本机观察目标窗口，并将关键帧和控件信息发给 DeepSeek。";
+        bool auto = AutoVision.IsChecked == true;
+        ModeLabel.Text = auto ? "自动视觉" : "仅控件";
+        ModeLabel.ToolTip = auto ? "自动选窗口，控件不足时向 DeepSeek 发送目标窗口截图。可在设置关闭。" : "自动选窗口，仅使用控件，不发送截图。";
     }
     void Settings_Click(object s, RoutedEventArgs e)
     {
         if (Busy) return;
+        Tools.Visibility = Visibility.Collapsed;
         EndVoice(); StopSpeech();
         SetConversation(false);
         Settings.Visibility = Settings.IsVisible ? Visibility.Collapsed : Visibility.Visible;
@@ -154,7 +162,7 @@ public partial class MainWindow : Window
             if (Busy) Stop();
             else if (speaker != null) StopSpeech();
             else if (Listening || startingVoice) EndVoice();
-            else if (Choices.IsOpen) Choices.IsOpen = false;
+            else if (Tools.IsVisible) Tools.Visibility = Visibility.Collapsed;
             else if (Settings.IsVisible) Settings_Click(sender, e);
             else if (Conversation.IsVisible) SetConversation(false);
             else WindowState = WindowState.Minimized;
@@ -173,60 +181,14 @@ public partial class MainWindow : Window
     void Running(bool busy)
     {
         Goal.IsReadOnly = busy;
-        Mic.IsEnabled = Options.IsEnabled = !busy;
+        Mic.IsEnabled = AutoVision.IsEnabled = !busy;
         Up.Visibility = busy ? Visibility.Collapsed : Visibility.Visible;
         StopMark.Visibility = busy ? Visibility.Visible : Visibility.Collapsed;
         Send.ToolTip = busy ? "停止  ·  Esc" : "发送  ·  Enter    换行  ·  Shift + Enter";
         System.Windows.Automation.AutomationProperties.SetName(Send, busy ? "停止" : "发送");
     }
-    void Pick_Click(object sender, RoutedEventArgs e)
-    {
-        WindowList.ItemsSource = Native.Windows(); WindowList.SelectedIndex = -1; Choices.IsOpen = true;
-    }
-    void Choose(object s, SelectionChangedEventArgs e)
-    {
-        if (WindowList.SelectedItem is not Target t) return;
-        SelectTarget(t); Choices.IsOpen = false; Goal.Focus();
-    }
-    internal void SelectTarget(Target t)
-    {
-        if (t.Handle != selected?.Handle)
-        {
-            Vision.IsChecked = false;
-            if (Goal.Text == Example) Goal.Clear();
-            Hint.Text = "想让我在这个窗口做什么？";
-        }
-        selected = t; TargetTitle.Text = t.Display; Notice.Visibility = Visibility.Collapsed;
-    }
-    async void Practice_Click(object s, RoutedEventArgs e)
-    {
-        if (changing || Busy) return;
-        Choices.IsOpen = false; changing = true;
-        try
-        {
-            using var p = App.OpenPractice();
-            SelectTarget(await App.FindPractice(p, CancellationToken.None));
-            Goal.Text = Example;
-            Goal.CaretIndex = Goal.Text.Length;
-            Summon();
-        }
-        catch (Exception ex) { Inform(ex.Message, true); }
-        finally { changing = false; }
-    }
-    async void Launch_Click(object s, RoutedEventArgs e)
-    {
-        if (changing || Busy) return;
-        Choices.IsOpen = false; changing = true;
-        try
-        {
-            var calc = (string)((Button)s).Tag == "calc";
-            SelectTarget(calc ? await Calculator.Launch(CancellationToken.None) : await LaunchNotepad(CancellationToken.None));
-            Hint.Text = calc ? "想计算什么？" : "想写点什么？";
-            Summon();
-        }
-        catch (Exception ex) { Inform(ex.Message, true); }
-        finally { changing = false; }
-    }
+    // Acceptance tests supply their own synthetic target. Interactive runs always resolve it.
+    internal void SelectTarget(Target t) => fixtureTarget = t;
     bool Approve(string action, Native.Pt? point, CancellationToken ct)
     {
         var dialog = new Confirmation(currentTask!.Title, action, point);
@@ -237,10 +199,11 @@ public partial class MainWindow : Window
     async void Run_Click(object s, RoutedEventArgs e) { if (Busy) Stop(); else await Start(); }
     internal async Task Start(string? command = null, IPlanner? testPlanner = null, Uri? webFixture = null)
     {
-        if (Busy || changing || startingVoice) return;
+        if (Busy || startingVoice) return;
         StopSpeech();
         if (command != null) Goal.Text = command;
         var goal = Goal.Text.Trim();
+        var selected = command == null ? null : fixtureTarget;
         var web = selected == null ? Destination.FromGoal(goal) : null;
         Browser? browser = null;
         if (web?.OpenOnly != true && testPlanner == null && KeyValue.Length == 0) { Settings.Visibility = Visibility.Visible; Password.Focus(); Inform("请先填写 DeepSeek API Key。", true); return; }
@@ -258,7 +221,8 @@ public partial class MainWindow : Window
         void Status(string message) => hud.Status(Listening ? "听取中  ·  " + message : message);
         var model = new DeepSeek(KeyValue, turns, s => { if (IsVisible) Inform(s); else hud.Status(s); });
         var target = selected;
-        bool vision = Vision.IsChecked == true;
+        bool tableTask = false;
+        bool vision = AutoVision.IsChecked == true && command == null;
         async Task<Target> Switch(string name, CancellationToken ct)
         {
             var app = WorkspaceApps.Requested(name, goal);
@@ -267,7 +231,6 @@ public partial class MainWindow : Window
             return next;
         }
         var agent = new Agent(testPlanner ?? model, Status, Approve, vision, Switch);
-        Vision.IsChecked = false;
         var monitor = new DispatcherTimer { Interval = TimeSpan.FromMilliseconds(50) };
         monitor.Tick += (_, _) =>
         {
@@ -277,6 +240,7 @@ public partial class MainWindow : Window
             }
         };
         Settings.Visibility = Visibility.Collapsed;
+        Tools.Visibility = Visibility.Collapsed;
         Running(true);
         Message(goal, true);
         try
@@ -308,14 +272,37 @@ public partial class MainWindow : Window
                     return;
                 }
                 Inform("正在定位应用…");
+                if (decision.Mode == "table" && string.Equals(decision.App, "excel", StringComparison.OrdinalIgnoreCase))
+                {
+                    tableTask = true;
+                    Inform("正在整理表格数据…");
+                    var grid = (await model.Table(goal, cts.Token)).Prepare();
+                    Inform("正在新建 Excel 工作簿…");
+                    using var book = new ExcelBook();
+                    target = await book.Open(cts.Token);
+                    Hide();
+                    currentTask = target;
+                    monitor.Start();
+                    await book.Write(grid, Status, cts.Token);
+                    monitor.Stop();
+                    previous = target;
+                    previousBrowser = null;
+                    Reply(goal, grid.Report);
+                    hud.Status("Excel 已核对 · 未保存");
+                    await Task.Delay(700);
+                    if (target.Active)
+                    {
+                        ShowActivated = false; WindowState = WindowState.Minimized; Show(); ShowActivated = true;
+                    }
+                    return;
+                }
                 if (decision.Mode == "website")
                 {
                     if (!Uri.TryCreate("https://" + decision.App + "/", UriKind.Absolute, out var address) ||
                         !Browser.PublicHttps(address) || address.Host != decision.App)
                         throw new InvalidOperationException("没有确认网站地址，请提供网址。");
                     var kind = Destination.Requested(goal) ?? Browser.DefaultKind();
-                    if (!new Confirmation("确认网站地址", $"是否在 {kind} 中打开 {address.Host}？", null).Ask(cts.Token))
-                        throw new InvalidOperationException("未批准访问，已停止。");
+                    Inform($"正在用 {kind} 打开 {address.Host}…");
                     web = new Destination(address, decision.OpenOnly, kind);
                     target = await Browser.Launch(address, cts.Token, preferred: kind);
                     browser = new Browser(address);
@@ -330,12 +317,11 @@ public partial class MainWindow : Window
             }
             if (target == null) throw new InvalidOperationException("找不到目标。");
             currentTask = target;
-            if (automatic && vision && !openOnly && !Approve("将此窗口截图发给 DeepSeek", null, cts.Token))
-                throw new InvalidOperationException("未允许发送截图，已停止。");
             if (openOnly && web == null)
             {
                 await target.Activate(cts.Token);
                 previous = target;
+                previousBrowser = null;
                 Reply(goal, "已打开 " + target.Process + "。");
                 return;
             }
@@ -343,12 +329,17 @@ public partial class MainWindow : Window
             await target.Activate(cts.Token);
             Hide();
             monitor.Start();
+            if (browser == null && target.Handle == previous?.Handle && target.Pid == previous.Pid)
+                browser = previousBrowser;
             if (browser != null) await browser.WaitReady(target, cts.Token);
+            var currentBrowserHandle = target.Handle;
             if (!openOnly) await agent.Run(target, goal, cts.Token, browser);
             monitor.Stop();
             target = agent.ActiveTarget ?? target;
             var report = $"已执行 {agent.Count} 步   ·   {watch.Elapsed.TotalSeconds:0.0} 秒";
+            if (agent.VisualRounds > 0) report += $"   ·   看图 {agent.VisualRounds} 次";
             previous = target;
+            previousBrowser = target.Handle == currentBrowserHandle ? browser : null;
             var summary = openOnly ? "已打开 " + (web?.Address?.Host ?? target.Process) : agent.Outcome ?? agent.CalculationReport ?? "已操作 " + target.Process;
             if (agent.CalculationReport != null && target.Process.Equals("Notepad", StringComparison.OrdinalIgnoreCase) && agent.DidWrite)
                 summary += "\n已写入记事本";
@@ -365,13 +356,15 @@ public partial class MainWindow : Window
             var reason = ex switch
             {
                 OperationCanceledException => interrupted ?? (cts.IsCancellationRequested ? "任务达到 120 秒上限，已停止。" : "已停止当前操作。"),
+                System.Runtime.InteropServices.COMException when tableTask => "Excel 无法完成操作，请检查是否有弹窗或正在编辑的单元格。",
                 TimeoutException => "控件响应超时，已停止，未重试。",
                 JsonException => "模型返回格式不正确，请简化指令。",
                 System.Net.Http.HttpRequestException => "无法连接 DeepSeek，请检查网络。",
                 System.Windows.Automation.ElementNotAvailableException => "控件已改变，请重新下达指令。",
                 _ => ex.Message
             };
-            var progress = browser != null && target != null
+            var progress = tableTask ? (target == null ? "" : "（已新建工作簿，未自动保存，请检查表内内容。）")
+                : browser != null && target != null
                 ? $"（已打开浏览器，已执行 {agent.Count} 步页面操作）"
                 : $"（已执行 {agent.Count} 步）";
             Inform(reason + progress + agent.Progress, true);
@@ -387,7 +380,7 @@ public partial class MainWindow : Window
             if (correction != null)
             {
                 previous = agent.ActiveTarget ?? target ?? previous;
-                Automatic();
+                previousBrowser = previous?.Handle == target?.Handle ? browser : null;
                 turns.Add(new Turn(goal, $"任务被语音打断，已执行 {agent.Count} 步。原计划已取消，不要重放。后续根据补充要求及当前界面判断。"));
                 if (turns.Count > 6) turns.RemoveAt(0);
                 Message($"已打断 · 已执行 {agent.Count} 步", false);
@@ -412,7 +405,7 @@ public partial class MainWindow : Window
     internal static void RenderWindow(Window w, string path, double scale)
     {
         w.UpdateLayout();
-        var img = new RenderTargetBitmap((int)Math.Ceiling(w.ActualWidth*scale), (int)Math.Ceiling(w.ActualHeight*scale), 96*scale, 96*scale, PixelFormats.Pbgra32);
+        var img = new RenderTargetBitmap((int)Math.Ceiling(w.ActualWidth * scale), (int)Math.Ceiling(w.ActualHeight * scale), 96 * scale, 96 * scale, PixelFormats.Pbgra32);
         img.Render(w);
         var enc = new PngBitmapEncoder();
         enc.Frames.Add(BitmapFrame.Create(img));

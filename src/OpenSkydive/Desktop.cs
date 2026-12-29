@@ -115,13 +115,14 @@ internal static class Desktop
             text = ((ValuePattern)p).Current.Value;
         return text?.Length <= 4096 ? text.Replace("\r\n", "\n").TrimEnd('\r').Replace('\r', '\n') : null;
     }
-    public static void CheckPixel(Target target, Pt p, CancellationToken ct)
+    public static string CheckPixel(Target target, Pt p, CancellationToken ct)
     {
         target.Guard(ct);
         var e = UI.FromPoint(new Point(p.X, p.Y));
         if (!Hit(target.Handle, p) || e == null || e.Current.IsPassword || !Related(e, UI.FromHandle(target.Handle)))
             throw new InvalidOperationException("无法确认落点属于目标窗口，或落点为密码框。");
         target.Guard(ct);
+        return e.Current.ControlType == ControlType.Button ? e.Current.Name.Trim() : "";
     }
     static bool Related(UI child, UI ancestor)
     {
@@ -209,7 +210,7 @@ internal static class Desktop
         {
             t.Guard(ct); ((ExpandCollapsePattern)pattern).Expand(); return;
         }
-        throw new InvalidOperationException("这个控件不支持独立点按。已保留主鼠标位置。");
+        throw new TargetUnavailableException("这个控件不支持独立点按。已保留主鼠标位置。");
     }
     public static UI CheckKeyboard(Target t, ControlRef? item, CancellationToken ct, UI? verified = null)
     {

@@ -3,12 +3,12 @@
     <OutputType>WinExe</OutputType>
     <AssemblyName>OpenSkydive.Win</AssemblyName>
     <RootNamespace>OpenSkydive</RootNamespace>
-    <TargetFramework>net10.0-windows</TargetFramework>
+    <TargetFramework>net10.0-windows10.0.22621.0</TargetFramework>
     <UseWPF>true</UseWPF>
     <Nullable>enable</Nullable>
     <ImplicitUsings>enable</ImplicitUsings>
     <ApplicationManifest>app.manifest</ApplicationManifest>
-    <Version>0.5.1</Version>
+    <Version>0.7.1</Version>
     <Product>OpenSkydive for Windows</Product>
   </PropertyGroup>
   <ItemGroup>

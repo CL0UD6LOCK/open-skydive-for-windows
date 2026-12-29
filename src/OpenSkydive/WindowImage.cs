@@ -89,9 +89,11 @@ internal static class WindowImage
             throw new InvalidOperationException("落点不在窗口内容区。");
         return p;
     }
-    internal static void Click(Target t, Box bounds, Pt p, CancellationToken ct)
+    internal static void Click(Target t, Box bounds, Pt p, CancellationToken ct, string? expectedButton = null)
     {
-        Desktop.CheckPixel(t, p, ct);
+        var label = Desktop.CheckPixel(t, p, ct);
+        if (expectedButton != null && label != expectedButton)
+            throw new TargetUnavailableException("落点控件已改变，未执行点击。");
         ClientPoint(t.Handle, p);
         var h = WindowFromPoint(p);
         var local = ClientPoint(h, p);

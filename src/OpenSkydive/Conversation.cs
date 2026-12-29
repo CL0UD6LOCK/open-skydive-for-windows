@@ -9,22 +9,22 @@ namespace OpenSkydive;
 public partial class MainWindow
 {
     readonly List<Turn> turns = [];
-    Target? previous, foreground, currentTask;
+    Target? previous, currentTask;
+    (nint Handle, int Pid) foregroundId;
     internal Target? TestBrowser { get; private set; }
-    void Automatic_Click(object s, RoutedEventArgs e) => Automatic();
-    void Automatic()
+    Browser? previousBrowser;
+    void RememberForeground(nint handle)
     {
-        selected = null; Choices.IsOpen = false; Vision.IsChecked = false;
-        TargetTitle.Text = "自动";
-        Hint.Text = "想让我做什么？";
+        if (Busy || handle == 0 || handle == hwnd) return;
+        var pid = Native.Pid(handle);
+        if (pid != Environment.ProcessId && pid != 0) foregroundId = (handle, pid);
     }
     void ResetChat(object sender, RoutedEventArgs e)
     {
         if (Busy) return;
         EndVoice(); StopSpeech();
-        Automatic();
         turns.Clear();
-        previous = foreground = null;
+        previous = null; previousBrowser = null;
         Messages.Children.Clear();
         ThreadView.Visibility = Visibility.Collapsed;
         Empty.Visibility = Visibility.Visible;
@@ -34,6 +34,7 @@ public partial class MainWindow
     }
     void Chat_Click(object sender, RoutedEventArgs e)
     {
+        Tools.Visibility = Visibility.Collapsed;
         SetConversation(Conversation.Visibility != Visibility.Visible);
         Goal.Focus();
     }
@@ -84,7 +85,6 @@ public partial class MainWindow
         turns.Add(new Turn(goal, answer));
         if (turns.Count > 6) turns.RemoveAt(0);
         Goal.Clear();
-        Automatic();
     }
     internal static async Task<Target> LaunchNotepad(CancellationToken ct, string? fixture = null)
     {
@@ -102,17 +102,21 @@ public partial class MainWindow
         }
         throw new InvalidOperationException("未找到新打开的记事本。");
     }
-    static bool Valid(Target? t) => t != null && Native.Pid(t.Handle) == t.Pid;
-    async Task<Target> Resolve(string name, string goal, CancellationToken ct)
+    internal async Task<Target> Resolve(string name, string goal, CancellationToken ct)
     {
-        if (string.IsNullOrWhiteSpace(name)) throw new InvalidOperationException("请告诉我要在哪个应用里操作。");
+        if (string.IsNullOrWhiteSpace(name)) name = "current";
         var key = WorkspaceApps.Canonical(name.Trim()).ToLowerInvariant();
+        if (key.EndsWith(".exe")) key = key[..^4];
         var windows = Native.Windows();
+        var foreground = windows.FirstOrDefault(w => w.Handle == foregroundId.Handle && w.Pid == foregroundId.Pid);
         if (key is "current" or "last")
         {
-            var context = key == "current" ? foreground : previous;
-            if (Valid(context)) return context!;
-            throw new InvalidOperationException("没有可用的上下文窗口，请在消息里告诉我应用名。");
+            var hint = key == "current" ? foreground : previous;
+            var context = WindowChoice.Match(windows, hint);
+            if (context != null) return context;
+            if (foregroundId.Handle == 0 && key == "current" && WindowChoice.Match(windows, previous) is { } recent)
+                return recent;
+            throw new InvalidOperationException("上下文窗口已关闭或不可用，请在指令里加上应用名。");
         }
         if (key is "calculator" or "计算器")
         {
@@ -122,8 +126,8 @@ public partial class MainWindow
         }
         if (key is "practice" or "练习场")
         {
-            if (Valid(previous) && previous!.Process == "OpenSkydive.Win" && previous.Title.Contains("练习场"))
-                return previous;
+            var practices = windows.Where(w => w.Process == "OpenSkydive.Win" && w.Title.Contains("练习场")).ToList();
+            if (WindowChoice.Choose(practices, goal, foreground, previous) is { } practice) return practice;
             using var child = App.OpenPractice();
             return await App.FindPractice(child, ct);
         }
@@ -131,30 +135,24 @@ public partial class MainWindow
         if (key is "edge" or "msedge.exe" or "microsoft edge") key = "msedge";
         if (key is "google chrome" or "chrome.exe" or "谷歌浏览器") key = "chrome";
         if (notepad) key = "notepad";
-        var matches = windows.Where(t => t.Process.Equals(key, StringComparison.OrdinalIgnoreCase)).ToList();
+        var genericBrowser = key is "msedge" or "browser" && goal.Contains("浏览器") && Destination.Requested(goal) == null
+            && !goal.Contains("edge", StringComparison.OrdinalIgnoreCase);
+        var matches = windows.Where(t => genericBrowser
+            ? t.Process.ToLowerInvariant() is "msedge" or "chrome" or "firefox" or "brave"
+            : t.Process.Equals(key, StringComparison.OrdinalIgnoreCase)).ToList();
+        if (genericBrowser && matches.Count == 0) return await Browser.Launch(null, ct);
         if (key == "msedge" && matches.Count == 0 && goal.Contains("edge", StringComparison.OrdinalIgnoreCase))
             return await Browser.Launch(null, ct, preferred: BrowserKind.Edge);
         if (key == "chrome" && matches.Count == 0 && (goal.Contains("chrome", StringComparison.OrdinalIgnoreCase) || goal.Contains("谷歌浏览器")))
             return await Browser.Launch(null, ct, preferred: BrowserKind.Chrome);
-        if (matches.Count == 0 && !notepad && key.Length >= 2)
+        if (matches.Count == 0 && !notepad && key.Length >= 2 && goal.Contains(key, StringComparison.OrdinalIgnoreCase))
             matches = windows.Where(t => t.Title.Contains(key, StringComparison.OrdinalIgnoreCase)).ToList();
         if (notepad && (matches.Count == 0 || goal.Contains("新建记事本"))) return await LaunchNotepad(ct);
-        if (matches.Count == 1) return matches[0];
+        if (WindowChoice.Choose(matches, goal, foreground, previous) is { } match) return match;
         if (matches.Count > 1)
-        {
-            var named = matches.Where(t => t.Title.Length > 2 && goal.Contains(t.Title, StringComparison.OrdinalIgnoreCase)).ToList();
-            if (named.Count == 1) return named[0];
-            WindowList.ItemsSource = matches;
-            Choices.IsOpen = true;
-            throw new InvalidOperationException("找到多个匹配窗口，请选一个再发送。");
-        }
+            throw new InvalidOperationException("有多个同名窗口，无法确定目标。请在指令中加上文件名或页面标题。");
         var executable = WorkspaceApps.Installed(key, goal);
-        if (executable != null)
-        {
-            if (!new Confirmation("启动已安装的应用", executable, null).Ask(ct))
-                throw new InvalidOperationException("未批准启动，已停止。");
-            return await WorkspaceApps.Launch(executable, ct);
-        }
+        if (executable != null) return await WorkspaceApps.Launch(executable, ct);
         throw new InvalidOperationException("没有找到对应窗口或已注册的桌面应用。请提供更具体的应用名或窗口标题。");
     }
 }

@@ -152,8 +152,8 @@ internal static partial class Acceptance
         var agent = new Agent(Live(), trace.Add, Approve, true);
         await agent.Run(t, "点击蓝色色块中心一次。", ct);
         await Task.Delay(350, ct);
-        if (Title(t.Handle) != "Canvas OK" || agent.Count != 1) throw new InvalidOperationException($"画布未收到单次正确点击。{Title(t.Handle)} steps={agent.Count} {string.Join(" / ", trace)}");
-        File.WriteAllText("vision-test.txt", $"ok=True primaryUnchanged={pos == Pointer()} blueHit=True outsideGuardTested={blocked}");
+        if (Title(t.Handle) != "Canvas OK" || agent.Count != 1 || agent.VisualRounds != 1) throw new InvalidOperationException($"画布未收到单次正确点击。{Title(t.Handle)} steps={agent.Count} {string.Join(" / ", trace)}");
+        File.WriteAllText("vision-test.txt", $"ok=True primaryUnchanged={pos == Pointer()} blueHit=True outsideGuardTested={blocked} visualRounds={agent.VisualRounds}");
     }
 
     // Send only labels from the local HTML fixture, excluding Edge's browser controls.

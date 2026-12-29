@@ -7,12 +7,59 @@ using static OpenSkydive.Native;
 
 namespace OpenSkydive;
 
+public partial class MainWindow
+{
+    internal async Task<string> CheckGlassResize()
+    {
+        if (glass == null || layer == null || shape == null) return "static";
+        var small = Bounds(hwnd);
+        var errors = new List<string>();
+        async Task Check(string phase, bool expanded)
+        {
+            // Let WPF finish SizeToContent without moving or refreshing the panel.
+            await Task.Delay(120);
+            var panel = Bounds(hwnd);
+            var blur = Bounds(layer.Handle);
+            var size = new System.Numerics.Vector2(panel.Width, panel.Height);
+            if ((expanded ? panel.Height <= small.Height : panel.Height != small.Height) ||
+                !IsWindowVisible(layer.Handle) || blur != panel || glass.Size != size || shape.Size != size)
+                errors.Add($"{phase}: panel={panel.Height} layer={blur.Height} visual={glass.Size.Y} clip={shape.Size.Y}");
+        }
+        for (int i = 0; i < 3; i++)
+        {
+            More.RaiseEvent(new RoutedEventArgs(System.Windows.Controls.Button.ClickEvent));
+            await Check("tools+", true);
+            More.RaiseEvent(new RoutedEventArgs(System.Windows.Controls.Button.ClickEvent));
+            await Check("tools-", false);
+        }
+        SetConversation(true);
+        await Check("chat+", true);
+        SetConversation(false);
+        await Check("chat-", false);
+        Settings_Click(this, new RoutedEventArgs());
+        await Check("settings+", true);
+        Settings_Click(this, new RoutedEventArgs());
+        await Check("settings-", false);
+        Goal.Text = "one\ntwo\nthree";
+        await Check("text+", true);
+        Goal.Clear();
+        await Check("text-", false);
+        WindowState = WindowState.Minimized;
+        await Task.Delay(180);
+        if (IsWindowVisible(layer.Handle)) errors.Add("minimized: glass still visible");
+        WindowState = WindowState.Normal;
+        await Check("restored", false);
+        if (errors.Count > 0) throw new InvalidOperationException(string.Join(" / ", errors));
+        return "matched";
+    }
+}
+
 // Only test freshly created windows using synthetic data.
 internal static partial class Acceptance
 {
     internal static int Run(Application app, string mode)
     {
-        using var child = mode is "--preview" or "--notepad-test" or "--edge-test" or "--calc-test" or "--calc-live" or "--math-test" or "--multiline-test" or "--web-test" or "--chrome-test" or "--site-check" or "--edge-site-check" ? null :
+        using var child = mode is "--preview" or "--excel-test" or "--notepad-test" or "--edge-test" or "--calc-test" or "--calc-live" or "--math-test" or "--multiline-test" or "--web-test" or "--chrome-test" or "--site-check" or "--edge-site-check" ? null :
             App.OpenPractice(mode == "--vision-test" ? "--canvas" : "--practice");
         var main = new MainWindow();
         app.ShutdownMode = ShutdownMode.OnExplicitShutdown;
@@ -24,6 +71,8 @@ internal static partial class Acceptance
             try
             {
                 if (mode == "--notepad-test") { main.Hide(); await Notepad(); }
+                else if (mode == "--excel-test") { main.Hide(); await ExcelTest(main); }
+                else if (mode == "--auto-test") { await AutoTest(main,child!); }
                 else if (mode == "--transfer-test") { main.Hide(); await Transfer(main, child!); }
                 else if (mode == "--transport-test") { main.Hide(); await Transport(main, child!); }
                 else if (mode == "--stream-test") { main.Hide(); await StreamTest(main, child!); }
@@ -39,8 +88,8 @@ internal static partial class Acceptance
                     main.Settings.Visibility = Visibility.Collapsed;
                     await Task.Delay(100);
                     MainWindow.RenderWindow(main, "panel.png", 2);
-                    if (!main.IsDragPoint(new(300, 19)) || !main.IsDragPoint(new(55, 50)) ||
-                       main.IsDragPoint(new(450, 52)) || main.IsDragPoint(new(200, 50)) || main.IsDragPoint(new(300, 270)))
+                    if (!main.IsDragPoint(new(300, 5)) || !main.IsDragPoint(new(11, 32)) ||
+                       main.IsDragPoint(new(436, 34)) || main.IsDragPoint(new(200, 34)) || main.IsDragPoint(new(300, 270)))
                         throw new InvalidOperationException("标题栏拖动范围错误");
                     var pointer = new PointerWindow();
                     pointer.Show();
@@ -52,11 +101,14 @@ internal static partial class Acceptance
                     if (tip.X >= 30 || tip.Y >= 26 || Math.Abs(actual.X-400)>1 || Math.Abs(actual.Y-300)>1)
                         throw new InvalidOperationException("指针尖端偏移 " + actual);
                     pointer.Close();
+                    main.More.RaiseEvent(new RoutedEventArgs(System.Windows.Controls.Button.ClickEvent));
+                    if (!main.Tools.IsVisible) throw new InvalidOperationException("更多选项不可用");
                     main.ChatButton.RaiseEvent(new RoutedEventArgs(System.Windows.Controls.Button.ClickEvent));
                     if (!main.Conversation.IsVisible) throw new InvalidOperationException("对话展开失败");
                     main.ChatButton.RaiseEvent(new RoutedEventArgs(System.Windows.Controls.Button.ClickEvent));
                     if (main.Conversation.IsVisible) throw new InvalidOperationException("对话收起失败");
-                    File.WriteAllText("preview.txt", "ok=True topEdge=True logo=True buttonsExcluded=True");
+                    var resize = await main.CheckGlassResize();
+                    File.WriteAllText("preview.txt", $"ok=True topEdge=True tools=True buttonsExcluded=True glass={resize}");
                 }
                 else
                 {

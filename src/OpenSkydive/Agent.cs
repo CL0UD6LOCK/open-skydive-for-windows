@@ -4,12 +4,13 @@ using static OpenSkydive.Native;
 
 namespace OpenSkydive;
 
-internal sealed class Agent(IPlanner planner, Action<string> status, Func<string, Pt?, CancellationToken, bool> approve, bool vision = false, Func<string, CancellationToken, Task<Target>>? resolve = null)
+internal sealed class Agent(IPlanner planner, Action<string> status, Func<string, Pt?, CancellationToken, bool> approve, bool autoVision = false, Func<string, CancellationToken, Task<Target>>? resolve = null)
 {
-    static readonly Regex Sensitive = new("发送|发布|提交|删除|清空|移除|覆盖|确认订单|付款|支付|购买|登录|授权|安装|上传|共享|转账|保存|注销|退出|关闭|格式化|\\b(send|post|submit|delete|discard|pay|buy|purchase|upload|publish|sign in|install|save|remove|erase|share|close|reset)\\b",
+    static readonly Regex Sensitive = new("发送|发布|提交|删除|清空|移除|覆盖|替换|确认订单|付款|支付|购买|下单|登录|授权|安装|上传|共享|转账|保存|注销|退出|关闭|格式化|启用宏|启用内容|运行脚本|永久|取消订阅|\\b(send|post|submit|delete|discard|pay|buy|purchase|upload|publish|sign in|install|save|remove|erase|share|close|reset|overwrite|replace|enable content|run script)\\b",
         RegexOptions.IgnoreCase | RegexOptions.CultureInvariant);
     public string? Outcome { get; private set; }
     public int Count { get; private set; }
+    internal int VisualRounds { get; private set; }
     public bool Confirming { get; private set; }
     public bool Switching { get; private set; }
     public Target? ActiveTarget { get; private set; }
@@ -48,9 +49,29 @@ internal sealed class Agent(IPlanner planner, Action<string> status, Func<string
                     !s.Text.Any(c => char.IsControl(c) && c != '\n' && c != '\r'):
                     break;
                 case "key" when s.Key != null && Keys.ContainsKey(s.Key): break;
-                default: throw new InvalidOperationException("模型返回了不支持的动作，本轮已取消。");
+                default: throw new InvalidPlanException();
             }
         }
+    }
+    sealed class InvalidPlanException() : InvalidOperationException("重新规划后仍无法执行该动作，已停在当前界面。");
+
+    internal static bool NeedsApproval(string process, string goal, Step s, string label)
+    {
+        bool editor = process.Equals("Notepad", StringComparison.OrdinalIgnoreCase);
+        bool search = Regex.IsMatch(goal, "搜|查找|检索|search", RegexOptions.IgnoreCase) &&
+                      Regex.IsMatch(label, "搜|查找|检索|search", RegexOptions.IgnoreCase);
+        return s.Op switch
+        {
+            "search" => !search || Sensitive.IsMatch(label),
+            "click" => Sensitive.IsMatch(label) ||
+                (Regex.IsMatch(label, @"^(确定|确认|是|允许|OK|yes|allow|confirm)$", RegexOptions.IgnoreCase) && Sensitive.IsMatch(goal)),
+            "point" => !Regex.IsMatch(label, @"^(打开|新建|新建空白工作簿|空白工作簿|播放|暂停|展开|搜索|open|new|blank workbook|play|pause|search)$", RegexOptions.IgnoreCase),
+            "key" => s.Key.ToLowerInvariant() is "ctrl+s" or "ctrl+z" or "backspace" ||
+                     (s.Key.Equals("ctrl+a", StringComparison.OrdinalIgnoreCase) && !search) ||
+                     (s.Key.Equals("enter", StringComparison.OrdinalIgnoreCase) && !editor && !search),
+            "type" => !editor && (s.Text.Contains('\n') || s.Text.Contains('\r')),
+            _ => false
+        };
     }
     static async Task<T> Read<T>(Func<T> task, CancellationToken ct) => await Task.Run(task, ct).WaitAsync(TimeSpan.FromSeconds(5), ct);
     internal static async Task SendText(Target target, ControlRef item, string text, CancellationToken ct, Action<int>? sent = null)
@@ -177,14 +198,14 @@ internal sealed class Agent(IPlanner planner, Action<string> status, Func<string
             _ => "按键 " + label
         };
         var point = s.Op == "point" ? WindowImage.PointFor(view.Bounds, s) : default;
+        string? button = null;
         if (s.Op == "point")
         {
             await pointer.Move(point, view.Bounds, ct);
-            await Read(() => { Desktop.CheckPixel(target, point, ct); return true; }, ct);
+            button = await Read(() => Desktop.CheckPixel(target, point, ct), ct);
         }
-        var risk = search && (!Regex.IsMatch(goal, "搜|查找|检索|search", RegexOptions.IgnoreCase) || !Regex.IsMatch(label, "搜|查找|检索|search", RegexOptions.IgnoreCase)) || s.Op == "key" && s.Key.ToLowerInvariant() is "enter" or "ctrl+s" or "ctrl+z" or "backspace"
-            || s.Op == "click" && Sensitive.IsMatch(label) || s.Op == "type" && (s.Text.Contains('\n') || s.Text.Contains('\r'));
-        if (risk || s.Op == "point")
+        var riskLabel = s.Op == "key" ? view.Items.FirstOrDefault(i => i.Focused && i.Editable)?.Name ?? "" : button ?? label;
+        if (NeedsApproval(target.Process, goal, action, riskLabel))
         {
             if (s.Op != "point") pointer.Hide();
             Confirming = true;
@@ -203,7 +224,7 @@ internal sealed class Agent(IPlanner planner, Action<string> status, Func<string
         {
             if (await Read(() => FrameWatch.Changed(target, view, s, ct), ct))
                 throw new TargetUnavailableException("落点附近画面已变化，未执行点击。");
-            await Task.Run(() => WindowImage.Click(target, view.Bounds, point, ct), ct);
+            await Task.Run(() => WindowImage.Click(target, view.Bounds, point, ct, button), ct);
         }
         else if (control != null)
         {
@@ -233,7 +254,7 @@ internal sealed class Agent(IPlanner planner, Action<string> status, Func<string
     }
 
     static string Signature(Snapshot view) => string.Join("|", view.Items.Select(x => $"{x.Role}:{x.Name}:{x.Link}:{x.Rect.Center}"));
-    static async Task<Snapshot> Observe(Target t, Browser? browser, bool vision, bool media, Snapshot? last, bool expectChange, CancellationToken ct)
+    static async Task<Snapshot> Observe(Target t, Browser? browser, bool media, Snapshot? last, bool expectChange, CancellationToken ct)
     {
         var until = Environment.TickCount64 + (expectChange ? 3500 : 1800);
         Snapshot? current = null;
@@ -259,14 +280,21 @@ internal sealed class Agent(IPlanner planner, Action<string> status, Func<string
                 later = later with { Page = later.Page with { Playing = true } };
             current = later;
         }
-        if (vision)
-        {
-            var snapshot = await Read(() => browser == null ? Desktop.Inspect(t, ct, true) : browser.Inspect(t, ct, true, media), ct);
-            if (current.Page?.Playing == true && current.Location == snapshot.Location && snapshot.Page != null)
-                snapshot = snapshot with { Page = snapshot.Page with { Playing = true } };
-            current = snapshot;
-        }
         return current;
+    }
+
+    async Task<Snapshot> WithImage(Target t, Browser? browser, Snapshot controls, bool media, CancellationToken ct)
+    {
+        if (!autoVision) throw new InvalidOperationException("仅凭控件无法定位目标。设置中已关闭自动视觉，未发送截图。");
+        status($"自动看图 · {t.Process} · 仅目标窗口");
+        // Re-read the tree, including password flags, before capturing this exact window.
+        var snapshot = await Read(() => browser == null ? Desktop.Inspect(t, ct, true) : browser.Inspect(t, ct, true, media), ct);
+        t.Guard(ct);
+        if (controls.Location != snapshot.Location) throw new InvalidOperationException("看图前页面已切换，未发送截图。");
+        if (controls.Page?.Playing == true && snapshot.Page != null)
+            snapshot = snapshot with { Page = snapshot.Page with { Playing = true } };
+        VisualRounds++;
+        return snapshot;
     }
 
     public async Task Run(Target target, string goal, CancellationToken ct, Browser? browser = null)
@@ -277,6 +305,8 @@ internal sealed class Agent(IPlanner planner, Action<string> status, Func<string
         var firstBrowser = browser;
         Snapshot? last = null;
         bool expectChange = false;
+        bool needImage = false;
+        bool repairing = false;
         bool media = Regex.IsMatch(goal, "播放|看视频|play video", RegexOptions.IgnoreCase);
         int stalls = 0;
         string? previousAction = null;
@@ -296,9 +326,8 @@ internal sealed class Agent(IPlanner planner, Action<string> status, Func<string
             {
                 pointer.Hide();
                 status($"第 {round + 1} 轮 · 观察 {target.Process}");
-                var view = await Observe(target, browser, vision, media, last, expectChange, ct);
+                var view = await Observe(target, browser, media, last, expectChange && !needImage, ct);
                 target.Guard(ct);
-                if (view.Items.Count == 0 && !vision && view.Page == null) throw new InvalidOperationException("没有可识别的控件。可勾选「看图操作」再试。");
                 if (last != null && expectChange)
                 {
                     bool changed = last.Location != view.Location || Signature(last) != Signature(view);
@@ -309,11 +338,21 @@ internal sealed class Agent(IPlanner planner, Action<string> status, Func<string
                 Plan plan;
                 if (calculation is { Tail.Length: 0 } && result != null && !DidWrite && view.Items.Count(i => i.Editable) == 1)
                     plan = new Plan([new Step("type", view.Items.Single(i => i.Editable).Id, result, Append: calculation.Append)], true);
-                else if (vision)
+                else if (needImage || view.Items.Count == 0)
+                    plan = new Plan([], false, NeedVision: true);
+                else plan = await planner.Next(goal, target, view, history, ct);
+                needImage = false;
+                target.Guard(ct);
+                if (plan.NeedVision || plan.Actions is [{ Op: "point" }] ||
+                    (autoVision && stalls >= 2 && plan.Actions is [{ Op: "wait" }]))
                 {
+                    if (plan.NeedVision && plan.Actions is { Length: > 0 })
+                        throw new InvalidOperationException("看图请求不能同时执行操作。");
+                    view = await WithImage(target, browser, view, media, ct);
                     var planned = planner.Next(goal, target, view, history, ct);
                     var changed = await FrameWatch.Monitor(target, view, planned, ct);
                     plan = await planned;
+                    if (plan.NeedVision) throw new InvalidOperationException("看图后仍无法定位目标，未重复发送同一画面。");
                     if (changed && (plan.Actions is [{ Op: "point" or "wait" }] || plan.Actions is []))
                     {
                         if (++stalls > 3) throw new InvalidOperationException("窗口持续变化，无法确认落点。");
@@ -323,9 +362,16 @@ internal sealed class Agent(IPlanner planner, Action<string> status, Func<string
                         continue;
                     }
                 }
-                else plan = await planner.Next(goal, target, view, history, ct);
                 target.Guard(ct);
-                Validate(plan, view, history);
+                try { Validate(plan, view, history); }
+                catch (InvalidPlanException) when (!repairing)
+                {
+                    repairing = true;
+                    history.Add("上一轮动作或参数不受支持，整轮都未执行。请改用规定的控件、按键或请求看图，禁止重复已经完成的步骤。");
+                    status("正在调整操作方式");
+                    continue;
+                }
+                repairing = false;
                 if (Count + plan.Actions.Length > 32) throw new InvalidOperationException("达到 32 步上限，已停止。");
                 // Replan only if nothing has been dispatched yet. An exception after
                 // a click or keystroke cannot safely imply that the action failed.
@@ -348,7 +394,7 @@ internal sealed class Agent(IPlanner planner, Action<string> status, Func<string
                 }
                 if (plan.Actions is [{ Op: "switch" } change])
                 {
-                    if (resolve == null || vision) throw new InvalidOperationException("当前模式仅限原窗口，未切换应用。");
+                    if (resolve == null || view.Image != null) throw new InvalidOperationException("看图时仅限当前窗口，未切换应用。");
                     Switching = true;
                     try
                     {
@@ -389,7 +435,8 @@ internal sealed class Agent(IPlanner planner, Action<string> status, Func<string
                     }
                     catch (TargetUnavailableException) when (++stalls <= 2)
                     {
-                        history.Add("本动作未派发，控件位置改变或被遮挡。请根据新界面重新定位同一目标，禁止改用无关控件。");
+                        history.Add("本动作未派发，目标位置变化、被遮挡或不支持直接点按。请重新定位同一目标，禁止重复已完成的步骤。");
+                        needImage = autoVision;
                         status("位置已改变，重新观察目标");
                         expectChange = true;
                         break;

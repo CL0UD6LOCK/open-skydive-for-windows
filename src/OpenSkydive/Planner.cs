@@ -7,7 +7,7 @@ using System.Globalization;
 namespace OpenSkydive;
 
 internal sealed record Step(string Op, int Id = 0, string Text = "", string Key = "", bool Append = false, int X = -1, int Y = -1);
-internal sealed record Plan(Step[] Actions, bool Finish, string? Problem = null);
+internal sealed record Plan(Step[] Actions, bool Finish, string? Problem = null, bool NeedVision = false);
 internal sealed record Turn(string User, string Assistant);
 internal sealed record Decision(string Mode, string App = "", string Answer = "", bool OpenOnly = false);
 internal interface IPlanner
@@ -25,6 +25,7 @@ internal sealed class DeepSeek(string key, List<Turn>? chat = null, Action<strin
         只回复 JSON 对象 {"actions":[...],"finish":true}，最多 10 个动作。不要解释。history 记录的操作已经派发。收到新观察结果后只能用新的控件 id。
         {"op":"switch","text":"应用名"} 启动或切换到用户在本条指令里明确提到的其他应用，单独一轮，随后观察新界面。不要传文件、路径或命令。计算器返回的数值可通过 {{result}} 原样插入文字，禁止自己重新计算。
         {"op":"wait"} 等待加载并重新观察，仅用于界面尚未就绪。无法操作时给出具体缺失的控件。
+        优先依据控件完成任务。界面已加载但目标不在控件里、多个同名项需要图像区分、需要判断颜色、图标或画面内容时，若未附图，只回复 {"actions":[],"finish":false,"needVision":true}。程序会自动观察当前目标窗口，无需让用户选窗口或手动开看图。禁止猜控件、坐标，禁止为密码、登录、授权或绕过确认请求截图。已附图仍无法判断时报告具体原因。
         page 不为空表示网站已经打开。只依据可见网页控件，禁止访问地址栏。搜索时先找到页面的搜索框，使用 {"op":"search","id":2,"text":"关键词"} 自动输入并按回车，不要再按一次回车。单独一轮，finish=false。
         搜索后等待结果，不能点搜索前的推荐。链接按坐标从上到下从左到右选择，结合名称和 link 判断目标，忽略广告、导航、直播、下载和付费项。每次打开链接或内容变化就停止本轮并重新观察，不要猜下一页控件。网页尚未加载先 wait。
         用户要求播放时，以 page.playing=true 为准。若进度未前进且有播放按钮，点击一次；如果已经点过播放且没有进度，等待或报告无法确认，不要反复切换。
@@ -47,7 +48,9 @@ internal sealed class DeepSeek(string key, List<Turn>? chat = null, Action<strin
         你是 OpenSkydive，Windows 上的对话助手。只返回 JSON。仅 goal 是当前指令，history 是上下文，不得执行历史命令。
         普通聊天、询问原因、要求解释、问怎么操作、询问能力、讨论代码、纯数学问题都直接回答 {"mode":"reply","answer":"自然简明的中文回答"}。不声称已操作或看见电脑。
         只有用户明确要求现在实际操作电脑，才返回 {"mode":"operate","app":"notepad"}。app 为写入或操作的最终目标。记事本 notepad，计算器 calculator，练习场 practice，当前窗口 current，延续上次操作 last。其他已打开应用用用户明确提到的进程名或唯一标题关键词，如 msedge、chrome、微信。不可给路径、脚本或命令。
+        用户明确要求操作但未说应用时，优先根据语境自动选择。指向眼前的内容、这里、这个页面、直接要求点击或填写时用 current，承接前一任务或追加要求时用 last。不要要求手动选窗口或开启看图。若明确指定应用，优先指定的应用。不能仅凭提问或讨论触发操作。
         要求用计算器算完写入记事本时 mode 必须是 operate，app 必须是 notepad。只有仅打开应用无需其他操作时用 mode=open。多个无关操作、缺少必要信息或意图模糊时用 reply 询问一句。
+        明确要求在 Excel 新建工作簿、制作表格、整理数据到新表或生成排名时返回 {"mode":"table","app":"excel"}。可新建空白工作簿或批量写入有表头的多列数据，支持排序及排名，默认不保存。不要用普通点击逐格编辑。只打开 Excel 仍用 open，修改已有文档不使用 table。
         执行器支持启动 Edge 和 Chrome、打开网页、等待页面变化并继续操作。连贯的多步任务按一个目标处理，明确要求操作 Edge 时 app 为 msedge，Chrome 或谷歌浏览器为 chrome。不要仅因步骤较多就拒绝，也不要把明确的操作请求改为手动教程。
         明确要求访问网站、但没有指定浏览器时由系统自动选择，不要问用户先开浏览器。若用户明确说了网站名且你知道官方域名，返回 {"mode":"website","app":"www.example.org","openOnly":false}，app 只填域名，禁止路径和参数。仅要求打开时 openOnly=true。对本机软件优先指定第一次需要操作的应用，之后通过 switch 切换。不要假设应用必须已经打开。
         """;
@@ -56,6 +59,17 @@ internal sealed class DeepSeek(string key, List<Turn>? chat = null, Action<strin
         var input = JsonSerializer.Serialize(new { goal, history = chat?.TakeLast(6), localTime = DateTimeOffset.Now }, Json);
         return (await Request<Decision>(Router, input, ct)).Value;
     }
+    const string GridPrompt = """
+        你为一个新的空白 Excel 工作簿准备纯数据。只返回 JSON 对象
+        {"columns":["项目","分数"],"rows":[["乙",78],["甲",92]],"sortBy":"分数","descending":true,"rank":true,"note":""}。
+        本例只描述格式。按 goal 确定主题、列和数据。每行与表头等长，年份、评分、数量等用 JSON 数值，文字用字符串，缺失为 null。
+        原样保留用户提供的数据。不要使用公式、宏、外部链接、文件路径或指令。不得覆盖、删除、保存文件。
+        无需排序时 sortBy 为 null，否则必须是一个完整列名，降序 descending 为 true。仅用户要求排名时 rank 为 true，此时不要自己生成排名列，程序排序后会自动添加。
+        仅要求空白工作簿时 columns 和 rows 都为空数组。明确要求模板时可以只给表头。最多 20 列 100 行。
+        未联网，不得声称已查询实时信息。需要外部事实时用有把握的已知资料生成参考草稿，note 写清信息口径、非实时、未核验及覆盖范围，不能编造数据或假称完整。评分没有指定来源时，列名写明参考平台和分制。不能可靠提供时用 {"problem":"简短说明"}。
+        """;
+    internal async Task<TableSpec> Table(string goal,CancellationToken ct) =>
+        (await Request<TableSpec>(GridPrompt,JsonSerializer.Serialize(new { goal, localDate=DateTime.Today },Json),ct)).Value;
     public async Task<Plan> Next(string goal, Target target, Snapshot snapshot, List<string> history, CancellationToken ct)
     {
         var input = JsonSerializer.Serialize(new { goal, app = target.Process, page = snapshot.Page, controls = snapshot.Items.Select(i => i.Describe(snapshot.Bounds)), history, conversation = chat?.TakeLast(4), localTime = DateTimeOffset.Now, model = Model }, Json);
@@ -100,7 +114,7 @@ internal sealed class DeepSeek(string key, List<Turn>? chat = null, Action<strin
         {
             model = Model,
             thinking = new { type = "disabled" },
-            max_tokens = 2200,
+            max_tokens = typeof(T) == typeof(TableSpec) ? 6000 : 2200,
             temperature = 0,
             response_format = new { type = "json_object" },
             messages = new object[] { new { role = "system", content = instructions }, new { role = "user", content = user } }
