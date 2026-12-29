@@ -117,10 +117,34 @@ internal sealed partial class Agent(IPlanner planner, Action<string> status, boo
             await Task.Delay(18, ct);
         }
     }
-    async Task Write(Target t, ControlRef c, Step s, string id, CancellationToken ct)
+    async Task Write(Target t, ControlRef c, Step s, string id, bool replaceQuery, CancellationToken ct)
     {
         var before = await Read(() => Desktop.ReadText(c), ct);
-        if (s.Append)
+        if (replaceQuery && before == s.Text)
+        {
+            // An existing query may have been entered by the user or restored
+            // by the app. Submit it without typing a second copy.
+            written[id] = s.Text;
+            return;
+        }
+        if (replaceQuery && before == null)
+            throw new InvalidOperationException("无法读取搜索框内容，未改动原文。");
+        if (replaceQuery && before is { Length: > 0 })
+        {
+            if (!c.SearchField && c.Role != "Edit")
+                throw new InvalidOperationException("无法核实搜索框，已保留原有内容。");
+            await Read(() => Desktop.CheckKeyboard(t, c, ct), ct);
+            t.Guard(ct);
+            Key("ctrl+a");
+            await Task.Delay(65, ct);
+            if (await Read(() => Desktop.SelectionIncomplete(c, before), ct))
+            {
+                await Task.Delay(135, ct);
+                if (await Read(() => Desktop.SelectionIncomplete(c, before), ct))
+                    throw new InvalidOperationException("旧搜索词未被完整选中，未输入或提交。");
+            }
+        }
+        else if (s.Append)
         {
             await Read(() => { Desktop.CheckKeyboard(t, c, ct); return true; }, ct);
             t.Guard(ct); Key("ctrl+end"); await Task.Delay(60, ct);
@@ -132,9 +156,14 @@ internal sealed partial class Agent(IPlanner planner, Action<string> status, boo
             await Task.Delay(100, ct);
             t.Guard(ct);
             var after = await Read(() => Desktop.ReadText(c), ct);
-            if (after == null) break;
-            bool exact = (s.Append || before == "") && before != null;
-            var expected = exact ? before + s.Text : s.Text;
+            if (after == null)
+            {
+                if (!replaceQuery) break;
+                if (attempt < 4) continue;
+                throw new InvalidOperationException("无法回读搜索词，未按回车。");
+            }
+            bool exact = replaceQuery || (s.Append || before == "") && before != null;
+            var expected = exact && !replaceQuery ? before + s.Text : s.Text;
             if (exact ? after == expected : after.Contains(expected, StringComparison.Ordinal)) break;
             if (attempt == 4)
             {
@@ -145,7 +174,7 @@ internal sealed partial class Agent(IPlanner planner, Action<string> status, boo
             }
         }
         DidWrite = true;
-        written[id] = written.GetValueOrDefault(id, "") + s.Text;
+        written[id] = replaceQuery ? s.Text : written.GetValueOrDefault(id, "") + s.Text;
         Progress = "";
     }
     async Task SwitchTo(Target from, Target destination, CancellationToken ct)
@@ -197,15 +226,22 @@ internal sealed partial class Agent(IPlanner planner, Action<string> status, boo
         PointerWindow pointer, PointAttempts? attempts, CancellationToken ct)
     {
         var search = action.Op == "search";
-        var s = search ? action with { Op = "type" } : action;
+        var s = search ? action with { Op = "type", Append = false } : action;
         target.Guard(ct);
         if (Bounds(target.Handle) != view.Bounds) throw new InvalidOperationException("窗口位置已改变，请重新下达指令。");
         var control = s.Op is "key" or "point" ? null : view.Get(s.Id);
         var id = s.Op == "type" ? target.Handle + ":" + Identity(control!) : "";
+        bool replaceQuery = search || s.Op == "type" && control!.SearchField && !s.Append;
         if (s.Op == "type")
         {
             var previous = written.GetValueOrDefault(id, "");
-            s = s with { Text = Remainder(previous, Normalize(s.Text)), Append = s.Append || previous.Length > 0 };
+            if (replaceQuery)
+            {
+                if (s.Text.Any(char.IsControl)) throw new InvalidPlanException();
+                if (previous == s.Text) throw new InvalidOperationException("已输入相同搜索词，未重复输入。");
+                s = s with { Text = Normalize(s.Text) };
+            }
+            else s = s with { Text = Remainder(previous, Normalize(s.Text)), Append = s.Append || previous.Length > 0 };
         }
         if (search && !goal.Contains(s.Text, StringComparison.OrdinalIgnoreCase) &&
             (browser != null || s.Text.Split(' ', StringSplitOptions.RemoveEmptyEntries) is not { Length: >= 1 and <= 6 } parts ||
@@ -269,7 +305,7 @@ internal sealed partial class Agent(IPlanner planner, Action<string> status, boo
             else await pointer.Click(target, control, ct, point, Attempted);
             if (s.Op == "type")
             {
-                await Write(target, control, s, id, ct);
+                await Write(target, control, s, id, replaceQuery, ct);
                 if (search)
                 {
                     await Read(() => Desktop.CheckKeyboard(target, control, ct), ct);

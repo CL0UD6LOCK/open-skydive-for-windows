@@ -73,14 +73,15 @@ internal static partial class Acceptance
         {
             opens++;
             panel.Children.Clear();
-            var field = new TextBox { Height = 48 };
+            var field = new TextBox { Height = 48, Text = "旧搜索词" };
+            field.CaretIndex = 1;
             AutomationProperties.SetName(field, "检索媒体库");
             field.KeyDown += (_, e) =>
             {
                 if (e.Key != Key.Enter) return;
                 e.Handled = true;
                 queries++;
-                if (!field.Text.Contains("风筝桥")) { wrong++; return; }
+                if (!field.Text.Contains("风筝桥") || field.Text.IndexOfAny("旧搜索词".ToCharArray()) >= 0) { wrong++; return; }
                 Results();
             };
             panel.Children.Add(field);

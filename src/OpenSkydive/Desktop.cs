@@ -10,6 +10,7 @@ internal record ControlRef(int Id, string Role, string Name, Box Rect, UI Elemen
     public string? Function { get; init; }
     public string? State { get; init; }
     internal bool EmbeddedAction { get; init; }
+    internal string? HostedLabel { get; init; }
     internal string? ProviderId { get; init; }
     internal bool SearchField { get; init; }
     public object Describe(Box window) => new
@@ -113,6 +114,9 @@ internal static class Desktop
             throw new InvalidOperationException("检测到密码框，未发送截图。");
     }
 
+    static bool IsSearch(string metadata) => System.Text.RegularExpressions.Regex.IsMatch(metadata,
+        @"(?i)(?:^|[^a-z])search(?:box|input|field|text(?:box)?)?(?:$|[^a-z])|搜索|检索|搜尋");
+
     // Some providers expose the focused editor quickly even when the window's
     // descendants are too expensive to enumerate. Never export its text.
     internal static ControlRef? FocusedEditor(Target t, CancellationToken ct)
@@ -128,7 +132,9 @@ internal static class Desktop
         var rect = ToBox(c.BoundingRectangle);
         if (rect.Width < 4 || rect.Height < 4 || !Bounds(t.Handle).Contains(rect.Center)) return null;
         t.Guard(ct);
-        return new ControlRef(1, "Edit", "当前已聚焦的输入框", rect, e, true, true);
+        var search = IsSearch($"{c.ClassName} {c.AutomationId} {c.HelpText} {c.Name}");
+        return new ControlRef(1, "Edit", search ? "搜索框" : "当前已聚焦的输入框", rect, e, true, true)
+            { SearchField = search };
     }
 
     internal static Snapshot Scan(Target t, CancellationToken ct, bool vision, bool browser, UI? page = null)
@@ -178,8 +184,10 @@ internal static class Desktop
                     if (role == "Document") name = editable ? "文档编辑区" : "网页";
                     if (role == "Edit" && (name.Length > 36 || name.Contains('@'))) name = "输入框";
                     if (name.Length == 0) name = Short(c.AutomationId);
-                    var searchField = role == "Edit" && editable &&
-                        System.Text.RegularExpressions.Regex.IsMatch($"{c.ClassName} {c.AutomationId} {c.HelpText} {name}", @"(?i)(?:^|[^a-z])search(?:box|input|field)?(?:$|[^a-z])|搜索|检索|搜尋");
+                    var searchField = editable && (role is "Edit" or "ComboBox") &&
+                        IsSearch($"{c.ClassName} {c.AutomationId} {c.HelpText} {name}");
+                    var actionable = (role is "ListItem" or "DataItem" or "Hyperlink" or "Button" or "Custom") &&
+                        e.GetCachedPropertyValue(UI.IsInvokePatternAvailableProperty) is true;
                     if (searchField && !name.Contains("搜索"))
                         name = name.Length == 0 ? "搜索框" : Short("搜索框 " + name);
                     if (c.AutomationId is "Close" or "Minimize" or "Maximize" or "Restore" or "SystemMenuBar") continue;
@@ -190,6 +198,8 @@ internal static class Desktop
                         Function = hint, SearchField = searchField,
                         State = editable ? null : StateOf(e, true),
                         ProviderId = c.AutomationId,
+                        HostedLabel = page == null && !browser && !string.IsNullOrWhiteSpace(c.Name) &&
+                            (actionable || searchField && role == "Edit") ? c.Name : null,
                         EmbeddedAction = page == null && !browser && (role is "Button" or "CheckBox") &&
                             !string.IsNullOrWhiteSpace(c.AutomationId) && (e.GetCachedPropertyValue(UI.IsInvokePatternAvailableProperty) is true ||
                                 e.GetCachedPropertyValue(UI.IsTogglePatternAvailableProperty) is true)
@@ -205,12 +215,26 @@ internal static class Desktop
         return new(bounds, items) { Loading = loading };
     }
     // Local verification only. Never include existing field contents in the planner request.
+    internal static bool SelectionIncomplete(ControlRef item, string before)
+    {
+        var e = item.Element;
+        if (e.Current.IsPassword) throw new InvalidOperationException("密码框不可操作。");
+        if (!e.TryGetCurrentPattern(TextPattern.Pattern, out var p)) return false;
+        var pattern = (TextPattern)p;
+        if (pattern.SupportedTextSelection == SupportedTextSelection.None ||
+            pattern.DocumentRange.GetText(4097).TrimEnd('\r', '\n') != before) return false;
+        var selected = pattern.GetSelection();
+        return selected.Length == 1 && selected[0].GetText(4097).TrimEnd('\r', '\n') != before;
+    }
+
     public static string? ReadText(ControlRef item)
     {
         var e = item.Element;
         if (!item.Editable || e.Current.IsPassword) return null;
         string? text = null;
-        if (e.TryGetCurrentPattern(TextPattern.Pattern, out var p))
+        if (item.SearchField && e.TryGetCurrentPattern(ValuePattern.Pattern, out var p))
+            text = ((ValuePattern)p).Current.Value;
+        else if (e.TryGetCurrentPattern(TextPattern.Pattern, out p))
             text = ((TextPattern)p).DocumentRange.GetText(4097);
         else if (e.TryGetCurrentPattern(ValuePattern.Pattern, out p))
             text = ((ValuePattern)p).Current.Value;
@@ -243,13 +267,51 @@ internal static class Desktop
             throw new TargetUnavailableException("目标控件不再可用，已停止。");
         return ToBox(current.BoundingRectangle);
     }
-    static bool Matches(Target t, ControlRef item, Pt p, out bool covered)
+    // WinUI islands can return their Win32 host for every point, including
+    // text and artwork inside an invokable item. Only accept the exact live
+    // provider nested under that host. Never fall back to a pixel or Select.
+    static bool HostedTarget(Target t, ControlRef item, UI host, Pt p)
     {
+        if (item.HostedLabel == null || host.Current.ProcessId != t.Pid ||
+            host.Current.NativeWindowHandle == 0 || !item.Rect.Contains(p)) return false;
+        var element = item.Element;
+        var current = element.Current;
+        if (current.ProcessId != t.Pid || current.Name != item.HostedLabel ||
+            current.AutomationId != item.ProviderId || current.ControlType.ProgrammaticName != "ControlType." + item.Role ||
+            current.IsPassword || current.IsOffscreen || !current.IsEnabled ||
+            current.BoundingRectangle.IsEmpty || !ToBox(current.BoundingRectangle).Contains(p)) return false;
+        if (item.Editable)
+        {
+            if (!item.SearchField || !current.IsKeyboardFocusable ||
+                element.GetCurrentPropertyValue(ValuePattern.IsReadOnlyProperty, true) is not false) return false;
+        }
+        else if (element.GetCurrentPropertyValue(UI.IsInvokePatternAvailableProperty) is not true) return false;
+        var walker = TreeWalker.RawViewWalker;
+        var parent = walker.GetParent(element);
+        bool island = false;
+        for (int i = 0; i < 32 && parent != null; i++, parent = walker.GetParent(parent))
+        {
+            var c = parent.Current;
+            if (c.ProcessId != t.Pid || c.IsOffscreen || !c.IsEnabled || c.IsPassword) return false;
+            if (c.NativeWindowHandle != 0 && c.FrameworkId == "XAML" && c.ControlType == ControlType.Pane &&
+                GetAncestor(c.NativeWindowHandle, 2) == t.Handle) island = true;
+            if (Automation.Compare(parent, host)) return island;
+        }
+        return false;
+    }
+    static bool Matches(Target t, ControlRef item, Pt p, out bool covered, out bool invokeOnly)
+    {
+        invokeOnly = false;
         covered = !Hit(t.Handle, p);
         if (covered) return false;
         var under = UI.FromPoint(new Point(p.X, p.Y));
         if (under == null || under.Current.IsPassword) return false;
         if (Related(under, item.Element)) return true;
+        if (under.Current.ControlType == ControlType.Pane && HostedTarget(t, item, under, p))
+        {
+            invokeOnly = true;
+            return true;
+        }
         // An embedded UIA fragment can report only its host pane at every pixel.
         // Accept only a proven ancestor through a nested window, never a sibling
         // overlay. ActAt uses the exact provider's Invoke, never a pixel click.
@@ -291,7 +353,7 @@ internal static class Desktop
                 foreach (var p in Candidates(clip).Distinct())
                 {
                     t.Guard(ct);
-                    if (Matches(t, item, p, out var covered)) return p;
+                    if (Matches(t, item, p, out var covered, out _)) return p;
                     blocked &= covered;
                 }
                 if (blocked && CurrentBox(item) == rect && Bounds(t.Handle) == frame)
@@ -304,28 +366,34 @@ internal static class Desktop
             throw new TargetUnavailableException("页面中原来的控件已消失。");
         }
     }
-    static void CheckPoint(Target t, ControlRef item, Pt point, CancellationToken ct)
+    static bool CheckPoint(Target t, ControlRef item, Pt point, CancellationToken ct)
     {
         t.Guard(ct);
-        if (!CurrentBox(item).Contains(point) || !Matches(t, item, point, out _))
+        if (!CurrentBox(item).Contains(point) || !Matches(t, item, point, out _, out var invokeOnly))
             throw new TargetUnavailableException("移动过程中落点已改变，未执行点按。");
+        return invokeOnly;
     }
     public static void ActAt(Target t, ControlRef item, Pt point, Action commit, CancellationToken ct)
     {
-        CheckPoint(t, item, point, ct);
+        var invokeOnly = CheckPoint(t, item, point, ct);
         var e = item.Element;
         if (item.State != null && StateOf(e, false) != item.State)
             throw new TargetUnavailableException("控件状态已改变，需要重新观察。");
         if (item.Editable)
         {
+            t.Guard(ct);
             commit(); e.SetFocus();
             return;
         }
         object? pattern;
         if (e.TryGetCurrentPattern(InvokePattern.Pattern, out pattern))
         {
+            if (invokeOnly && (e.Current.Name != item.HostedLabel || !Hit(t.Handle, point)))
+                throw new TargetUnavailableException("列表项已变化，未打开。");
+            t.Guard(ct);
             commit(); ((InvokePattern)pattern).Invoke(); return;
         }
+        if (invokeOnly) throw new TargetUnavailableException("该项目的打开接口已失效，未点按。");
         if (e.TryGetCurrentPattern(TogglePattern.Pattern, out pattern))
         {
             commit(); ((TogglePattern)pattern).Toggle(); return;

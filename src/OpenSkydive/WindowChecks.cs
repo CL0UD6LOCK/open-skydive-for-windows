@@ -157,7 +157,7 @@ internal static partial class Acceptance
             <!doctype html><meta charset="utf-8"><title>{{id}} home</title>
             <style>a{display:block;margin:30px;padding:24px;background:#e8ecff;font-size:22px}</style>
             <div style="position:relative;width:370px">
-              <input class="nav-search-input" style="font-size:24px;width:340px;padding:12px">
+              <input class="nav-search-input" value="旧搜索词" style="font-size:24px;width:340px;padding:12px">
               <span role="img" aria-label="装饰" style="position:absolute;left:120px;top:4px;width:122px;height:44px;background:#dfe7ff">搜索提示</span>
             </div>
             <div id="results"><a href="wrong.html">推荐视频</a></div>

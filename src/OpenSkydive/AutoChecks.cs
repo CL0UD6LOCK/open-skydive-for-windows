@@ -13,7 +13,8 @@ internal static partial class Acceptance
 {
     // Read-only foreground timing. No screenshots or network calls. Output
     // only durations, counts and the provider choice, never window contents.
-    internal static int MeasureWindow(string process, string? buttonName = null)
+    sealed class StopBeforeAction : Exception;
+    internal static int MeasureWindow(string process, string? buttonName = null, string? controlName = null)
     {
         var output = "window-times.txt";
         File.WriteAllText(output, "");
@@ -33,6 +34,20 @@ internal static partial class Acceptance
             var view = reader.Observe(t, true, Log, ct).GetAwaiter().GetResult();
             var observe = watch.ElapsedMilliseconds;
             Log($"observeMs={observe} legacy={reader.UsesLegacy(t)} controls={view.Items.Count}");
+            if (controlName != null)
+            {
+                var item = view.Items.Single(i => i.HostedLabel != null && i.Name.Contains(controlName, StringComparison.OrdinalIgnoreCase));
+                var point = ControlReader.Locate(t, item, ct).GetAwaiter().GetResult();
+                Log($"located=True role={item.Role} center={point == item.Rect.Center}");
+                // Follow the production dispatch path up to, but never past, commit.
+                try { Desktop.ActAt(t, item, point, () => throw new StopBeforeAction(), ct); }
+                catch (StopBeforeAction)
+                {
+                    Log($"ok=True verified=True actions=0 elapsedMs={watch.ElapsedMilliseconds}");
+                    return 0;
+                }
+                throw new Exception("Missing action boundary");
+            }
             List<VisualButton> buttons = [];
             int nodes = reader.Verify(t, ct, buttons).GetAwaiter().GetResult();
             Log($"privacyMs={watch.ElapsedMilliseconds - observe} nodes={nodes} totalMs={watch.ElapsedMilliseconds} buttons={buttons.Count}");
