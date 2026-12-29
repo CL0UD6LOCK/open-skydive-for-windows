@@ -36,10 +36,10 @@ internal static class WindowImage
     }
 
     // Never fall back to copying the screen: other windows may overlap the target.
-    internal static string Capture(Target t, Box b, CancellationToken ct)
+    internal static string Capture(Target t, Box b, CancellationToken ct, bool detail = false)
     {
-        var src = Frame(t, b, 1280, ct);
-        var encoder = new JpegBitmapEncoder { QualityLevel = 86 };
+        var src = Frame(t, b, detail ? 1920 : 1280, ct);
+        var encoder = new JpegBitmapEncoder { QualityLevel = detail ? 95 : 86 };
         encoder.Frames.Add(BitmapFrame.Create(src));
         using var stream = new MemoryStream();
         encoder.Save(stream);
@@ -89,7 +89,7 @@ internal static class WindowImage
             throw new InvalidOperationException("落点不在窗口内容区。");
         return p;
     }
-    internal static void Click(Target t, Box bounds, Pt p, CancellationToken ct, string? expectedButton = null)
+    internal static void Click(Target t, Box bounds, Pt p, CancellationToken ct, string? expectedButton = null, Action? commit = null)
     {
         var label = Desktop.CheckPixel(t, p, ct);
         if (expectedButton != null && label != expectedButton)
@@ -101,6 +101,7 @@ internal static class WindowImage
         t.Guard(ct);
         if (GetAncestor(h, 2) != t.Handle || Bounds(t.Handle) != bounds || h != WindowFromPoint(p))
             throw new InvalidOperationException("窗口或落点已改变。");
+        commit?.Invoke();
         if (!PostMessageW(h, 0x200, 0, packed))
             throw new InvalidOperationException("目标拒绝鼠标移动消息。");
         // Let the target process its hover state before posting the button pair.

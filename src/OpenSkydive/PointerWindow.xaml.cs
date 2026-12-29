@@ -49,11 +49,34 @@ public partial class PointerWindow : Window
         Pulse.Visibility = Visibility.Visible;
         try
         {
-            await Task.Run(() => Desktop.ActAt(target, control, p, ct), ct).WaitAsync(TimeSpan.FromSeconds(3), ct);
+            await DispatchOnce(target, commit => Desktop.ActAt(target, control, p, commit, ct), TimeSpan.FromSeconds(3), ct);
             await Task.Delay(120, ct);
             if (control.Editable)
-                await Task.Run(() => Desktop.CheckKeyboard(target, control, ct), ct).WaitAsync(TimeSpan.FromSeconds(3), ct);
+            {
+                try { await Task.Run(() => Desktop.CheckKeyboard(target, control, ct), ct).WaitAsync(TimeSpan.FromSeconds(3), ct); }
+                catch (TimeoutException) { throw new InvalidOperationException("已尝试聚焦，但核对输入框超时，未输入文字。"); }
+            }
         }
         finally { Pulse.Visibility = Visibility.Hidden; }
+    }
+
+    // WaitAsync cannot stop an in-flight UIA call. Timeout and the first side
+    // effect compete for the same gate so a late worker cannot click on retry.
+    internal static async Task DispatchOnce(Target target, Action<Action> operation, TimeSpan budget, CancellationToken ct)
+    {
+        int claimed = 0;
+        void Commit()
+        {
+            target.Guard(ct);
+            if (Interlocked.CompareExchange(ref claimed, 1, 0) != 0)
+                throw new OperationCanceledException();
+        }
+        try { await Task.Run(() => operation(Commit), ct).WaitAsync(budget, ct); }
+        catch (TimeoutException)
+        {
+            if (Interlocked.CompareExchange(ref claimed, 1, 0) == 0)
+                throw new BeforeClickTimeout("点按前校验超时，尚未点击。");
+            throw new InvalidOperationException("已向控件发起操作，响应超时，无法确认是否生效。为避免重复，未重试。");
+        }
     }
 }

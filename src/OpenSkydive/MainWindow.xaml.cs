@@ -246,6 +246,7 @@ public partial class MainWindow : Window
         Message(goal, true);
         try
         {
+            if (web == null && command == null) target = WindowChoice.Direct(goal, Native.Windows);
             bool automatic = target == null;
             bool openOnly = false;
             if (webFixture != null && web == null) throw new InvalidOperationException("测试的站点解析失败。");
@@ -358,7 +359,7 @@ public partial class MainWindow : Window
             {
                 OperationCanceledException => interrupted ?? (cts.IsCancellationRequested ? "任务达到 120 秒上限，已停止。" : "已停止当前操作。"),
                 System.Runtime.InteropServices.COMException when tableTask => "Excel 无法完成操作，请检查是否有弹窗或正在编辑的单元格。",
-                TimeoutException => "控件响应超时，已停止，未重试。",
+                TimeoutException => "等待窗口响应超时，请检查界面，未重复派发操作。",
                 JsonException => "模型返回格式不正确，请简化指令。",
                 System.Net.Http.HttpRequestException => "无法连接 DeepSeek，请检查网络。",
                 System.Windows.Automation.ElementNotAvailableException => "控件已改变，请重新下达指令。",

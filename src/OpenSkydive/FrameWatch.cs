@@ -52,12 +52,19 @@ internal static class FrameWatch
         {
             if (await Task.WhenAny(pending,Task.Delay(300,ct)) == pending) break;
             ct.ThrowIfCancellationRequested();
-            var changed = await Task.Run(() =>
+            try
             {
-                first ??= Reference(view);
-                return first.Differs(Sample.From(WindowImage.Frame(t,view.Bounds,Size,ct)),null);
-            },ct).WaitAsync(TimeSpan.FromSeconds(3),ct);
-            if (changed) return true;
+                var changed = await Task.Run(() =>
+                {
+                    first ??= Reference(view);
+                    return first.Differs(Sample.From(WindowImage.Frame(t,view.Bounds,Size,ct)),null);
+                },ct).WaitAsync(TimeSpan.FromSeconds(3),ct);
+                if (changed) return true;
+            }
+            catch (TimeoutException)
+            {
+                throw new InvalidOperationException("监测目标窗口画面超时，未使用旧画面点击。");
+            }
         }
         return false;
     }

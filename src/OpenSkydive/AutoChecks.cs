@@ -11,11 +11,50 @@ namespace OpenSkydive;
 
 internal static partial class Acceptance
 {
+    // Read-only foreground timing. No screenshots or network calls. Output
+    // only durations, counts and the provider choice, never window contents.
+    internal static int MeasureWindow(string process)
+    {
+        var output = "window-times.txt";
+        File.WriteAllText(output, "");
+        void Log(string text) => File.AppendAllText(output, text + "\n");
+        try
+        {
+            var h = GetForegroundWindow();
+            using var p = Process.GetProcessById(Pid(h));
+            if (IsBlocked(p.ProcessName) || !p.ProcessName.Equals(process, StringComparison.OrdinalIgnoreCase))
+                throw new InvalidOperationException("Unexpected foreground");
+            var t = new Target(h, p.Id, p.ProcessName, "");
+            using var cancel = new CancellationTokenSource(TimeSpan.FromSeconds(10));
+            var ct = cancel.Token;
+            t.Guard(ct);
+            var reader = new ControlReader();
+            var watch = Stopwatch.StartNew();
+            var view = reader.Observe(t, true, Log, ct).GetAwaiter().GetResult();
+            var observe = watch.ElapsedMilliseconds;
+            Log($"observeMs={observe} legacy={reader.UsesLegacy(t)} controls={view.Items.Count}");
+            int nodes = reader.Verify(t, ct).GetAwaiter().GetResult();
+            Log($"privacyMs={watch.ElapsedMilliseconds - observe} nodes={nodes} totalMs={watch.ElapsedMilliseconds}");
+            return 0;
+        }
+        catch (Exception ex) { Log(ex.GetType().Name + " " + ex.TargetSite?.Name); return 1; }
+    }
+
     // Exercise real model routing without showing windows, reading desktop pixels or sending input.
     internal static int RoutingTest()
     {
         try
         {
+            var targetApp = new Target(10, 11, "SampleApp", "示例应用");
+            if (WindowChoice.Direct("打开示例应用，点击第一个按钮", () => [targetApp]) != targetApp ||
+                WindowChoice.Direct("打开示例应用，点击按钮", () => [targetApp, targetApp with { Handle = 42 }]) != null ||
+                WindowChoice.Direct("打开示例应用，怎么点击？", () => [targetApp]) != null ||
+                WindowChoice.Direct("打开示例应用，点击按钮", () => [targetApp with { Process = "msedge" }]) != null ||
+                WindowChoice.Direct("打开Excel，创建一个表格", () => [targetApp with { Process = "EXCEL" }]) != null)
+                throw new InvalidOperationException("本地窗口直达判断有误");
+            LegacyCheck.CheckState(0);
+            try { LegacyCheck.CheckState(0x20000004); throw new InvalidOperationException("未识别受保护状态"); }
+            catch (InvalidOperationException ex) when (ex.Message.Contains("检测到密码框")) { }
             foreach (var label in new[] { "打开", "新建工作簿", "播放", "Open", "New" })
                 if (Agent.NeedsApproval("EXCEL", "打开", new Step("click"), label)) throw new InvalidOperationException("普通操作被误拦截");
             foreach (var label in new[] { "删除", "覆盖已有文件", "确认付款", "发送", "Delete", "Overwrite" })
@@ -124,6 +163,7 @@ internal static partial class Acceptance
             throw new InvalidOperationException("设置未阻止截图");
         }
         catch (InvalidOperationException ex) when (ex.Message.Contains("已关闭自动视觉") && off.Calls == 1) { }
+        await CheckTimeouts(t, ct);
         var password = new Window { Width = 320, Height = 140, Content = new System.Windows.Controls.PasswordBox { Margin = new Thickness(20) } };
         File.AppendAllText("auto-trace.txt", "checking password field\n");
         try
@@ -131,7 +171,10 @@ internal static partial class Acceptance
             password.Show();
             var target = new Target(new WindowInteropHelper(password).Handle, Environment.ProcessId, "OpenSkydive.Win", "密码框测试");
             await FocusTest(target, ct);
-            var blocked = new Agent(new ObserveProbe(true), _ => { }, (_, _, _) => false, true);
+            var blocked = new Agent(new ObserveProbe(true), _ => { }, (_, _, _) => false, true)
+            {
+                Controls = new ControlReader { Inspect = (_, _) => throw new TimeoutException() }
+            };
             try
             {
                 await blocked.Run(target, "查看", ct);
@@ -141,7 +184,75 @@ internal static partial class Acceptance
         }
         finally { password.Close(); }
         await CheckPopups(ct);
-        File.WriteAllText("auto-test.txt", "ok=True windowMatch=True activated=True controlsFirst=True visualRounds=1 resumedControls=True noReplay=True optOut=True passwordBlocked=True ownedPopup=True siblingBlocked=True");
+        File.WriteAllText("auto-test.txt", "ok=True windowMatch=True activated=True controlsFirst=True visualRounds=1 resumedControls=True noReplay=True optOut=True passwordBlocked=True ownedPopup=True siblingBlocked=True timeoutFallback=True lateClickBlocked=True inFlightNotRetried=True");
+    }
+
+    sealed class ImageProbe : IPlanner
+    {
+        public int Calls;
+        public Task<Plan> Next(string goal, Target target, Snapshot snapshot, List<string> history, CancellationToken ct)
+        {
+            if (snapshot.Image == null || snapshot.Items.Any(c => !c.Focused || !c.Editable))
+                throw new InvalidOperationException("慢控件结果混入画面");
+            Calls++;
+            return Task.FromResult(Calls == 1 ? new Plan([new Step("wait")], false) :
+                new Plan([new Step("point", X: 500, Y: 500)], true));
+        }
+    }
+
+    static async Task CheckTimeouts(Target target, CancellationToken ct)
+    {
+        int scans = 0, approvals = 0, dispatched = 0;
+        var probe = new ImageProbe();
+        var slow = new Agent(probe, _ => { }, (_, _, _) => { approvals++; return false; }, true)
+        {
+            Controls = new ControlReader
+            {
+                Budget = TimeSpan.FromMilliseconds(100),
+                Inspect = (t, _) =>
+                {
+                    Interlocked.Increment(ref scans);
+                    Thread.Sleep(350);
+                    return new Snapshot(Bounds(t.Handle), []);
+                }
+            }
+        };
+        try { await slow.Run(target, "检查画面", ct); throw new InvalidOperationException("缺少落点确认"); }
+        catch (InvalidOperationException ex) when (ex.Message.Contains("未获确认") && probe.Calls == 2 &&
+            scans == 1 && approvals == 1 && slow.VisualRounds == 2 && slow.Count == 0) { }
+        var off = new Agent(probe, _ => { }, (_, _, _) => false)
+        {
+            Controls = new ControlReader { Inspect = (_, _) => throw new TimeoutException() }
+        };
+        try { await off.Run(target, "检查画面", ct); throw new InvalidOperationException("错误地启用了视觉"); }
+        catch (InvalidOperationException ex) when (ex.Message.Contains("自动视觉已关闭") && off.VisualRounds == 0) { }
+
+        // Force both orderings. No real click is sent in either case.
+        foreach (bool started in new[] { false, true })
+        {
+            using var resume = new ManualResetEventSlim();
+            var done = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+            try
+            {
+                await PointerWindow.DispatchOnce(target, commit =>
+                {
+                    try
+                    {
+                        if (!started) resume.Wait(ct);
+                        commit();
+                        Interlocked.Increment(ref dispatched);
+                        if (started) resume.Wait(ct);
+                    }
+                    finally { done.TrySetResult(); }
+                }, TimeSpan.FromMilliseconds(200), ct);
+                throw new InvalidOperationException("未触发超时");
+            }
+            catch (BeforeClickTimeout) when (!started) { }
+            catch (InvalidOperationException ex) when (started && ex.Message.Contains("无法确认是否生效")) { }
+            finally { resume.Set(); }
+            await done.Task.WaitAsync(TimeSpan.FromSeconds(2), ct);
+            if (dispatched != (started ? 1 : 0)) throw new InvalidOperationException("超时后错误派发");
+        }
     }
 
     sealed class PopupProbe : IPlanner

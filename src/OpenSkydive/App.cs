@@ -7,6 +7,7 @@ internal static class App
     [STAThread]
     static int Main(string[] args)
     {
+        if (args is ["--measure-window", var process]) return Acceptance.MeasureWindow(process);
         var app = new Application();
         if (args is ["--routing-test"]) return Acceptance.RoutingTest();
         if (args.Contains("--practice")) return app.Run(new Practice());

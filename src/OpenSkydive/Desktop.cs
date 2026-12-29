@@ -37,7 +37,8 @@ internal record Snapshot(Box Bounds, List<ControlRef> Items, string? Image = nul
     public ControlRef Get(int id) => Items.Find(c => c.Id == id) ?? throw new InvalidOperationException("窗口中找不到指定控件，已停止。");
 }
 // Thrown before any UIA action or keystroke has been dispatched.
-internal sealed class TargetUnavailableException(string message) : InvalidOperationException(message);
+internal class TargetUnavailableException(string message) : InvalidOperationException(message);
+internal sealed class BeforeClickTimeout(string message) : TargetUnavailableException(message);
 internal static class Desktop
 {
     static readonly ControlType[] Roles = [ControlType.Button,ControlType.Edit,ControlType.Document,
@@ -66,6 +67,38 @@ internal static class Desktop
         }
         return vision ? view with { Image = WindowImage.Capture(t, view.Bounds, ct) } : view;
     }
+    internal static void CheckImagePermission(Target t, CancellationToken ct)
+    {
+        t.Guard(ct);
+        CheckPasswordFields(UI.FromHandle(t.Handle));
+        t.Guard(ct);
+    }
+    internal static void CheckPasswordFields(UI root)
+    {
+        var password = new PropertyCondition(UI.IsPasswordProperty, true);
+        var visible = new PropertyCondition(UI.IsOffscreenProperty, false);
+        if (root.Current.IsPassword || root.FindFirst(TreeScope.Descendants, new AndCondition(password, visible)) != null)
+            throw new InvalidOperationException("检测到密码框，未发送截图。");
+    }
+
+    // Some providers expose the focused editor quickly even when the window's
+    // descendants are too expensive to enumerate. Never export its text.
+    internal static ControlRef? FocusedEditor(Target t, CancellationToken ct)
+    {
+        t.Guard(ct);
+        var e = UI.FocusedElement;
+        if (e == null) return null;
+        var c = e.Current;
+        if (c.ControlType != ControlType.Edit || c.IsPassword || !c.IsEnabled || c.IsOffscreen ||
+            !c.HasKeyboardFocus || c.BoundingRectangle.IsEmpty ||
+            e.GetCurrentPropertyValue(ValuePattern.IsReadOnlyProperty, true) is not false ||
+            !Related(e, UI.FromHandle(t.Handle))) return null;
+        var rect = ToBox(c.BoundingRectangle);
+        if (rect.Width < 4 || rect.Height < 4 || !Bounds(t.Handle).Contains(rect.Center)) return null;
+        t.Guard(ct);
+        return new ControlRef(1, "Edit", "当前已聚焦的输入框", rect, e, true, true);
+    }
+
     internal static Snapshot Scan(Target t, CancellationToken ct, bool vision, bool browser, UI? page = null)
     {
         t.Guard(ct);
@@ -197,31 +230,31 @@ internal static class Desktop
         if (!CurrentBox(item).Contains(point) || !Matches(t, item, point))
             throw new TargetUnavailableException("移动过程中落点已改变，未执行点按。");
     }
-    public static void ActAt(Target t, ControlRef item, Pt point, CancellationToken ct)
+    public static void ActAt(Target t, ControlRef item, Pt point, Action commit, CancellationToken ct)
     {
         CheckPoint(t, item, point, ct);
         var e = item.Element;
         if (item.Editable)
         {
-            t.Guard(ct); e.SetFocus();
+            commit(); e.SetFocus();
             return;
         }
         object? pattern;
         if (e.TryGetCurrentPattern(InvokePattern.Pattern, out pattern))
         {
-            t.Guard(ct); ((InvokePattern)pattern).Invoke(); return;
+            commit(); ((InvokePattern)pattern).Invoke(); return;
         }
         if (e.TryGetCurrentPattern(TogglePattern.Pattern, out pattern))
         {
-            t.Guard(ct); ((TogglePattern)pattern).Toggle(); return;
+            commit(); ((TogglePattern)pattern).Toggle(); return;
         }
         if (e.TryGetCurrentPattern(SelectionItemPattern.Pattern, out pattern))
         {
-            t.Guard(ct); ((SelectionItemPattern)pattern).Select(); return;
+            commit(); ((SelectionItemPattern)pattern).Select(); return;
         }
         if (e.TryGetCurrentPattern(ExpandCollapsePattern.Pattern, out pattern))
         {
-            t.Guard(ct); ((ExpandCollapsePattern)pattern).Expand(); return;
+            commit(); ((ExpandCollapsePattern)pattern).Expand(); return;
         }
         throw new TargetUnavailableException("这个控件不支持独立点按。已保留主鼠标位置。");
     }

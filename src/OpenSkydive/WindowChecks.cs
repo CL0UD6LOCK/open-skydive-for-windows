@@ -47,7 +47,12 @@ internal sealed class Surface : Window
                     rect.Fill = Brushes.ForestGreen;
                     Title = "Canvas ONE";
                 }
-                else Title = Title == "Canvas ONE" && color == Brushes.RoyalBlue ? "Canvas OK" : "Canvas MISSED";
+                else if (Title == "Canvas ONE" && color == Brushes.RoyalBlue)
+                {
+                    rect.Fill = Brushes.ForestGreen;
+                    Title = "Canvas OK";
+                }
+                else Title = "Canvas MISSED";
             };
         }
     }
@@ -175,7 +180,7 @@ internal static partial class Acceptance
             return true;
         }
         var agent = new Agent(new FallbackProbe(Live()), msg => File.AppendAllText("fallback-trace.txt", msg + "\n"), ApproveTest, true);
-        await agent.Run(t, "先点橙色色块，等变成绿色后再点击蓝色色块。两个色块各点一次。", ct);
+        await agent.Run(t, "先点橙色色块，等变成绿色后再点击蓝色色块。两个色块各点一次，都变成绿色就完成。", ct);
         await Task.Delay(300, ct);
         if (Title(t.Handle) != "Canvas OK" || approved != 2 || agent.Count != 2 || agent.VisualRounds < 2 || pos != Pointer())
             throw new InvalidOperationException($"画布验证失败 {Title(t.Handle)} steps={agent.Count} approvals={approved}");
