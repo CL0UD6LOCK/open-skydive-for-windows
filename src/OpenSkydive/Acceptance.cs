@@ -59,8 +59,8 @@ internal static partial class Acceptance
 {
     internal static int Run(Application app, string mode)
     {
-        using var child = mode is "--preview" or "--excel-test" or "--notepad-test" or "--edge-test" or "--calc-test" or "--calc-live" or "--math-test" or "--document-test" or "--document-live" or "--image-live" or "--image-cold" or "--multiline-test" or "--reflow-test" or "--web-test" or "--chrome-test" or "--site-check" or "--edge-site-check" ? null :
-            App.OpenPractice(mode == "--vision-test" ? "--canvas" : mode == "--fallback-test" ? "--hybrid" : "--practice");
+        using var child = mode is "--preview" or "--excel-test" or "--notepad-test" or "--edge-test" or "--calc-test" or "--calc-live" or "--math-test" or "--document-test" or "--document-live" or "--image-live" or "--image-cold" or "--close-live" or "--multiline-test" or "--reflow-test" or "--web-test" or "--chrome-test" or "--site-check" or "--edge-site-check" ? null :
+            mode == "--create-close-live" ? null : App.OpenPractice(mode == "--vision-test" ? "--canvas" : mode == "--fallback-test" ? "--hybrid" : "--practice");
         var main = new MainWindow();
         app.ShutdownMode = ShutdownMode.OnExplicitShutdown;
         main.ContentRendered += async (_, _) =>
@@ -80,6 +80,8 @@ internal static partial class Acceptance
                 else if (mode == "--reflow-test") { await ReflowTest(main); }
                 else if (mode is "--site-check" or "--edge-site-check") { main.Hide(); await SiteCheck(mode == "--edge-site-check"); }
                 else if (mode == "--math-test") { main.Hide(); await MathTest(); }
+                else if (mode == "--close-live") { await CloseLive(main); }
+                else if (mode == "--create-close-live") { await CreateCloseLive(main); }
                 else if (mode is "--image-live" or "--image-cold") { main.Hide(); await ImageTest(main, mode); }
                 else if (mode is "--document-test" or "--document-live") { main.Hide(); await DocumentTest(mode); }
                 else if (mode == "--multiline-test") { main.Hide(); await Notepad(null, mode); }

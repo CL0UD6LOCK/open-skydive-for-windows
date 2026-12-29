@@ -11,14 +11,15 @@ internal static class SavePrompt
 {
     internal static bool WindowIntent(string goal) =>
         Regex.IsMatch(goal, @"(?i)关闭|关掉|關閉|\bclose\b") &&
-        !Regex.IsMatch(goal, @"(?i)标签|选项卡|全部|所有|批量|别关|不关|不要关|取消关闭|怎么|如何|[?？“”""「」]|\b(?:all|tabs?|how|why)\b|(?:don't|do not)\s+close");
+        !Regex.IsMatch(goal, @"(?i)标签|选项卡|全部|所有|批量|(?:别|不|不要|不用|不必|无需|不要再|取消|禁止)\s*(?:再|去)?关|怎么|如何|[?？“”""「」]|\b(?:all|tabs?|how|why)\b|(?:don['’]t|do not)\s+close");
 
     internal static bool DiscardRequested(string goal)
     {
         if (!WindowIntent(goal) || goal.Length > 140) return false;
         const string discard = @"(?:别|不要|不用|无需|不需要|不必|不)\s*(?:再)?保存(?:更改|修改|改动)?|放弃(?:更改|修改|改动)|不儲存|without\s+saving|(?:do\s+not|don['’]t)\s+save(?:\s+changes)?|discard\s+changes";
         var text = goal.Trim().TrimEnd('。', '.', '!', '！');
-        var remaining = Regex.Replace(text, "(?i)(?:^|[，,、。；;\\s]|并且|并|直接)(" + discard + @")(?:$|[，,、。；;\s])", " ");
+        text = Regex.Replace(text, @"(?i)[(（]\s*(" + discard + @")\s*[)）]$", " $1");
+        var remaining = Regex.Replace(text, @"(?i)(?:^|[，,、。；;\s]|并且|并|直接|(?<=窗口|文档|文件|关掉|关闭))(" + discard + @")(?:$|[，,、。；;\s]|(?=关闭|关掉))", " ");
         return remaining != text && !Regex.IsMatch(remaining, @"(?i)保存|储存|儲存|放弃|另存|如果|除非|输入|点击|写入|提示词|\b(?:save|saving|discard|if|unless|type)\b");
     }
 
@@ -33,10 +34,15 @@ internal static class SavePrompt
     internal static UI? Find(Target parent, Target active, CancellationToken ct)
     {
         active.Guard(ct);
-        var root = UI.FromHandle(active.Handle);
-        var windows = root.FindAll(TreeScope.Descendants, new PropertyCondition(UI.ControlTypeProperty, ControlType.Window))
-            .Cast<UI>().Where(w => !w.Current.IsOffscreen).ToList();
-        if (active.Handle != parent.Handle) windows.Add(root);
+        // A native popup may forward accessibility to its disabled owner.
+        // Its logical dialog has no HWND of its own.
+        var windows = new List<UI>();
+        if (!IsWindowEnabled(parent.Handle))
+            windows.AddRange(UI.FromHandle(parent.Handle).FindAll(TreeScope.Descendants,
+                new PropertyCondition(UI.ControlTypeProperty, ControlType.Window)).Cast<UI>()
+                .Where(w => !w.Current.IsOffscreen));
+        if (active.Handle != parent.Handle && windows.Count == 0 && !IsWindowEnabled(parent.Handle))
+            windows.Add(UI.FromHandle(active.Handle));
         UI? match = null;
         foreach (var dialog in windows)
         {
@@ -101,22 +107,30 @@ internal sealed partial class Agent
             }
             var h = GetForegroundWindow();
             if (answered || h == 0) continue;
-            if (!Related(h)) break;
+            if (!Related(h))
+            {
+                if (Pid(h) == parent.Pid && PopupTracker.OwnedBy(h, parent)) continue;
+                break;
+            }
             if (h == parent.Handle && IsWindowEnabled(h)) continue;
             var dialog = parent with { Handle = h };
             UI? button;
             try { button = await Read(() => SavePrompt.Find(parent, dialog, ct), ct); }
             catch (ElementNotAvailableException) { continue; }
             catch (InvalidOperationException) when (!dialog.Active) { continue; }
-            if (button == null) continue;
+            if (button == null || !dialog.Active) continue;
             if (!discard) throw new InvalidOperationException("窗口正在询问是否保存，未丢弃更改。");
-            var point = Desktop.ToBox(button.Current.BoundingRectangle).Center;
+            var point = await Read(() => Desktop.ToBox(button.Current.BoundingRectangle).Center, ct);
             Avoid?.Invoke(point);
             await pointer.Move(point, Bounds(dialog.Handle), ct);
+            // A logical dialog can appear in the accessibility tree before
+            // its native window takes focus. Reacquire only before dispatch.
+            if (!dialog.Active) continue;
             await PointerWindow.DispatchOnce(dialog, commit =>
             {
-                if (Gone() || !Related(h) || h == parent.Handle && IsWindowEnabled(h) ||
+                if (Gone() || !Related(h) || IsWindowEnabled(parent.Handle) ||
                     SavePrompt.Find(parent, dialog, ct) is not { } current || !Automation.Compare(current, button) ||
+                    !Desktop.ToBox(current.Current.BoundingRectangle).Contains(point) ||
                     !current.TryGetCurrentPattern(InvokePattern.Pattern, out var invoke))
                     throw new InvalidOperationException("保存提示已变化，未丢弃更改。");
                 commit();

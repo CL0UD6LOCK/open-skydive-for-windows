@@ -43,6 +43,9 @@ internal sealed record TaskStage(string Op, string Text = "", string? Title = nu
     internal static bool NeedsSequence(string goal) => TabCloseRequest.MentionsTabClosure(goal) &&
         Regex.IsMatch(goal, @"然后|接着|随后|(?:并且|并|再|后|[，,；;。])\s*(?:打开|切到|切换|选中|问|全屏|搜索|输入|查找)|\bthen\b", RegexOptions.IgnoreCase);
 
+    internal static bool CreationBeforeClose(string goal) => SavePrompt.WindowIntent(goal) &&
+        Regex.IsMatch(goal, @"(?is)(?:新建|新开|另建|创建|另起|新規|\b(?:create|new|make)\b).+?(?:关闭|关掉|關閉|\bclose\b)");
+
     static string Compact(string s) => Regex.Replace(s, @"\s+", "").ToLowerInvariant();
     static bool Separator(string s) => Regex.IsMatch(s, @"^(?:[，,、。.;；!！]|然后|接着|随后|之后|再|并且|并|最后|and|then)*$");
 
@@ -104,7 +107,7 @@ internal sealed record TaskStage(string Op, string Text = "", string? Title = nu
         }
         else stages = [.. stages];
         string rest = Compact(goal);
-        bool closed = false, fullscreen = false, minimized = false, asked = false;
+        bool closed = false, fullscreen = false, minimized = false, asked = false, created = false;
         string? shared = null;
         HashSet<string> roles = [];
         foreach (var (i, step) in stages.Index())
@@ -114,7 +117,7 @@ internal sealed record TaskStage(string Op, string Text = "", string? Title = nu
             var op = step.Op?.Trim().ToLowerInvariant() ?? "";
             if (minimized && op is not ("restore" or "maximize"))
                 throw new InvalidOperationException("最小化后需先还原窗口才能继续。");
-            if (desktop && op is not ("maximize" or "minimize" or "restore" or "operate"))
+            if (desktop && op is not ("maximize" or "minimize" or "restore" or "operate" or "createdocument" or "closewindow"))
                 throw new InvalidOperationException("桌面步骤包含不能在该窗口执行的操作。");
             minimized = op == "minimize";
             var part = Compact(step.Text);
@@ -145,6 +148,15 @@ internal sealed record TaskStage(string Op, string Text = "", string? Title = nu
             }
             switch (op)
             {
+                case "createdocument" when desktop && !created && !Regex.IsMatch(part, @"不要|别|不用|无需|取消|禁止|don't|donot"):
+                    created = true;
+                    break;
+                case "closewindow" when desktop && created && i == stages.Length - 1 &&
+                    SavePrompt.WindowIntent(step.Text) && SavePrompt.WindowIntent(goal) &&
+                    !Regex.IsMatch(part, @"原来|原先|之前|上一个|其他|其它|previous|other|original") &&
+                    (!Regex.IsMatch(part, @"保存|儲存|sav(?:e|ing)") || SavePrompt.DiscardRequested(step.Text)):
+                    closed = true;
+                    break;
                 case "close" when !closed && !fullscreen:
                     if (TabCloseRequest.HasCloseVerb(step.Text))
                         _ = TabCloseRequest.FromDecision(step.Text, new("tabClose", decision.App, Title: step.Title));
@@ -181,7 +193,7 @@ internal sealed record TaskStage(string Op, string Text = "", string? Title = nu
                         RequireReview(recover: true);
                     break;
                 default:
-                    if (op is not ("close" or "select" or "fullscreen" or "maximize" or "page" or "ask" or "minimize" or "restore" or "operate"))
+                    if (op is not ("close" or "select" or "fullscreen" or "maximize" or "page" or "ask" or "minimize" or "restore" or "operate" or "createdocument" or "closewindow"))
                     {
                         RequireReview(recover: true);
                         break;
@@ -192,7 +204,9 @@ internal sealed record TaskStage(string Op, string Text = "", string? Title = nu
         if (!Separator(rest)) throw new InvalidOperationException("还有未识别的后续要求，未开始操作。");
         if (NeedsSequence(goal) && !closed)
             throw new InvalidOperationException("遗漏了关闭目标，未执行。");
-        if (desktop && !stages.Any(s => s.WindowAction))
+        if (CreationBeforeClose(goal) && (!desktop || !created || !closed))
+            throw new InvalidOperationException("新建与随后关闭必须分别对应 createDocument 和 closeWindow，未操作。");
+        if (desktop && !created && !stages.Any(s => s.WindowAction))
             throw new InvalidOperationException("普通桌面任务请使用应用操作模式。");
         return stages;
     }
@@ -205,6 +219,7 @@ internal sealed partial class DeepSeek
         仅输出 JSON 对象，以 goal 为唯一当前命令。模型负责理解目标和动作次序，程序在每步后核实真实状态。
         在已有浏览器中操作标签、切换或提问，尤其还有其他步骤时，优先返回 {"mode":"browserSteps","app":"chrome","stages":[{"op":"select","text":"去浏览器里的日历标签页","title":"日历"},{"op":"fullscreen","text":"全屏"}]}。app 可用 chrome、msedge、firefox、brave，未指定用 current。单独关闭一个或一批同名标签，且无其他动作才用 tabClose。
         对任意桌面应用，有明确窗口状态要求（包括与普通任务的组合）使用 {"mode":"desktopSteps","app":"notepad","stages":[{"op":"maximize","part":1},{"op":"operate","part":2},{"op":"restore","part":3}]}。应用名、candidate、mention、aliases 与 operate 相同。桌面普通操作交给 operate 步骤观察实际界面执行。无窗口状态要求的普通应用仍按原有模式。
+        桌面编辑器新建文档后还要关闭它、改变窗口状态等时，必须用 desktopSteps，app 指向编辑器，即使它尚未启动。用 createDocument 新建一个空白文档，后续动作自动针对刚创建的文档，普通正文输入用 operate。明确要求最后关闭该新文档才用 closeWindow，保留含括号在内的保存要求和限定词，作为同一段 text。不要省略新建步骤或使用顶层 closeWindow。单独要求新建空白文档可只列 createDocument。单独关闭已有窗口仍用 operate 加 closeWindow:true。新建并插图或计算写入无需关闭时仍用原有 operate 模式。
         两种模式共享窗口操作：maximize 最大化且保留任务栏，restore 还原普通大小，minimize 最小化到任务栏。它们与其他动作按原意组合，最小化之后需明确还原才能继续。浏览器另有 fullscreen 即 F11 隐藏标签栏，之后不能直接选标签。
         浏览器动作：close 关闭指定单页，select 激活已有标签（即使“在某页做事”未说切换，也要先单列 select），ask 在当前助手网页提交问题，page 通过观察操作当前网页。close/select 的 title 只取目标名原文，不含序号、浏览器和“标签页”，序号修饰同名项目，按任务开始时排序。ask 的 question 只取要提交的原文，不含对象和动作，不能代答或改写。提交不是任务终点，继续列出后续所有动作。
         理解口语、错别字和指代。按用户顺序逐动作拆分，禁止按标点机械分步或合并多个动作。仅当 parts 每段恰好一个动作时按顺序引用 part（从1开始），否则全部用 text 分别引用各自连续的原话，不改写不漏字，包括应用名、编号和限定词。例如“放大到最大再到第二个周报标签页查找成本”要拆为 maximize 的“放大到最大”、select 的“再到第二个周报标签页”、page 的“查找成本”。不要自行增加动作。仅讨论、否定、没有要求实际执行或无法完整规划时返回 {"mode":"unsupported","answer":"简短原因"}。
@@ -326,6 +341,20 @@ internal sealed partial class Agent
             status($"第 {i + 1}/{steps.Length} 步 · {step.Text}");
             try
             {
+                if (step.Op == "createdocument")
+                {
+                    if (TabCloseRequest.BrowserWindow(target)) throw new InvalidOperationException("需要桌面编辑器。");
+                    (target, _) = await PrepareDocument(target, pointer, ct);
+                    done.Add("已新建空白文档");
+                    continue;
+                }
+                if (step.Op == "closewindow")
+                {
+                    await VerifyCreatedWindow(target, ct);
+                    await CloseDesktopWindow(target, step.Text, pointer, ct);
+                    done.Add(Outcome!.TrimEnd('。').Replace("原窗口", "新文档窗口"));
+                    continue;
+                }
                 if (step.WindowAction)
                 {
                     done.Add(await SetWindowState(target, step.Op, ct));

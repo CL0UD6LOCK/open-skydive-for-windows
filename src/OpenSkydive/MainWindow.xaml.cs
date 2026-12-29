@@ -402,6 +402,8 @@ public partial class MainWindow : Window
                 if (decision.Mode == "desktopSteps")
                 {
                     stages = TaskStage.Validate(goal, decision);
+                    if (stages.Any(s => s.Op == "createdocument"))
+                        agent.PriorWindows = Native.Windows().Select(w => w.Handle).ToHashSet();
                     decision = decision with { Mode = "operate", Stages = null };
                 }
                 if (stages == null && (decision.Mode == "browserSteps" || decision.Stages is { Length: > 0 } || TaskStage.NeedsSequence(goal)))
@@ -433,7 +435,7 @@ public partial class MainWindow : Window
                     openOnly = decision.Mode == "open";
                     if (stages is [{ Op: "minimize" or "restore" }] || agent.CloseWindow)
                     {
-                        // Hiding or restoring a window must not launch a fresh instance.
+                        // Window management must never launch a fresh instance.
                         target = await Resolve(decision.App, goal, cts.Token, decision, existingOnly: true);
                     }
                     else if (AppCatalog.Select(options, decision) is { } option)
@@ -521,6 +523,10 @@ public partial class MainWindow : Window
             if (command != null && agent.NewCalculator != null) TestCalculator = agent.NewCalculator;
             monitor.Stop(); Native.UnregisterHotKey(hwnd, 102);
             hud.Close(); activeHud = null; run = null;
+            // ForegroundTracker ignores events during an operation. Carry the
+            // actual final foreground into the next "current window" request.
+            if (live && (agent.ActiveTarget ?? target) is { Active: true } current)
+                RememberForeground(current.Handle);
             if (editing && !finished) SaveRevision(goal, agent, target, browser);
             else
             {

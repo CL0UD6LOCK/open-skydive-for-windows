@@ -147,7 +147,8 @@ internal sealed partial class DeepSeek(string key, List<Turn>? chat = null, Acti
             choice = choice with { Mode = "browserSteps", Stages = [new("close", goal, choice.Title)] };
         // A local cue can flag a missing tail, never restrict which tools the model sees.
         if (choice.Mode != "reply" && (choice.Mode is "browserSteps" or "desktopSteps" ||
-            choice.Stages is { Length: > 0 } || TaskStage.NeedsSequence(goal)))
+            choice.Stages is { Length: > 0 } || TaskStage.NeedsSequence(goal) ||
+            choice.Mode is "operate" or "open" && TaskStage.CreationBeforeClose(goal)))
         {
             choice = await GroundTaskPlan(goal, choice, ct);
         }

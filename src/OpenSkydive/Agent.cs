@@ -986,7 +986,7 @@ internal sealed partial class Agent(IPlanner planner, Action<string> status, boo
                         var button = await Dispatch(target, goal, browser, view, action, history, pointer, attempts, ct);
                         if (!alreadyClosed && Closures.Used)
                         {
-                            if (browser == null && !TabCloseRequest.BrowserWindow(target) && SavePrompt.WindowIntent(goal))
+                            if (browser == null && !TabCloseRequest.BrowserWindow(target) && SavePrompt.DiscardRequested(goal))
                                 await FinishClose(target, goal, pointer, ct);
                             else Outcome = "已派发一次关闭操作，未重复执行。";
                             return;

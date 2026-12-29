@@ -89,6 +89,18 @@ internal static class AppCatalog
     internal static List<AppOption> Discover(string goal, CancellationToken ct)
     {
         var options = new List<AppOption>();
+        if (Mentions(goal, "贪吃蛇") || Mentions(goal, "Neon Snake"))
+        {
+            var running = Native.Windows().FirstOrDefault(w => w.Process == "OpenSkydive.Win" && w.Title == SnakeWindow.Caption);
+            options.Add(new("贪吃蛇", running == null ? "练习场" : "运行中", async token =>
+            {
+                token.ThrowIfCancellationRequested();
+                if (running != null) return WindowChoice.Match(Native.Windows(), running)
+                    ?? throw new InvalidOperationException("游戏窗口已关闭。");
+                using var game = App.OpenPractice("--snake");
+                return await App.FindPractice(game, token);
+            }));
+        }
         foreach (var group in Native.Windows().Where(w => Mentions(goal, w.Process))
             .GroupBy(w => w.Process, StringComparer.OrdinalIgnoreCase))
         {

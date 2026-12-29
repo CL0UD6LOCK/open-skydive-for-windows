@@ -8,6 +8,22 @@ internal sealed partial class Agent
 {
     internal bool NewDocument { get; set; }
     string? newBody;
+    internal HashSet<nint>? PriorWindows { get; set; }
+    bool separateDocument;
+
+    async Task VerifyCreatedWindow(Target target, CancellationToken ct)
+    {
+        target.Guard(ct);
+        if (!separateDocument || newBody == null || ActiveTarget != target ||
+            !await Read(() =>
+            {
+                var view = Desktop.Inspect(target, ct);
+                if (BodyOf(view) is not { } body || target.Handle + ":" + Identity(body) != newBody) return false;
+                Desktop.CheckKeyboard(target, body, ct);
+                return DidWrite || Desktop.ReadText(body) == "";
+            }, ct))
+            throw new InvalidOperationException("无法核实新文档的独立窗口，已保留文档。");
+    }
 
     internal static bool CreateForWrite(string goal, bool requested, bool writeBack)
     {
@@ -140,6 +156,8 @@ internal sealed partial class Agent
                     }, ct)) continue;
                     current.Guard(ct);
                     newBody = h + ":" + id;
+                    separateDocument = PriorWindows?.Contains(h) != true &&
+                        (h != original.Handle || oldEditors.Count == 0 && blank != null && PriorWindows != null);
                     ActiveTarget = current;
                     Dispatched.Add("已新建并核实空白正文");
                     return (current, view);

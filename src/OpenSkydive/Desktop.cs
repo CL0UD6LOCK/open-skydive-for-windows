@@ -71,7 +71,7 @@ internal static partial class Desktop
     static readonly ControlType[] Roles = [ControlType.Button,ControlType.Edit,ControlType.Document,
         ControlType.CheckBox,ControlType.ComboBox,ControlType.ListItem,ControlType.RadioButton,ControlType.Hyperlink,
         ControlType.MenuItem,ControlType.TabItem,ControlType.TreeItem,ControlType.SplitButton,ControlType.DataItem,ControlType.HeaderItem,ControlType.Custom,ControlType.ProgressBar];
-    static Box ToBox(Rect r) => new((int)Math.Ceiling(r.Left), (int)Math.Ceiling(r.Top), (int)Math.Floor(r.Right), (int)Math.Floor(r.Bottom));
+    internal static Box ToBox(Rect r) => new((int)Math.Ceiling(r.Left), (int)Math.Ceiling(r.Top), (int)Math.Floor(r.Right), (int)Math.Floor(r.Bottom));
     static string Short(string? s)
     {
         if (string.IsNullOrWhiteSpace(s)) return "";
