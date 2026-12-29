@@ -300,6 +300,21 @@ internal sealed partial class Agent(IPlanner planner, Action<string> status, boo
             !WithinMessage(message, s, s.Button?.Name ?? button ?? label))
             throw new InvalidOperationException("该动作与本次消息指令不符，未执行。");
         popups.CheckParents(target);
+        // Close is a terminal action even if the planner sends a batch or
+        // requests another observation. Tab closes require a bound identity.
+        if (s.Op is "click" or "point" or "doubleClick" or "key")
+        {
+            var focused = s.Op == "key" && s.Key is "enter" or "space" ? view.Items.FirstOrDefault(i => i.Focused) : null;
+            if (CloseBudget.IsClose(label) || CloseBudget.IsClose(button) || CloseBudget.IsClose(s.Button?.Name) ||
+                CloseBudget.IsClose(focused?.Name))
+            {
+                if (TabCloseRequest.BrowserWindow(target) && browser == null &&
+                    !await Read(() => InBrowserDocument(target, control ?? focused, point, s.Op == "key"), ct))
+                    throw new InvalidOperationException("未锁定要关闭的标签页，已拦截通用关闭操作。请指定当前、第几个或倒数第几个标签页。");
+                if (s.Op == "doubleClick") throw new InvalidOperationException("关闭操作不能双击。");
+                Closures.Claim();
+            }
+        }
         status($"{Count + 1}  ·  {msg}");
         void Attempted() => Progress = $" 已开始执行「{msg}」，结果未核实，请勿重复。";
         if (s.Op == "point")
@@ -485,6 +500,14 @@ internal sealed partial class Agent(IPlanner planner, Action<string> status, boo
         long retryAfter = 0;
         try
         {
+            if (TabCloseRequest.Parse(goal) is { } tabClose)
+            {
+                if (Closures.Used) throw new InvalidOperationException("本次任务已执行过关闭操作，未重复关闭。");
+                await CloseOneTab(target, tabClose, pointer, ct);
+                return;
+            }
+            if (TabCloseRequest.BrowserWindow(target) && TabCloseRequest.MentionsTabClosure(goal))
+                throw new InvalidOperationException("无法唯一锁定要关闭的标签页，未操作。请指定当前、第几个或倒数第几个标签页。");
             var selected = Calculator.Candidate(target) && await Read(() => Calculator.IsCalculator(target), ct);
             var calculation = browser == null ? Calculation.Parse(goal, selected) : null;
             string? result = null;
@@ -882,6 +905,7 @@ internal sealed partial class Agent(IPlanner planner, Action<string> status, boo
                     if ((action.Op is "search" or "click" || MenuKey(action)) && fingerprint == previousAction)
                         throw new InvalidOperationException("界面未变化，已拦截重复点按或提交。");
                     if (browser != null) await Read(() => { browser.Check(target, view, null); return true; }, ct);
+                    var alreadyClosed = Closures.Used;
                     try
                     {
                         bool verifyPoint = allowReaim && PointAttempts.Eligible(action);
@@ -894,6 +918,11 @@ internal sealed partial class Agent(IPlanner planner, Action<string> status, boo
                             Switching = true;
                         }
                         var button = await Dispatch(target, goal, browser, view, action, history, pointer, attempts, ct);
+                        if (!alreadyClosed && Closures.Used)
+                        {
+                            Outcome = "已派发一次关闭操作，未重复执行。";
+                            return;
+                        }
                         trials.Sent(target, view, Signature(view), action);
                         if (action.Op == "doubleClick" && item != null)
                             activated.Add((target.Handle, item.Role, item.Name, item.Owner, item.Rect));
@@ -931,7 +960,7 @@ internal sealed partial class Agent(IPlanner planner, Action<string> status, boo
                             break;
                         }
                     }
-                    catch (TargetUnavailableException ex) when (++stalls <= 2)
+                    catch (TargetUnavailableException ex) when (Closures.Used == alreadyClosed && ++stalls <= 2)
                     {
                         Progress = "";
                         if (ex is ObscuredTargetException && !view.InMenu && browser == null &&

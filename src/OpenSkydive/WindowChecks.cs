@@ -219,7 +219,7 @@ internal static partial class Acceptance
     internal static async Task FocusTest(Target t, CancellationToken ct)
     {
         await Task.Delay(650, ct);
-        if (!t.Active && (t.Title.StartsWith("SkyMedia-") || t.Title.StartsWith("Layout-")) && Pid(t.Handle) == t.Pid)
+        if (!t.Active && (t.Title.StartsWith("SkyMedia-") || t.Title.StartsWith("Layout-") || t.Title.StartsWith("SkyTabs-")) && Pid(t.Handle) == t.Pid)
         {
             // Focus a real field or button in the isolated local test document.
             await Task.Run(async () =>

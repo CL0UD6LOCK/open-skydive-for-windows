@@ -99,7 +99,7 @@ internal sealed class Browser(Uri origin)
         return Executable(BrowserKind.Edge) != null ? BrowserKind.Edge : BrowserKind.Chrome;
     }
     internal static async Task<Target> Launch(Uri? destination, CancellationToken ct, string? testProfile = null, BrowserKind? preferred = null,
-        string? fixtureTitle = null)
+        string? fixtureTitle = null, IReadOnlyList<Uri>? fixtureTabs = null)
     {
         var kind = preferred ?? (testProfile != null ? BrowserKind.Edge : DefaultKind());
         var exe = Executable(kind) ?? throw new InvalidOperationException($"未找到 {kind}，请检查安装或指定其他浏览器。");
@@ -119,6 +119,13 @@ internal sealed class Browser(Uri origin)
         else if (destination != null && !PublicHttps(destination)) throw new InvalidOperationException("不支持的导航地址。");
         start.ArgumentList.Add("--new-window");
         start.ArgumentList.Add(destination?.AbsoluteUri ?? (kind == BrowserKind.Chrome ? "chrome://newtab/" : "edge://newtab/"));
+        if (fixtureTabs != null)
+        {
+            if (testProfile == null || fixtureTitle == null || destination?.IsFile != true ||
+                fixtureTabs.Any(u => !u.IsFile || u.IsUnc || Path.GetDirectoryName(u.LocalPath) != Path.GetDirectoryName(destination.LocalPath)))
+                throw new InvalidOperationException("附加测试标签页仅支持同一目录的本地页面。");
+            foreach (var page in fixtureTabs) start.ArgumentList.Add(page.AbsoluteUri);
+        }
         var before = Native.Windows().Select(w => w.Handle).ToHashSet();
         using var process = Process.Start(start) ?? throw new InvalidOperationException($"{kind} 启动失败。");
         for (int i = 0; i < 90; i++)

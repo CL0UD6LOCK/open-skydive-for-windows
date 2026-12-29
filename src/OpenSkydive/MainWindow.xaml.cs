@@ -227,23 +227,25 @@ public partial class MainWindow : Window
     {
         if (Busy || startingVoice) return;
         live = command == null || interactive;
+        var closures = new CloseBudget();
         do
         {
             var next = queued;
             queued = null;
             editing = finished = false;
-            await Segment(command, testPlanner, webFixture, next);
+            await Segment(command, testPlanner, webFixture, next, closures);
         } while (queued != null && IsLoaded);
     }
-    async Task Segment(string? command, IPlanner? testPlanner, Uri? webFixture, string? next)
+    async Task Segment(string? command, IPlanner? testPlanner, Uri? webFixture, string? next, CloseBudget closures)
     {
         StopSpeech();
         if (command != null && next == null) Goal.Text = command;
         var goal = next ?? Goal.Text.Trim();
         var selected = command == null ? null : fixtureTarget;
-        var web = selected == null ? Destination.FromGoal(goal) : null;
+        var tabClose = TabCloseRequest.Parse(goal);
+        var web = selected == null && tabClose == null ? Destination.FromGoal(goal) : null;
         Browser? browser = null;
-        if (web?.OpenOnly != true && testPlanner == null && KeyValue.Length == 0) { Settings.Visibility = Visibility.Visible; Password.Focus(); Inform("请先填写 DeepSeek API Key。", true); return; }
+        if (tabClose == null && web?.OpenOnly != true && testPlanner == null && KeyValue.Length == 0) { Settings.Visibility = Visibility.Visible; Password.Focus(); Inform("请先填写 DeepSeek API Key。", true); return; }
         if (goal.Length == 0) { Inform("请输入要执行的任务。", true); return; }
         if (!Native.RegisterHotKey(hwnd, 102, 0x4000, 27))
         {
@@ -274,7 +276,7 @@ public partial class MainWindow : Window
             return await Resolve(WorkspaceApps.Requested(change.Text, goal), goal, ct);
         }
         var agent = new Agent(testPlanner ?? model, Status, vision, Switch)
-            { Avoid = Avoid, Reveal = RevealPanel, SystemDrag = UseSystemMouse.IsChecked == true };
+            { Avoid = Avoid, Reveal = RevealPanel, SystemDrag = UseSystemMouse.IsChecked == true, Closures = closures };
         var monitor = new DispatcherTimer { Interval = TimeSpan.FromMilliseconds(50) };
         monitor.Tick += (_, _) =>
         {
@@ -294,7 +296,11 @@ public partial class MainWindow : Window
             bool automatic = target == null;
             bool openOnly = false;
             if (webFixture != null && web == null) throw new InvalidOperationException("测试的站点解析失败。");
-            if (web != null)
+            if (tabClose != null)
+            {
+                target ??= tabClose.Resolve(foregroundId);
+            }
+            else if (web != null)
             {
                 var address = webFixture ?? web.Address;
                 Inform("正在启动浏览器…");
@@ -389,7 +395,7 @@ public partial class MainWindow : Window
             await target.Activate(cts.Token);
             if (!live) Hide();
             monitor.Start();
-            if (browser == null && target.Handle == previous?.Handle && target.Pid == previous.Pid)
+            if (tabClose == null && browser == null && target.Handle == previous?.Handle && target.Pid == previous.Pid)
                 browser = previousBrowser;
             if (browser != null) await browser.WaitReady(target, cts.Token);
             var currentBrowserHandle = target.Handle;
