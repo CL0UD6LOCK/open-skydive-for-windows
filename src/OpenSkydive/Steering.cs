@@ -77,8 +77,7 @@ public partial class MainWindow
         revisions.Add(new(goal, previous?.Process, agent.Dispatched.TakeLast(10).ToArray(), agent.Progress));
         if (revisions.Count > 6) revisions.RemoveAt(1);
         var note = $"已暂停 · 已执行 {agent.Count} 步";
-        turns.Add(new Turn(goal, note));
-        if (turns.Count > 6) turns.RemoveAt(0);
+        RememberTurn(goal, note);
         Message(note, false);
         if (queued == null) Inform(note + "，输入补充后按 Enter，Esc 结束");
     }

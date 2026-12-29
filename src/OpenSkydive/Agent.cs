@@ -463,7 +463,8 @@ internal sealed partial class Agent(IPlanner planner, Action<string> status, boo
         throw new InvalidOperationException("窗口未完成最大化，已丢弃原落点。");
     }
 
-    public async Task Run(Target target, string goal, CancellationToken ct, Browser? browser = null, AppOption? opened = null)
+    public async Task Run(Target target, string goal, CancellationToken ct, Browser? browser = null, AppOption? opened = null,
+        TabCloseRequest? tabClose = null)
     {
         HashSet<nint> expansionAttempts = [];
         nint deferredImage = 0;
@@ -500,14 +501,15 @@ internal sealed partial class Agent(IPlanner planner, Action<string> status, boo
         long retryAfter = 0;
         try
         {
-            if (TabCloseRequest.Parse(goal) is { } tabClose)
+            tabClose ??= TabCloseRequest.Parse(goal);
+            if (tabClose == null && TabCloseRequest.BrowserWindow(target) && TabCloseRequest.MentionsTabClosure(goal))
+                tabClose = TabCloseRequest.FromDecision(goal, new Decision("operate", target.Process));
+            if (tabClose != null)
             {
                 if (Closures.Used) throw new InvalidOperationException("本次任务已执行过关闭操作，未重复关闭。");
-                await CloseOneTab(target, tabClose, pointer, ct);
+                await CloseTabs(target, goal, tabClose, pointer, ct);
                 return;
             }
-            if (TabCloseRequest.BrowserWindow(target) && TabCloseRequest.MentionsTabClosure(goal))
-                throw new InvalidOperationException("无法唯一锁定要关闭的标签页，未操作。请指定当前、第几个或倒数第几个标签页。");
             var selected = Calculator.Candidate(target) && await Read(() => Calculator.IsCalculator(target), ct);
             var calculation = browser == null ? Calculation.Parse(goal, selected) : null;
             string? result = null;

@@ -110,6 +110,7 @@ public partial class MainWindow : Window
     void Summon() { Show(); WindowState = WindowState.Normal; Activate(); Goal.Focus(); }
     void Stop()
     {
+        pendingChoice = null;
         ClearRevisions();
         interrupted = "已停止。已执行的操作不会自动撤回。";
         run?.Cancel();
@@ -243,7 +244,7 @@ public partial class MainWindow : Window
         var goal = next ?? Goal.Text.Trim();
         var selected = command == null ? null : fixtureTarget;
         var tabClose = TabCloseRequest.Parse(goal);
-        var web = selected == null && tabClose == null ? Destination.FromGoal(goal) : null;
+        var web = selected == null && tabClose == null && !TabCloseRequest.MentionsTabClosure(goal) ? Destination.FromGoal(goal) : null;
         Browser? browser = null;
         if (tabClose == null && web?.OpenOnly != true && testPlanner == null && KeyValue.Length == 0) { Settings.Visibility = Visibility.Visible; Password.Focus(); Inform("请先填写 DeepSeek API Key。", true); return; }
         if (goal.Length == 0) { Inform("请输入要执行的任务。", true); return; }
@@ -295,6 +296,32 @@ public partial class MainWindow : Window
         {
             bool automatic = target == null;
             bool openOnly = false;
+            var pending = pendingChoice;
+            pendingChoice = null;
+            if (pending != null && tabClose == null && web == null)
+            {
+                Status("正在核对刚才的候选…");
+                var choice = await model.Choose(pending, goal, cts.Token);
+                cts.Token.ThrowIfCancellationRequested();
+                switch (choice.Mode)
+                {
+                    case "cancel":
+                        Reply(goal, "已取消，没有关闭任何标签页。");
+                        return;
+                    case "new":
+                        break;
+                    case "clarify":
+                        if (pending.Expired) throw new InvalidOperationException("上次的候选已过期，未操作。");
+                        pendingChoice = pending;
+                        Reply(goal, pending.Question);
+                        return;
+                    default:
+                        var selection = pending.Bind(goal, choice);
+                        target = pending.Window;
+                        tabClose = new(target.Process, null, Selection: selection);
+                        break;
+                }
+            }
             if (webFixture != null && web == null) throw new InvalidOperationException("测试的站点解析失败。");
             if (tabClose != null)
             {
@@ -355,7 +382,13 @@ public partial class MainWindow : Window
                     }
                     return;
                 }
-                if (decision.Mode == "website")
+                if (decision.Mode == "tabClose" || decision.Mode == "operate" && TabCloseRequest.MentionsTabClosure(goal) &&
+                    TabCloseRequest.IsBrowserName(decision.App))
+                {
+                    tabClose = TabCloseRequest.FromDecision(goal, decision);
+                    target = tabClose.Resolve(foregroundId);
+                }
+                else if (decision.Mode == "website")
                 {
                     if (!Uri.TryCreate("https://" + decision.App + "/", UriKind.Absolute, out var address) ||
                         !Browser.PublicHttps(address) || address.Host != decision.App)
@@ -399,7 +432,7 @@ public partial class MainWindow : Window
                 browser = previousBrowser;
             if (browser != null) await browser.WaitReady(target, cts.Token);
             var currentBrowserHandle = target.Handle;
-            if (!openOnly) await agent.Run(target, goal, cts.Token, browser, opened);
+            if (!openOnly) await agent.Run(target, goal, cts.Token, browser, opened, tabClose);
             monitor.Stop();
             target = agent.ActiveTarget ?? target;
             var report = $"已执行 {agent.Count} 步   ·   {watch.Elapsed.TotalSeconds:0.0} 秒";
@@ -415,6 +448,11 @@ public partial class MainWindow : Window
             {
                 ShowActivated = false; WindowState = WindowState.Minimized; Show(); ShowActivated = true;
             }
+        }
+        catch (AmbiguousItems) when (agent.Pending != null && !cts.IsCancellationRequested)
+        {
+            pendingChoice = agent.Pending;
+            Reply(goal, pendingChoice.Question);
         }
         catch (Exception ex)
         {
@@ -434,6 +472,8 @@ public partial class MainWindow : Window
                 : $"（已执行 {agent.Count} 步）";
             var summary = agent.Progress.Length > 0 ? reason + " 部分操作可能已执行，请先核实。" :
                 agent.Count > 0 ? reason + $"（已执行 {agent.Count} 步）" : reason;
+            if (!editing && !cts.IsCancellationRequested)
+                RememberTurn(goal, $"任务未完成，已派发 {agent.Count} 步。不要重放上次操作。");
             Inform(reason + progress + agent.Progress, true, summary);
         }
         finally

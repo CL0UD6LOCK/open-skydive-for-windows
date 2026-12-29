@@ -83,6 +83,11 @@ internal static partial class Acceptance
     {
         try
         {
+            Target[] windows = [new(1, 11, "demo", "A"), new(2, 22, "demo", "B")];
+            if (WindowChoice.Choose(windows, "打开应用", null, null, activateOnly: true) != windows[0] ||
+                WindowChoice.Choose(windows, "打开应用", windows[1], null, activateOnly: true) != windows[1] ||
+                WindowChoice.Choose(windows, "写入应用", null, null) != null)
+                throw new InvalidOperationException("打开窗口和写入窗口的歧义处理错误");
             AppOption[] candidates = [new("示例应用", "Windows", _ => throw new Exception("unexpected launch"))];
             if (AppCatalog.Select(candidates, new Decision("reply", "示例应用")) != null ||
                 AppCatalog.Select(candidates, new Decision("operate", "示例应用", Candidate: 1)) != candidates[0])

@@ -9,6 +9,8 @@ namespace OpenSkydive;
 public partial class MainWindow
 {
     readonly List<Turn> turns = [];
+    PendingSelection? pendingChoice;
+    internal PendingSelection? PendingChoice => pendingChoice;
     Target? previous;
     (nint Handle, int Pid) foregroundId;
     internal Target? TestBrowser { get; private set; }
@@ -24,6 +26,7 @@ public partial class MainWindow
         if (Busy) return;
         EndVoice(); StopSpeech();
         turns.Clear();
+        pendingChoice = null;
         ClearFailure();
         ClearRevisions();
         UpdateSend();
@@ -88,9 +91,13 @@ public partial class MainWindow
         Message(answer, false);
         SetConversation(true);
         ReadReply(answer);
+        RememberTurn(goal, answer);
+        if (!live) Goal.Clear();
+    }
+    void RememberTurn(string goal, string answer)
+    {
         turns.Add(new Turn(goal, answer));
         if (turns.Count > 6) turns.RemoveAt(0);
-        if (!live) Goal.Clear();
     }
     internal static async Task<Target> LaunchNotepad(CancellationToken ct, string? fixture = null)
     {
@@ -133,7 +140,7 @@ public partial class MainWindow
         if (key is "practice" or "练习场")
         {
             var practices = windows.Where(w => w.Process == "OpenSkydive.Win" && w.Title.Contains("练习场")).ToList();
-            if (WindowChoice.Choose(practices, goal, foreground, previous) is { } practice) return practice;
+            if (WindowChoice.Choose(practices, goal, foreground, previous, decision?.Mode == "open") is { } practice) return practice;
             using var child = App.OpenPractice();
             return await App.FindPractice(child, ct);
         }
@@ -154,7 +161,7 @@ public partial class MainWindow
         if (matches.Count == 0 && !notepad && key.Length >= 2 && goal.Contains(key, StringComparison.OrdinalIgnoreCase))
             matches = windows.Where(t => t.Title.Contains(key, StringComparison.OrdinalIgnoreCase)).ToList();
         if (notepad && (matches.Count == 0 || goal.Contains("新建记事本"))) return await LaunchNotepad(ct);
-        if (WindowChoice.Choose(matches, goal, foreground, previous) is { } match) return match;
+        if (WindowChoice.Choose(matches, goal, foreground, previous, decision?.Mode == "open") is { } match) return match;
         if (matches.Count > 1)
             throw new InvalidOperationException("有多个同名窗口，无法确定目标。请在指令中加上文件名或页面标题。");
         var executable = WorkspaceApps.Installed(key, goal);

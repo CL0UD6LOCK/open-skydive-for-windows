@@ -53,7 +53,8 @@ internal static class WindowChoice
         hint == null ? null : windows.FirstOrDefault(w => w.Handle == hint.Handle && w.Pid == hint.Pid &&
             w.Process.Equals(hint.Process, StringComparison.OrdinalIgnoreCase));
 
-    internal static Target? Choose(IReadOnlyList<Target> candidates, string goal, Target? foreground, Target? previous)
+    internal static Target? Choose(IReadOnlyList<Target> candidates, string goal, Target? foreground, Target? previous,
+        bool activateOnly = false)
     {
         if (candidates.Count == 0) return null;
         if (candidates.Count == 1) return candidates[0];
@@ -62,8 +63,9 @@ internal static class WindowChoice
         var pool = named.Length > 0 ? named : candidates;
         var current = Match(pool, foreground);
         var last = Match(pool, previous);
-        if (Regex.IsMatch(goal, "刚才|刚刚|上次|继续|接着|追加|上一个")) return last ?? current;
-        return current ?? last;
+        var preferred = Regex.IsMatch(goal, "刚才|刚刚|上次|继续|接着|追加|上一个") ? last ?? current : current ?? last;
+        // Only switching windows is reversible. Never guess a destination for edits.
+        return preferred ?? (activateOnly ? pool[0] : null);
     }
 
     static bool TitleMatches(Target window, string goal)

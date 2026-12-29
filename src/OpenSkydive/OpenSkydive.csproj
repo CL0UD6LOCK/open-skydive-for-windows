@@ -8,7 +8,7 @@
     <Nullable>enable</Nullable>
     <ImplicitUsings>enable</ImplicitUsings>
     <ApplicationManifest>app.manifest</ApplicationManifest>
-    <Version>0.9.9</Version>
+    <Version>0.9.12</Version>
     <Product>OpenSkydive for Windows</Product>
   </PropertyGroup>
   <ItemGroup>
