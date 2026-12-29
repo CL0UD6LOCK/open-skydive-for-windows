@@ -96,7 +96,7 @@ public partial class MainWindow
     void ClipGlass()
     {
         if (glass == null || shape == null || layer == null || layer.IsDisposed) return;
-        if (!IsVisible || WindowState == WindowState.Minimized || !Native.GetWindowRect(hwnd, out var rect))
+        if (!IsVisible || Opacity == 0 || WindowState == WindowState.Minimized || !Native.GetWindowRect(hwnd, out var rect))
         {
             Native.SetWindowPos(layer.Handle, 0, 0, 0, 0, 0, 0x97);
             return;

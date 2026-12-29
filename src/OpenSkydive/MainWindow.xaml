@@ -90,6 +90,15 @@
               <Grid.ColumnDefinitions><ColumnDefinition/><ColumnDefinition Width="Auto"/></Grid.ColumnDefinitions>
               <Grid Grid.Column="0" Margin="1,0,8,0" VerticalAlignment="Center">
                 <Grid.ColumnDefinitions><ColumnDefinition Width="Auto"/><ColumnDefinition/></Grid.ColumnDefinitions>
+                <Image x:Name="CaptureThumb" Width="44" Height="30" Stretch="Uniform" Margin="4,0,5,0" IsHitTestVisible="False">
+                  <Image.Style>
+                    <Style TargetType="Image">
+                      <Style.Triggers>
+                        <Trigger Property="Source" Value="{x:Null}"><Setter Property="Visibility" Value="Collapsed"/></Trigger>
+                      </Style.Triggers>
+                    </Style>
+                  </Image.Style>
+                </Image>
                 <Canvas x:Name="FailureIcon" Width="24" Height="24" Margin="4,0,4,0" VerticalAlignment="Center"
                         Visibility="Collapsed" IsHitTestVisible="False" AutomationProperties.Name="操作异常">
                   <Canvas.Effect><DropShadowEffect Color="#805000" BlurRadius="2.5" ShadowDepth="0.65" Direction="270" Opacity=".4"/></Canvas.Effect>

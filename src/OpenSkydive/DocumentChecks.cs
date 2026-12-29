@@ -1,11 +1,140 @@
 using System.Diagnostics;
 using System.IO;
+using System.Windows;
+using System.Windows.Interop;
+using System.Windows.Media;
+using System.Windows.Automation;
+using System.Runtime.InteropServices;
 using static OpenSkydive.Native;
 
 namespace OpenSkydive;
 
 internal static partial class Acceptance
 {
+    [DllImport("oleaut32.dll", PreserveSig = false)]
+    static extern void GetActiveObject(ref Guid clsid, nint reserved, [MarshalAs(UnmanagedType.IUnknown)] out object obj);
+
+    static async Task ImageTest(MainWindow main, string mode)
+    {
+        bool cold = mode == "--image-cold";
+        var goal = cold ? "把当前桌面截图然后放进一个新建word文件" : "把桌面截图然后把图片放进一个新建的word里面";
+        var decision = new Decision("operate", InsertDesktopImage: true);
+        if (!DesktopImage.Requested(goal, decision) || DesktopImage.Requested("不要截屏", decision) ||
+            DesktopImage.Requested("把窗口截图插入文档", decision) || DesktopImage.Requested("写一篇文档", decision))
+            throw new Exception("截屏范围错误");
+        if (Process.GetProcessesByName("WINWORD").Length > 0) throw new Exception("已有 Word 打开，跳过隔离测试。");
+        using var timer = new CancellationTokenSource(65000);
+        var ct = timer.Token;
+        dynamic app = null!, seed = null!;
+        var wordType = Type.GetTypeFromProgID("Word.Application", true)!;
+        var cover = new Window
+        {
+            WindowStyle = WindowStyle.None,
+            ResizeMode = ResizeMode.NoResize,
+            ShowInTaskbar = false,
+            Topmost = true,
+            Background = new LinearGradientBrush(Colors.SteelBlue, Colors.LightSkyBlue, 25),
+            Content = new System.Windows.Controls.TextBlock
+            {
+                Text = "OpenSkydive  ·  屏幕截图测试",
+                FontSize = 42,
+                HorizontalAlignment = HorizontalAlignment.Center,
+                VerticalAlignment = VerticalAlignment.Center
+            }
+        };
+        try
+        {
+            if (!cold)
+            {
+                app = Activator.CreateInstance(wordType)!;
+                if (app.Documents.Count != 0) throw new Exception("测试实例非空。");
+                seed = app.Documents.Add();
+                app.Visible = true;
+                await Task.Delay(700, ct);
+                var h = GetAncestor((nint)(int)app.ActiveWindow.Hwnd, 2);
+                var target = Native.Windows().Single(t => t.Handle == h && t.Process.Equals("winword", StringComparison.OrdinalIgnoreCase));
+                await FocusTest(target, ct);
+                var fileTab = await Task.Run(() => AutomationElement.FromHandle(h).FindFirst(TreeScope.Descendants,
+                    new PropertyCondition(AutomationElement.AutomationIdProperty, "FileTabButton")), ct);
+                ((InvokePattern)fileTab.GetCurrentPattern(InvokePattern.Pattern)).Invoke();
+                await Task.Delay(850, ct);
+                var start = await Task.Run(() => Desktop.Inspect(target, ct), ct);
+                if (Agent.BodyOf(start) != null || !start.Items.Any(i => i.Editable && i.ProviderId == "HomePageSearchBox"))
+                    throw new Exception("未进入带搜索框的主页。");
+            }
+            var prior = Clipboard.ContainsImage() ? Clipboard.GetImage() : null;
+            var originalPixels = prior == null ? null : Pixels(prior);
+            var area = VirtualScreen();
+            cover.Show();
+            SetWindowPos(new WindowInteropHelper(cover).Handle, -1, area.Left, area.Top, area.Width, area.Height, 0x40);
+            main.Show();
+            main.Activate();
+            var panel = new WindowInteropHelper(main).Handle;
+            if (GetForegroundWindow() != panel)
+                await Task.Run(() => AutomationElement.FromHandle(panel).SetFocus(), ct);
+            await Task.Delay(450, ct);
+            if (GetForegroundWindow() != panel) throw new Exception("测试面板未激活。");
+            var captured = false;
+            main.DesktopCaptured += () => { captured = true; cover.Hide(); };
+            await main.Start(goal, new BodyProbe(), interactive: true);
+            if (cold)
+            {
+                if (main.TestImageTarget is not { } launched || !launched.Process.Equals("winword", StringComparison.OrdinalIgnoreCase))
+                    throw new Exception("未打开目标 " + main.LastNotice);
+                var fg = GetForegroundWindow();
+                var focus = $"old={launched.Handle} alive={Pid(launched.Handle) == launched.Pid} current={fg} same={Pid(fg) == launched.Pid} panel={fg == panel} visible={IsWindowVisible(launched.Handle)}";
+                main.Activate();
+                await Task.Delay(650, ct);
+                var clsid = wordType.GUID;
+                GetActiveObject(ref clsid, 0, out var instance);
+                dynamic candidate = instance;
+                if (Process.GetProcessesByName("WINWORD") is not [var word] || word.Id != launched.Pid ||
+                    candidate.Documents.Count > 0 && Pid((nint)(int)candidate.ActiveWindow.Hwnd) != launched.Pid)
+                    throw new Exception("测试进程不唯一");
+                app = candidate;
+                if (main.TestError != null) throw new Exception(focus + " docs=" + app.Documents.Count + " " + main.TestError);
+            }
+            if (main.TestError != null) throw new Exception(main.LastNotice + " " + main.TestError);
+            var count = (int)app.ActiveDocument.InlineShapes.Count;
+            var total = (int)app.Documents.Count;
+            if (!captured || count != 1 || total != (cold ? 1 : 2) || !cold && (seed.InlineShapes.Count != 0 || seed.Content.Text.Trim() != "") ||
+                !main.LastNotice.Contains("核实正文")) throw new Exception($"capture={captured} docs={total} pictures={count} {main.LastNotice}");
+            var image = app.ActiveDocument.InlineShapes[1];
+            if (main.LastCapture is not { } preview || preview.PixelWidth != area.Width || preview.PixelHeight != area.Height)
+                throw new Exception("缺少完整截图预览");
+            await Task.Delay(200, ct);
+            main.RenderTo("capture-panel.png");
+            if (Math.Abs((double)image.Width / image.Height - (double)area.Width / area.Height) > .02)
+                throw new Exception("截图比例不符");
+            if (prior != null && (Clipboard.GetImage() is not { } after || prior.PixelWidth != after.PixelWidth || prior.PixelHeight != after.PixelHeight ||
+                !originalPixels!.SequenceEqual(Pixels(after))))
+                throw new Exception("剪贴板图片没有还原");
+            static byte[] Pixels(System.Windows.Media.Imaging.BitmapSource source)
+            {
+                var rgb = new System.Windows.Media.Imaging.FormatConvertedBitmap(source, PixelFormats.Bgr24, null, 0);
+                byte[] pixels = new byte[3 * rgb.PixelWidth * rgb.PixelHeight];
+                rgb.CopyPixels(pixels, 3 * rgb.PixelWidth, 0);
+                return pixels;
+            }
+            File.WriteAllText(mode[2..] + ".txt", $"ok=True desktop={area.Width}x{area.Height} cold={cold} pictures={count} docs={total} clipboardImageRestored={prior != null} " + main.LastNotice);
+        }
+        finally
+        {
+            cover.Close();
+            if (app != null)
+            {
+                bool own = app.Documents.Count <= 2;
+                foreach (dynamic doc in app.Documents)
+                {
+                    var onlyPicture = doc.InlineShapes.Count == 1 && doc.Content.Start == doc.InlineShapes[1].Range.Start &&
+                        doc.Content.End == doc.InlineShapes[1].Range.End + 1;
+                    if (doc.Path != "" || doc.Shapes.Count != 0 || !onlyPicture && ((string)doc.Content.Text).Trim() != "") own = false;
+                }
+                if (own) app.Quit(0);
+            }
+        }
+    }
+
     sealed class BodyProbe : IPlanner
     {
         public Task<Plan> Next(string goal, Target target, Snapshot snapshot, List<string> history, CancellationToken ct)

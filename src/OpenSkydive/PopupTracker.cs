@@ -11,6 +11,8 @@ internal sealed class PopupTracker
     readonly HashSet<nint> visible = [];
     internal nint NewOwnedSurface { get; private set; }
     internal bool InPopup => parents.Count > 0;
+    internal bool NewOwnedDialog(nint h, Target parent) =>
+        !visible.Contains(h) && Pid(h) == parent.Pid && Shown(h) && OwnedBy(h, parent);
     internal string? Recipient => parents.TryPeek(out var entry) ? entry.Recipient : null;
 
     static bool Shown(nint h) => IsWindowVisible(h) && !IsIconic(h) &&

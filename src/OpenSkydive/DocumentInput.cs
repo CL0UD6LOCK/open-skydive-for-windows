@@ -49,29 +49,67 @@ internal sealed partial class Agent
     async Task<(Target, Snapshot)> PrepareDocument(Target original, PointerWindow pointer, CancellationToken ct)
     {
         status("正在新建空白文档");
-        var before = await Read(() => Desktop.Inspect(original, ct), ct);
+        // A freshly launched editor can show an empty splash surface before
+        // its home page. Never fire Ctrl+N into that transient window.
+        var deadlineReady = Environment.TickCount64 + 6000;
+        Snapshot before;
+        ControlRef? blank;
+        string? lastSurface = null;
+        do
+        {
+            before = await Read(() => Desktop.Inspect(original, ct), ct);
+            blank = before.Items.FirstOrDefault(c => c.Role is "Button" or "ListItem" or "Hyperlink" &&
+                Regex.IsMatch(c.Name.Trim(), @"(?i)^(?:(?:新建)?空白(?:文档|文件|文本|笔记)|blank (?:document|file|text|note))$"));
+            var surface = blank ?? BodyOf(before);
+            var signature = before.Loading || surface == null ? null :
+                $"{Identity(surface)}:{surface.Rect}:{before.Bounds}:{before.Items.Count}";
+            if (signature != null && lastSurface == signature) break;
+            lastSurface = signature;
+            if (Environment.TickCount64 >= deadlineReady)
+            {
+                if (!before.Loading && before.Items.Count > 0) break;
+                throw new InvalidOperationException("编辑器尚未就绪，未发出新建快捷键。");
+            }
+            await Task.Delay(180, ct);
+        } while (true);
         var oldEditors = before.Items.Where(c => Body(c, before.Bounds)).Select(Identity).ToHashSet();
         var oldWindows = Native.Windows().Select(w => w.Handle).ToHashSet();
-        var blank = before.Items.FirstOrDefault(c => c.Role is "Button" or "ListItem" or "Hyperlink" &&
-            Regex.IsMatch(c.Name.Trim(), @"(?i)^(?:(?:新建)?空白(?:文档|文件|文本|笔记)|blank (?:document|file|text|note))$"));
         Switching = true;
         try
         {
             original.Guard(ct);
-            var clicked = false;
-            if (blank != null)
+            // A startup gallery may support keyboard activation while the
+            // pointer still hits an animation or an overlay. Verify the exact
+            // focused item before Enter and never issue a second activation.
+            var activated = false;
+            if (blank is { Focused: true })
+            {
+                var focused = await Read(() =>
+                {
+                    var actual = Desktop.CheckKeyboard(original, null, ct);
+                    return Automation.Compare(actual, blank.Element) && actual.Current.Name == blank.Name &&
+                        actual.Current.IsEnabled && !actual.Current.IsOffscreen;
+                }, ct);
+                if (focused)
+                {
+                    original.Guard(ct);
+                    Key("enter");
+                    activated = true;
+                }
+            }
+            if (blank != null && !activated)
             {
                 Avoid?.Invoke(blank.Rect.Center);
                 var dispatched = false;
                 try
                 {
                     await pointer.Click(original, blank, ct, attempted: () => dispatched = true);
-                    clicked = true;
+                    activated = true;
                 }
                 catch (TargetUnavailableException) when (!dispatched) { }
                 finally { pointer.Hide(); }
             }
-            if (!clicked)
+            if (!activated)
             {
                 await Read(() => Desktop.CheckKeyboard(original, null, ct), ct);
                 original.Guard(ct);
@@ -107,6 +145,11 @@ internal sealed partial class Agent
                     return (current, view);
                 }
                 catch (Exception e) when (e is ElementNotAvailableException or FocusPendingException) { }
+                catch (InvalidOperationException) when (!current.Active && !ct.IsCancellationRequested && !Held(27))
+                {
+                    // The editor replaced the start window during inspection.
+                    // Rebind using the same identity checks on the next poll.
+                }
             }
             throw new InvalidOperationException("未能核实新文档的空白正文，未向其他输入框写入。");
         }

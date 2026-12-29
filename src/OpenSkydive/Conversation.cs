@@ -32,6 +32,7 @@ public partial class MainWindow
         UpdateSend();
         previous = null; previousBrowser = null;
         Messages.Children.Clear();
+        captureCard = null;
         ThreadView.Visibility = Visibility.Collapsed;
         Empty.Visibility = Visibility.Visible;
         SetConversation(false);

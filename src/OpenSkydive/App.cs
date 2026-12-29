@@ -11,6 +11,7 @@ internal static class App
         if (args is ["--measure-control", var appProcess, var match]) return Acceptance.MeasureWindow(appProcess, controlName: match);
         if (args is ["--measure-button", var appName, var label]) return Acceptance.MeasureWindow(appName, label);
         var app = new Application();
+        if (args is ["--image-live" or "--image-cold"]) return Acceptance.Run(app, args[0]);
         if (args is ["--editor-test"]) return Acceptance.EditorTest(app);
         if (args is ["--tab-test" or "--edge-tab-test"]) return Acceptance.TabTest(app, args[0] == "--edge-tab-test");
         if (args is ["--tab-live" or "--tab-name-test"]) return Acceptance.TabNames(app, args[0] == "--tab-live");

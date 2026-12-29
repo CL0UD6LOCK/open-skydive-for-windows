@@ -23,7 +23,8 @@ internal sealed record Plan(Step[] Actions, bool Finish, string? Problem = null,
 internal sealed record Turn(string User, string Assistant);
 internal sealed record Decision(string Mode, string App = "", string Answer = "", bool OpenOnly = false, int Candidate = 0,
     bool Visual = false, string? Mention = null, string[]? Aliases = null, string[]? Objectives = null, string? Title = null,
-    int? MatchCount = null, TaskStage[]? Stages = null, bool NewDocument = false, bool InsertDesktopImage = false);
+    int? MatchCount = null, TaskStage[]? Stages = null, bool NewDocument = false, bool InsertDesktopImage = false,
+    bool CloseWindow = false);
 internal interface IPlanner
 {
     Task<Plan> Next(string goal, Target target, Snapshot snapshot, List<string> history, CancellationToken ct);
@@ -124,6 +125,7 @@ internal sealed partial class DeepSeek(string key, List<Turn>? chat = null, Acti
         明确的命令若确实不受支持，返回 {"mode":"unsupported","answer":"简短说明原因及可行的修改"}，不要当作聊天回答。
         用户明确要求操作但未说应用时，优先根据语境自动选择。指向眼前的内容、这里、这个页面、直接要求点击或填写时用 current，承接前一任务或追加要求时用 last。不要要求手动选窗口或开启看图。若明确指定应用，优先指定的应用。不能仅凭提问或讨论触发操作。
         要求用计算器算完写入其他编辑器时用 operate，app 为最终接收文字的应用，计算器由执行器另行启动，不拆成多步。用户要求在桌面编辑器另建空白文档并写入正文时，在 operate 中加 "newDocument":true，由执行器先创建，再写入。不要对现有文档、仅打开应用、搜索、新建网页标签或其他类型对象设置此字段。只有仅打开应用无需其他操作时用 mode=open。对于普通可撤销操作，有多个合理解释时优先按当前前台和最近上下文推断，先观察界面尝试最可能的做法。仅在确实缺少执行必需的信息且无法通过观察获得，或弄错对象可能造成实际损失时才简短询问。不要重复问已给出的信息。
+        用户只要求关闭一个桌面应用窗口时返回 mode=operate，并加 "closeWindow":true，当前窗口用 app=current，刚才的操作目标用 last。用户还指定不保存更改时保持同一路由，执行器会核实保存提示。不要对标签、条目、面板、讨论、否定、保存后再关闭或其他复合任务设置此字段。
         支持截取当前整个桌面并将截图作为图片插入桌面文档。用户要求此操作时用 mode=operate，app 指向接收图片的编辑器，另加 "insertDesktopImage":true。需要新文档时同时加 "newDocument":true。由执行器先截屏，再切换应用和粘贴，作为整体执行，不拆成 stages，不用 visual 或 table。仅查看画面、截取指定窗口或区域、已有的图片、发送、上传、讨论或引用示例都不使用此功能。
         明确要求在 Excel 新建工作簿、制作表格、整理数据到新表或生成排名时返回 {"mode":"table","app":"excel"}。可新建空白工作簿或批量写入有表头的多列数据，支持排序及排名，默认不保存。不要用普通点击逐格编辑。只打开 Excel 仍用 open，修改已有文档不使用 table。
         执行器支持启动 Edge 和 Chrome、打开网页、等待页面变化并继续操作。连贯的多步任务按一个目标处理，明确要求操作 Edge 时 app 为 msedge，Chrome 或谷歌浏览器为 chrome。不要仅因步骤较多就拒绝，也不要把明确的操作请求改为手动教程。

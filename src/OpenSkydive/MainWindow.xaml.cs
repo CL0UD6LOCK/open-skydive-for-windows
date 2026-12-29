@@ -41,6 +41,8 @@ public partial class MainWindow : Window
     string? failureHint;
     internal int Completed { get; private set; }
     internal Target? TestCalculator { get; private set; }
+    internal Target? TestImageTarget { get; private set; }
+    internal Exception? TestError { get; private set; }
     internal bool Busy => run != null;
     public MainWindow()
     {
@@ -354,13 +356,17 @@ public partial class MainWindow : Window
                 cts.Token.ThrowIfCancellationRequested();
                 agent.VisualFirst = decision.Mode == "operate" && decision.Visual;
                 agent.NewDocument = decision.Mode == "operate" && decision.NewDocument;
-                if (decision.Mode == "operate" && DesktopImage.Requested(goal, decision))
+                agent.CloseWindow = decision.Mode == "operate" && decision.CloseWindow;
+                if (DesktopImage.Requested(goal, decision))
                 {
                     if (decision.Stages is { Length: > 0 })
                         throw new InvalidOperationException("请将截图插入文档作为一次独立操作。");
                     Status("正在截取桌面 · 图片仅在本机处理");
-                    agent.Image = await CaptureDesktop(cts.Token);
+                    agent.UseDesktopImage(await CaptureDesktop(cts.Token));
+                    AddCaptureCard((BitmapSource)CaptureThumb.Source);
                 }
+                else if (decision.Mode == "operate" && decision.InsertDesktopImage)
+                    throw new InvalidOperationException("未确认需要截取整个桌面，未截图。");
                 if (decision.Mode == "unsupported")
                     throw new InvalidOperationException(string.IsNullOrWhiteSpace(decision.Answer)
                         ? "暂不支持这个操作，请换个说法。" : decision.Answer);
@@ -425,7 +431,7 @@ public partial class MainWindow : Window
                 {
                     if (decision.Mode is not ("operate" or "open")) throw new JsonException();
                     openOnly = decision.Mode == "open";
-                    if (stages is [{ Op: "minimize" or "restore" }])
+                    if (stages is [{ Op: "minimize" or "restore" }] || agent.CloseWindow)
                     {
                         // Hiding or restoring a window must not launch a fresh instance.
                         target = await Resolve(decision.App, goal, cts.Token, decision, existingOnly: true);
@@ -456,6 +462,7 @@ public partial class MainWindow : Window
                 return;
             }
             Inform("正在操作 " + target.Process + "…");
+            if (command != null) TestImageTarget = target;
             await target.Activate(cts.Token);
             if (!live) Hide();
             monitor.Start();
@@ -487,6 +494,7 @@ public partial class MainWindow : Window
         }
         catch (Exception ex)
         {
+            if (command != null) TestError = ex;
             var reason = ex switch
             {
                 OperationCanceledException => interrupted ?? (cts.IsCancellationRequested ? "任务达到 120 秒上限，已停止。" : "已停止当前操作。"),
@@ -520,6 +528,11 @@ public partial class MainWindow : Window
                 if (Listening) EndVoice();
             }
             Running(false);
+            if (CaptureThumb.Source != null)
+            {
+                CaptureThumb.Source = null;
+                SetConversation(true);
+            }
             RevealPanel();
             voiceTurn = false;
             if (IsLoaded && !IsVisible)

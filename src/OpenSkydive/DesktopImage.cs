@@ -15,35 +15,40 @@ internal sealed record DesktopImage(nint Owner, byte[] Dib)
 {
     internal static bool Requested(string goal, Decision decision)
     {
-        if (decision.Mode != "operate" || !decision.InsertDesktopImage ||
-            Regex.IsMatch(goal, @"(?i)(?:别|不要|不用|禁止|无需|勿|do not|don't).{0,10}(?:截|capture|screenshot)|窗口|区域|局部|部分|选区|window\b|region\b|上传|发送|发给|分享")) return false;
-        return Regex.IsMatch(goal, @"(?i)截屏|屏幕快照|(?:桌面|屏幕|全屏).{0,12}截|截.{0,12}(?:桌面|屏幕|全屏)|\bscreen\s*shot\b|capture (?:the |my )?(?:desktop|screen)");
+        if (decision.Mode != "operate" ||
+            Regex.IsMatch(goal, @"(?i)(?:别|不要|不用|禁止|无需|勿|do not|don't).{0,10}(?:截|capture|screenshot)|窗口|区域|局部|部分|选区|window\b|region\b|上传|发送|发给|分享|已有的?截图|之前的?截图|桌面上(?:的|保存)")) return false;
+        if (!Regex.IsMatch(goal, @"(?i)截屏|屏幕快照|(?:桌面|屏幕|全屏).{0,12}截|截.{0,12}(?:桌面|屏幕|全屏)|\bscreen\s*shot\b|capture (?:the |my )?(?:desktop|screen)"))
+            return false;
+        return decision.InsertDesktopImage;
     }
 }
 
 public partial class MainWindow
 {
+    internal event Action? DesktopCaptured;
     [DllImport("dwmapi.dll")] static extern int DwmFlush();
     internal async Task<DesktopImage> CaptureDesktop(CancellationToken ct)
     {
         ct.ThrowIfCancellationRequested();
-        var visible = IsVisible;
-        if (visible) Hide();
+        // Hide the pixels, not the active HWND. Hiding the window gives away
+        // foreground activation rights before the destination even launches.
+        var opacity = Opacity;
+        Opacity = 0;
+        ClipGlass();
         try
         {
             await Task.Delay(100, ct);
             DwmFlush();
             ct.ThrowIfCancellationRequested();
-            return new(hwnd, WindowImage.DesktopDib());
+            var dib = WindowImage.DesktopDib(out var pixels);
+            DesktopCaptured?.Invoke();
+            CaptureThumb.Source = pixels;
+            return new(hwnd, dib);
         }
         finally
         {
-            if (visible && IsLoaded)
-            {
-                var activate = ShowActivated;
-                try { ShowActivated = false; Show(); }
-                finally { ShowActivated = activate; }
-            }
+            Opacity = opacity;
+            ClipGlass();
         }
     }
 }
@@ -53,7 +58,7 @@ internal static partial class WindowImage
     [DllImport("user32.dll")] static extern nint GetDC(nint window);
     [DllImport("gdi32.dll")] static extern bool BitBlt(nint dst, int x, int y, int w, int h, nint src, int sx, int sy, uint op);
 
-    internal static byte[] DesktopDib()
+    internal static byte[] DesktopDib(out BitmapSource pixels)
     {
         var area = VirtualScreen();
         if (area.Width <= 0 || area.Height <= 0 || (long)area.Width * area.Height > 48000000)
@@ -70,7 +75,9 @@ internal static partial class WindowImage
             SelectObject(mem, old);
             var source = Imaging.CreateBitmapSourceFromHBitmap(bmp, 0, Int32Rect.Empty, BitmapSizeOptions.FromEmptyOptions());
             var encoder = new BmpBitmapEncoder();
-            encoder.Frames.Add(BitmapFrame.Create(new FormatConvertedBitmap(source, PixelFormats.Bgr24, null, 0)));
+            pixels = new FormatConvertedBitmap(source, PixelFormats.Bgr24, null, 0);
+            pixels.Freeze();
+            encoder.Frames.Add(BitmapFrame.Create(pixels));
             using var stream = new MemoryStream();
             encoder.Save(stream);
             // CF_DIB starts at BITMAPINFOHEADER, immediately after BITMAPFILEHEADER.
@@ -87,7 +94,13 @@ internal static partial class WindowImage
 
 internal sealed partial class Agent
 {
-    internal DesktopImage? Image { get; set; }
+    DesktopImage? Image { get; set; }
+    internal void UseDesktopImage(DesktopImage image)
+    {
+        Image = image;
+        Count++;
+        Dispatched.Add("已在本机截取桌面");
+    }
 
     static int PictureCount(ControlRef body, bool checkSelection)
     {

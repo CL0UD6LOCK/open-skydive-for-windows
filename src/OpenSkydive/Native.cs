@@ -44,6 +44,9 @@ internal static class Native
     internal delegate bool WindowFilter(nint h, nint param);
     [DllImport("user32.dll")] internal static extern bool EnumWindows(WindowFilter cb, nint p);
     [DllImport("user32.dll")] internal static extern bool IsWindowVisible(nint h);
+    [DllImport("user32.dll")] internal static extern bool IsWindowEnabled(nint h);
+    [DllImport("user32.dll", EntryPoint = "PostMessageW")] static extern bool PostWindowMessage(nint h, uint msg, nint w, nint l);
+    internal static bool RequestWindowClose(nint h) => PostWindowMessage(h, 0x0010, 0, 0);
     [DllImport("user32.dll")] internal static extern bool IsIconic(nint h);
     [DllImport("user32.dll")] internal static extern bool IsZoomed(nint h);
     [StructLayout(LayoutKind.Sequential)]

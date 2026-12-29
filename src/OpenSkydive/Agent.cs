@@ -307,8 +307,8 @@ internal sealed partial class Agent(IPlanner planner, Action<string> status, boo
             !WithinMessage(message, s, s.Button?.Name ?? button ?? label))
             throw new InvalidOperationException("该动作与本次消息指令不符，未执行。");
         popups.CheckParents(target);
-        // Close is a terminal action even if the planner sends a batch or
-        // requests another observation. Tab closes require a bound identity.
+        // Never replay a close or continue a stale batch. Its own save dialog
+        // can still need a separately verified decision.
         if (s.Op is "click" or "point" or "doubleClick" or "key")
         {
             var focused = s.Op == "key" && s.Key is "enter" or "space" ? view.Items.FirstOrDefault(i => i.Focused) : null;
@@ -320,6 +320,8 @@ internal sealed partial class Agent(IPlanner planner, Action<string> status, boo
                     throw new InvalidOperationException("未锁定要关闭的标签页，已拦截通用关闭操作。请指定当前、第几个或倒数第几个标签页。");
                 if (s.Op == "doubleClick") throw new InvalidOperationException("关闭操作不能双击。");
                 Closures.Claim();
+                Switching = true;
+                popups.BeforeClick(target);
             }
         }
         status($"{Count + 1}  ·  {msg}");
@@ -534,6 +536,11 @@ internal sealed partial class Agent(IPlanner planner, Action<string> status, boo
             {
                 if (Closures.Used) throw new InvalidOperationException("本次任务已执行过关闭操作，未重复关闭。");
                 await CloseTabs(target, goal, tabClose, pointer, ct);
+                return;
+            }
+            if (CloseWindow)
+            {
+                await CloseDesktopWindow(target, goal, pointer, ct);
                 return;
             }
             var selected = Calculator.Candidate(target) && await Read(() => Calculator.IsCalculator(target), ct);
@@ -979,7 +986,9 @@ internal sealed partial class Agent(IPlanner planner, Action<string> status, boo
                         var button = await Dispatch(target, goal, browser, view, action, history, pointer, attempts, ct);
                         if (!alreadyClosed && Closures.Used)
                         {
-                            Outcome = "已派发一次关闭操作，未重复执行。";
+                            if (browser == null && !TabCloseRequest.BrowserWindow(target) && SavePrompt.WindowIntent(goal))
+                                await FinishClose(target, goal, pointer, ct);
+                            else Outcome = "已派发一次关闭操作，未重复执行。";
                             return;
                         }
                         trials.Sent(target, view, Signature(view), action);
