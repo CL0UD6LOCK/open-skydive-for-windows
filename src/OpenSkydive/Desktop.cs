@@ -62,6 +62,8 @@ internal record Snapshot(Box Bounds, List<ControlRef> Items, string? Image = nul
 }
 // Thrown before any UIA action or keystroke has been dispatched.
 internal class TargetUnavailableException(string message) : InvalidOperationException(message);
+internal sealed class MovedPointException() : TargetUnavailableException("落点已改变，尚未点击。");
+internal sealed class FocusPendingException() : InvalidOperationException("输入框没有获得焦点，已停止。");
 internal sealed class ObscuredTargetException() : TargetUnavailableException("目标被遮挡或裁切，尚未点击。");
 internal sealed class BeforeClickTimeout(string message) : TargetUnavailableException(message);
 internal static partial class Desktop
@@ -422,7 +424,7 @@ internal static partial class Desktop
     {
         t.Guard(ct);
         if (!CurrentBox(item).Contains(point) || !Matches(t, item, point, out _, out var invokeOnly))
-            throw new TargetUnavailableException("移动过程中落点已改变，未执行点按。");
+            throw new MovedPointException();
         return invokeOnly;
     }
     internal static void CheckPointerTarget(Target t, ControlRef item, Pt point, CancellationToken ct)
@@ -503,6 +505,7 @@ internal static partial class Desktop
     {
         t.Guard(ct);
         var e = UI.FocusedElement;
+        if (e == null && verified == null && item != null) throw new FocusPendingException();
         if (e == null || e.Current.IsPassword)
             throw new InvalidOperationException("无法确认键盘焦点或目标为密码框，已停止。");
         // The first character checks the entire ancestry. On subsequent characters the
@@ -512,7 +515,7 @@ internal static partial class Desktop
             if (!Automation.Compare(e, verified)) throw new InvalidOperationException("输入焦点已改变，已停止。");
         }
         else if (!Related(e, UI.FromHandle(t.Handle)) || item != null && (!item.Editable || !Related(e, item.Element)))
-            throw new InvalidOperationException("输入框没有获得焦点，已停止。");
+            throw new FocusPendingException();
         t.Guard(ct);
         return e;
     }

@@ -246,7 +246,7 @@ public partial class MainWindow : Window
         var goal = next ?? Goal.Text.Trim();
         var selected = command == null ? null : fixtureTarget;
         var tabClose = TabCloseRequest.Parse(goal);
-        BrowserStage[]? stages = null;
+        TaskStage[]? stages = null;
         var web = selected == null && tabClose == null && !TabCloseRequest.MentionsTabClosure(goal) ? Destination.FromGoal(goal) : null;
         Browser? browser = null;
         if (tabClose == null && web?.OpenOnly != true && testPlanner == null && KeyValue.Length == 0) { Settings.Visibility = Visibility.Visible; Password.Focus(); Inform("请先填写 DeepSeek API Key。", true); return; }
@@ -284,7 +284,7 @@ public partial class MainWindow : Window
         var monitor = new DispatcherTimer { Interval = TimeSpan.FromMilliseconds(50) };
         monitor.Tick += (_, _) =>
         {
-            if (!agent.Switching && !cts.IsCancellationRequested && (agent.ActiveTarget ?? target)?.Active == false)
+            if (!agent.ExpectedFocusChange && !cts.IsCancellationRequested && (agent.ActiveTarget ?? target)?.Active == false)
             {
                 if (live && Native.GetForegroundWindow() == hwnd) PauseForEdit();
                 else { interrupted = "已停止，目标窗口失去焦点。"; cts.Cancel(); }
@@ -385,9 +385,14 @@ public partial class MainWindow : Window
                     }
                     return;
                 }
-                if (decision.Mode == "browserSteps" || decision.Stages is { Length: > 0 } || BrowserStage.NeedsSequence(goal))
+                if (decision.Mode == "desktopSteps")
                 {
-                    stages = BrowserStage.Validate(goal, decision);
+                    stages = TaskStage.Validate(goal, decision);
+                    decision = decision with { Mode = "operate", Stages = null };
+                }
+                if (stages == null && (decision.Mode == "browserSteps" || decision.Stages is { Length: > 0 } || TaskStage.NeedsSequence(goal)))
+                {
+                    stages = TaskStage.Validate(goal, decision);
                     target = new TabCloseRequest(TabCloseRequest.BrowserProcess(decision.App), null).Resolve(foregroundId);
                 }
                 else if (decision.Mode == "tabClose" || decision.Mode == "operate" && TabCloseRequest.MentionsTabClosure(goal) &&
@@ -412,7 +417,12 @@ public partial class MainWindow : Window
                 {
                     if (decision.Mode is not ("operate" or "open")) throw new JsonException();
                     openOnly = decision.Mode == "open";
-                    if (AppCatalog.Select(options, decision) is { } option)
+                    if (stages is [{ Op: "minimize" or "restore" }])
+                    {
+                        // Hiding or restoring a window must not launch a fresh instance.
+                        target = await Resolve(decision.App, goal, cts.Token, decision, existingOnly: true);
+                    }
+                    else if (AppCatalog.Select(options, decision) is { } option)
                     {
                         Inform($"正在打开 {option.Name} · {option.Source}");
                         target = await option.Open(cts.Token);
@@ -424,6 +434,11 @@ public partial class MainWindow : Window
             }
             cts.Token.ThrowIfCancellationRequested();
             if (target == null) throw new InvalidOperationException("找不到目标。");
+            if (stages is [{ Op: "minimize" }] && Native.Pid(target.Handle) == target.Pid && Native.IsIconic(target.Handle))
+            {
+                Reply(goal, "窗口已经最小化。");
+                return;
+            }
             if (openOnly && web == null)
             {
                 await target.Activate(cts.Token);

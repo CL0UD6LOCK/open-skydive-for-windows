@@ -115,7 +115,7 @@ public partial class MainWindow
         }
         throw new InvalidOperationException("未找到新打开的记事本。");
     }
-    internal async Task<Target> Resolve(string name, string goal, CancellationToken ct, Decision? decision = null)
+    internal async Task<Target> Resolve(string name, string goal, CancellationToken ct, Decision? decision = null, bool existingOnly = false)
     {
         if (string.IsNullOrWhiteSpace(name)) name = "current";
         var key = WorkspaceApps.Canonical(name.Trim()).ToLowerInvariant();
@@ -130,6 +130,16 @@ public partial class MainWindow
             if (foregroundId.Handle == 0 && key == "current" && WindowChoice.Match(windows, previous) is { } recent)
                 return recent;
             throw new InvalidOperationException("上下文窗口已关闭或不可用，请在指令里加上应用名。");
+        }
+        if (existingOnly)
+        {
+            var names = AppCatalog.ProductNames(goal, decision ?? new("operate", name)).Append(key)
+                .Append(TabCloseRequest.BrowserProcess(key) ?? "").Select(AppCatalog.Compact)
+                .Where(n => n.Length > 0).ToHashSet(StringComparer.OrdinalIgnoreCase);
+            var running = windows.Where(w => names.Contains(AppCatalog.Compact(w.Process)) ||
+                names.Contains(AppCatalog.Compact(w.Title)) || key == "practice" && w.Title.Contains("练习场")).ToList();
+            return WindowChoice.Choose(running, goal, foreground, previous) ??
+                throw new InvalidOperationException("未定位到指定的现有窗口，未启动新应用。");
         }
         if (key is "calculator" or "计算器")
         {

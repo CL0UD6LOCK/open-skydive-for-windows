@@ -23,7 +23,7 @@ internal sealed record Plan(Step[] Actions, bool Finish, string? Problem = null,
 internal sealed record Turn(string User, string Assistant);
 internal sealed record Decision(string Mode, string App = "", string Answer = "", bool OpenOnly = false, int Candidate = 0,
     bool Visual = false, string? Mention = null, string[]? Aliases = null, string[]? Objectives = null, string? Title = null,
-    int? MatchCount = null, BrowserStage[]? Stages = null);
+    int? MatchCount = null, TaskStage[]? Stages = null);
 internal interface IPlanner
 {
     Task<Plan> Next(string goal, Target target, Snapshot snapshot, List<string> history, CancellationToken ct);
@@ -36,6 +36,7 @@ internal sealed partial class DeepSeek(string key, List<Turn>? chat = null, Acti
         revisions 是同一任务被暂停的历史，含先前目标、当时应用、已派发步骤和可能的部分输入。只用它理解本轮用户补充指代的对象和未完成部分。最新 goal 优先，改主意时废弃冲突计划。按当前窗口重新观察，禁止重放已派发或结果不明的动作、重复输入或从头开始。单纯提问不继续操作。未明确更换应用时优先沿用刚才的窗口 last。不要沿用之前的发送、删除或付款授权。
         """;
     const string Model = "deepseek-flash";
+    internal Action<Decision>? ObservePlan { get; init; }
     string[]? objectives;
     static readonly HttpClient Client = new(new HttpClientHandler { AllowAutoRedirect = false }) { Timeout = TimeSpan.FromSeconds(30) };
     // These requests are JSON sent over HTTP, never embedded in HTML. Avoid
@@ -55,7 +56,7 @@ internal sealed partial class DeepSeek(string key, List<Turn>? chat = null, Acti
         state 是当前状态。开关已达到目标就不要再点，注意按钮可能写的是反向操作。需要确认效果时设 finish=false 看下一轮变化。用户要求完成任务即包含必要的普通导航点击，除非明确只输入、查看或禁止操作。缺少证据不得虚构成功。
         只回复 JSON 对象 {"actions":[...],"finish":true}，最多 10 个动作。不要解释。history 记录的操作已经派发。收到新观察结果后只能用新的控件 id。
         {"op":"switch","text":"官方产品名","mention":"指令中应用名原文","aliases":["同一产品的别名"]} 启动或切换到用户在本条指令里明确提到的其他应用，单独一轮，随后观察新界面。结合任务理解应用译名、简称、错别字和谐音。mention 必须照抄原文，text 用纠正后名称。不要传文件、路径或命令。计算器返回的数值可通过 {{result}} 原样插入文字，禁止自己重新计算。
-        {"op":"maximize"} 仅在用户要求当前应用窗口铺满桌面工作区时单独使用，保留任务栏，随后重新观察。不要为普通操作主动改变窗口大小。
+        应用窗口状态操作必须单独一轮，maximize 铺满工作区、restore 还原普通窗口、minimize 最小化到任务栏。仅在用户要求时调整。minimize 只能在其余任务完成后返回 {"op":"minimize"} 并设置 finish=true。
         {"op":"wait"} 等待加载并重新观察。应用刚启动、控件尚未就绪、点击后仍在加载时先单独 wait，保留未完成的目标。界面已就绪但无法操作时给出具体缺失的控件。
         timed 提供本机识别到的时长和支持定时操作的开始按钮。用户要求启动一项功能、持续指定秒数并停止时，选择对应按钮，单独给 {"op":"timed","id":3}，客户端会本地计时并核实停止，任务结束时 finish=true。禁止用普通点击、按键或 wait 模拟定时。没有对应控件时说明缺少什么，不要启动。不要选择不同用途的按钮。
         优先依据控件完成任务。禁止猜控件、坐标，禁止为密码、登录、授权或绕过确认请求截图。
@@ -135,16 +136,16 @@ internal sealed partial class DeepSeek(string key, List<Turn>? chat = null, Acti
     {
         var apps = options?.Select((o, i) => new { id = i + 1, o.Name,
             action = o.Source == "运行中" ? $"切换到{o.Name}" : $"通过{o.Source}打开{o.Name}" });
-        var parts = BrowserStage.Parts(goal);
+        var parts = TaskStage.Parts(goal);
         var input = JsonSerializer.Serialize(new { goal, parts = parts.Length > 1 ? parts : null, apps, revisions, history = chat?.TakeLast(6), localTime = DateTimeOffset.Now }, Json);
-        var choice = (await Request<Decision>(Router + BrowserInstructions + (revisions?.Count > 0 ? Revise : ""), input, ct)).Value;
+        var choice = (await Request<Decision>(Router + StageInstructions + (revisions?.Count > 0 ? Revise : ""), input, ct)).Value;
         if (choice.Mode == "tabClose" && choice.MatchCount == null && !TabCloseRequest.HasCloseVerb(goal) && choice.Stages == null)
             choice = choice with { Mode = "browserSteps", Stages = [new("close", goal, choice.Title)] };
         // A local cue can flag a missing tail, never restrict which tools the model sees.
-        if (choice.Mode is not ("reply" or "unsupported") &&
-            (choice.Mode == "browserSteps" || choice.Stages is { Length: > 0 } || BrowserStage.NeedsSequence(goal)))
+        if (choice.Mode != "reply" && (choice.Mode is "browserSteps" or "desktopSteps" ||
+            choice.Stages is { Length: > 0 } || TaskStage.NeedsSequence(goal)))
         {
-            choice = await GroundBrowserPlan(goal, choice, ct);
+            choice = await GroundTaskPlan(goal, choice, ct);
         }
         objectives = choice.Stages is { Length: > 0 } ? null :
             choice.Objectives?.Where(x => !string.IsNullOrWhiteSpace(x) && x.Length <= 180).Take(10).ToArray();
@@ -246,6 +247,7 @@ internal sealed partial class DeepSeek(string key, List<Turn>? chat = null, Acti
         using var doc = JsonDocument.Parse(await res.Content.ReadAsStringAsync(ct));
         var content = doc.RootElement.GetProperty("choices")[0].GetProperty("message").GetProperty("content").GetString();
         var value = JsonSerializer.Deserialize<T>(content ?? "", Json) ?? throw new JsonException();
+        if (value is Decision route) ObservePlan?.Invoke(route);
         var model = doc.RootElement.TryGetProperty("model", out var m) ? m.GetString() ?? Model : Model;
         return (value, model);
     }

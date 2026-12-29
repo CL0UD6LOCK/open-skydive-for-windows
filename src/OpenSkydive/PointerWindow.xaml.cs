@@ -41,24 +41,60 @@ public partial class PointerWindow : Window
         await Task.Delay(20, ct);
         Place(to);
     }
-    internal async Task Click(Target target, ControlRef control, CancellationToken ct, Pt? verifiedPoint = null, Action? attempted = null)
+    internal async Task Click(Target target, ControlRef control, CancellationToken ct, Pt? verifiedPoint = null,
+        Action? attempted = null, Action? validate = null, Action? retrying = null)
     {
-        var p = verifiedPoint ?? control.Rect.Center;
-        target.Guard(ct);
-        if (!(control.Menu?.Hit(target, p) ?? Hit(target.Handle, p)))
-            throw new TargetUnavailableException("落点被其他窗口遮挡，已停止。");
-        Pulse.Visibility = Visibility.Visible;
-        try
+        // Reacquire the same live element. Never replay a dispatched operation,
+        // even if its provider throws after entering Invoke or SetFocus.
+        int dispatched = 0;
+        for (int attempt = 0; ; attempt++)
         {
-            await DispatchOnce(target, commit => Desktop.ActAt(target, control, p, () => { commit(); attempted?.Invoke(); }, ct), TimeSpan.FromSeconds(3), ct);
-            await Task.Delay(120, ct);
-            if (control.Editable)
+            target.Guard(ct);
+            var p = verifiedPoint ?? await ControlReader.Locate(target, control, ct);
+            if (verifiedPoint == null && last != p) await Move(p, Bounds(target.Handle), ct);
+            try
             {
-                try { await Task.Run(() => Desktop.CheckKeyboard(target, control, ct), ct).WaitAsync(TimeSpan.FromSeconds(3), ct); }
-                catch (TimeoutException) { throw new InvalidOperationException("已尝试聚焦，但核对输入框超时，未输入文字。"); }
+                if (!(control.Menu?.Hit(target, p) ?? Hit(target.Handle, p))) throw new MovedPointException();
+                Pulse.Visibility = Visibility.Visible;
+                await DispatchOnce(target, commit =>
+                {
+                    validate?.Invoke();
+                    Desktop.ActAt(target, control, p, () =>
+                    {
+                        commit();
+                        Interlocked.Exchange(ref dispatched, 1);
+                        attempted?.Invoke();
+                    }, ct);
+                }, TimeSpan.FromSeconds(3), ct);
+                break;
             }
+            catch (MovedPointException) when (Volatile.Read(ref dispatched) == 0 && attempt < 4 && control.Menu == null)
+            {
+                Hide();
+                verifiedPoint = null;
+                retrying?.Invoke();
+                await Task.Delay(80 << attempt, ct);
+            }
+            catch (System.Windows.Automation.ElementNotAvailableException) when (Volatile.Read(ref dispatched) == 0)
+            {
+                throw new TargetUnavailableException("原控件已被替换，尚未点击。");
+            }
+            finally { Pulse.Visibility = Visibility.Hidden; }
         }
-        finally { Pulse.Visibility = Visibility.Hidden; }
+        await Task.Delay(120, ct);
+        if (!control.Editable) return;
+        // Focus can lag the visual transition. Only observe it; do not click again.
+        var wait = Stopwatch.StartNew();
+        while (true)
+        {
+            try
+            {
+                await Task.Run(() => Desktop.CheckKeyboard(target, control, ct), ct).WaitAsync(TimeSpan.FromSeconds(3), ct);
+                return;
+            }
+            catch (FocusPendingException) when (wait.ElapsedMilliseconds < 1600) { await Task.Delay(90, ct); }
+            catch (TimeoutException) { throw new InvalidOperationException("已尝试聚焦，但核对输入框超时，未输入文字。"); }
+        }
     }
 
     // WaitAsync cannot stop an in-flight UIA call. Timeout and the first side
