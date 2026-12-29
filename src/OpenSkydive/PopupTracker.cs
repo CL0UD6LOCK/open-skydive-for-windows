@@ -2,46 +2,95 @@ using static OpenSkydive.Native;
 
 namespace OpenSkydive;
 
-// Follow a click into a newly visible owned window. A same-process sibling,
-// an existing dialog or an unrelated foreground change is never a handoff.
+// Foreground, visibility, owner and bounds are updated separately by Windows.
+// Never act on a transitional frame or infer ownership from the PID alone.
 internal sealed class PopupTracker
 {
     const int Owner = 4; // GW_OWNER
-    readonly Stack<Target> parents = new();
+    readonly Stack<(Target Parent, string? Recipient)> parents = new();
     readonly HashSet<nint> visible = [];
     internal bool InPopup => parents.Count > 0;
+    internal string? Recipient => parents.TryPeek(out var entry) ? entry.Recipient : null;
+
+    static bool Shown(nint h) => IsWindowVisible(h) && !IsIconic(h) &&
+        GetWindowRect(h, out var b) && b.Width > 0 && b.Height > 0 && !IsCloaked(h);
 
     internal void BeforeClick(Target current)
     {
         visible.Clear();
         EnumWindows((h, _) =>
         {
-            if (IsWindowVisible(h) && GetWindow(h, Owner) == current.Handle) visible.Add(h);
+            if (IsWindowVisible(h) && Pid(h) == current.Pid && Shown(h)) visible.Add(h);
             return true;
         }, 0);
     }
 
-    internal async Task<Target?> AfterClick(Target current, CancellationToken ct)
+    // Some toolkits insert a hidden host between the active panel and its owner.
+    static bool OwnedBy(nint child, Target parent)
     {
-        for (int i = 0; i < 6 && current.Active; i++) await Task.Delay(40, ct);
-        if (current.Active) return null;
-        var h = GetForegroundWindow();
-        if (h != 0 && Pid(h) == current.Pid && IsWindowVisible(h))
+        for (int i = 0; i < 4; i++)
         {
-            if (parents.TryPeek(out var parent) && h == parent.Handle && !IsWindowVisible(current.Handle))
-            {
-                parent.Guard(ct);
-                return parents.Pop();
-            }
-            if (parents.Count < 3 && Pid(current.Handle) == current.Pid && !visible.Contains(h) &&
-                GetWindow(h, Owner) == current.Handle)
-            {
-                var child = new Target(h, current.Pid, current.Process, Title(h));
-                child.Guard(ct);
-                parents.Push(current);
-                return child;
-            }
+            child = GetWindow(child, Owner);
+            if (child == 0 || Pid(child) != parent.Pid) return false;
+            if (child == parent.Handle) return Shown(child);
+            if (Shown(child)) return false;
         }
-        throw new InvalidOperationException("前台已切换到其他窗口，未继续操作。");
+        return false;
+    }
+
+    internal void CheckParents(Target current)
+    {
+        foreach (var (parent, _) in parents)
+        {
+            if (!OwnedBy(current.Handle, parent))
+                throw new InvalidOperationException("弹窗与原窗口的关联已改变，未继续操作。");
+            current = parent;
+        }
+    }
+
+    internal async Task<Target?> AfterClick(Target current, CancellationToken ct, string? recipient = null)
+    {
+        long start = Environment.TickCount64;
+        long stableSince = start;
+        (nint Handle, Box Bounds) candidate = default;
+        do
+        {
+            ct.ThrowIfCancellationRequested();
+            if (Held(27) || Held(1) || Held(2) || ModifierHeld())
+                throw new InvalidOperationException("检测到手动操作，已停止。");
+            long now = Environment.TickCount64;
+            var h = GetForegroundWindow();
+            int pid = h == 0 ? 0 : Pid(h);
+            if (pid != 0 && pid != current.Pid)
+                throw new InvalidOperationException("前台已切换到其他进程，已停止。");
+            bool same = h == current.Handle;
+            bool back = parents.TryPeek(out var entry) && h == entry.Parent.Handle && !Shown(current.Handle);
+            bool forward = !same && !back && h != 0 && !visible.Contains(h) &&
+                parents.Count < 3 && OwnedBy(h, current);
+            if ((same || back || forward) && Shown(h) && GetWindowRect(h, out var bounds))
+            {
+                if (candidate != (h, bounds))
+                {
+                    candidate = (h, bounds);
+                    stableSince = now;
+                }
+                else if (now - stableSince >= 65 && (!same || now - start >= 240))
+                {
+                    var next = same ? current : back ? entry.Parent :
+                        new Target(h, current.Pid, current.Process, Title(h));
+                    next.Guard(ct);
+                    if (back) parents.Pop();
+                    if (forward) parents.Push((current, recipient));
+                    CheckParents(next);
+                    return same ? null : next;
+                }
+            }
+            else candidate = default;
+            await Task.Delay(25, ct);
+        } while (Environment.TickCount64 - start < 900);
+
+        throw new InvalidOperationException(visible.Contains(GetForegroundWindow())
+            ? "前台已切换到点击前就显示的窗口，已停止。"
+            : "前台已切换，未能确认新窗口属于本次操作，已停止。");
     }
 }

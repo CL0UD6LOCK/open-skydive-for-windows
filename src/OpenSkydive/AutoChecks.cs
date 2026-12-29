@@ -100,6 +100,7 @@ internal static partial class Acceptance
             encoder.Save(data);
             var image = Convert.ToBase64String(data.ToArray());
             var chatImage = MockChatImage();
+            var panelImage = MockChatImage(popup: true);
             var toolbarImage = MockChatImage(true);
             var send = new Step("point", Text: "发送笑脸贴纸", Chat: "send", Recipient: "文件传输助手");
             if (DirectMessage.Parse("打开微信，然后对着文件传输助手发第一个表情包")?.To != "文件传输助手" ||
@@ -140,8 +141,13 @@ internal static partial class Acceptance
                 if (reply.Actions is not [{ Op: "point", Chat: "send", Recipient: "文件传输助手", X: > 50 and < 325, Y: > 460 and < 860 } step] ||
                     Agent.NeedsApproval("Demo", MessageGoal, step, ""))
                     throw new InvalidOperationException("模拟会话贴纸规划失败 " + System.Text.Json.JsonSerializer.Serialize(reply));
+                var panel = new Snapshot(new Box(120, 85, 920, 585), [], panelImage)
+                    { InPopup = true, PopupRecipient = icon.Recipient };
+                var pick = await model.Next(MessageGoal, target, panel, ["已点按表情按钮，进入独立弹窗。"], ct);
+                if (pick.Actions is not [{ Op: "point", Chat: "send", Recipient: "文件传输助手", X: > 50 and < 325, Y: > 460 and < 860 }])
+                    throw new InvalidOperationException("独立弹窗选择失败 " + System.Text.Json.JsonSerializer.Serialize(pick));
             }).GetAwaiter().GetResult();
-            File.WriteAllText("routing-test.txt", "ok=True current=True requestedVision=True bluePoint=True directControl=True riskChecks=True scopedSend=True smallIcon=True");
+            File.WriteAllText("routing-test.txt", "ok=True current=True requestedVision=True bluePoint=True directControl=True riskChecks=True scopedSend=True smallIcon=True panelWithoutTitle=True");
             return 0;
         }
         catch (Exception ex) { File.WriteAllText("routing-test.txt", ex.Message); return 1; }
@@ -227,7 +233,7 @@ internal static partial class Acceptance
         }
         finally { password.Close(); }
         await CheckPopups(ct);
-        File.WriteAllText("auto-test.txt", "ok=True windowMatch=True activated=True controlsFirst=True visualRounds=1 resumedControls=True noReplay=True optOut=True passwordBlocked=True ownedPopup=True siblingBlocked=True timeoutFallback=True lateClickBlocked=True inFlightNotRetried=True");
+        File.WriteAllText("auto-test.txt", "ok=True windowMatch=True activated=True controlsFirst=True visualRounds=1 resumedControls=True noReplay=True optOut=True passwordBlocked=True ownedPopup=True lateOwner=True existingBlocked=True siblingBlocked=True timeoutFallback=True lateClickBlocked=True inFlightNotRetried=True");
     }
 
     sealed class ImageProbe : IPlanner
@@ -331,6 +337,23 @@ internal static partial class Acceptance
             await agent.Run(t, "查看选项", ct);
             if (!done || agent.Count != 3 || agent.ActiveTarget != t) throw new InvalidOperationException("未回到原窗口");
             var tracker = new PopupTracker();
+            var late = new Window { Title = "延迟建立归属", Width = 240, Height = 125 };
+            tracker.BeforeClick(t);
+            late.Show();
+            var transition = tracker.AfterClick(t, ct);
+            await Task.Delay(125, ct);
+            late.Owner = root;
+            if ((await transition)?.Handle != new WindowInteropHelper(late).Handle)
+                throw new InvalidOperationException("未跟随延迟就绪的弹窗");
+            root.Activate();
+            await FocusTest(t, ct);
+            tracker = new PopupTracker();
+            tracker.BeforeClick(t);
+            late.Activate();
+            try { await tracker.AfterClick(t, ct); throw new InvalidOperationException("未拦截原有弹窗"); }
+            catch (InvalidOperationException ex) when (ex.Message.Contains("前台已切换")) { }
+            late.Close();
+            await FocusTest(t, ct);
             tracker.BeforeClick(t);
             sibling.Show();
             await Task.Delay(140, ct);

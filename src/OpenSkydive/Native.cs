@@ -64,6 +64,7 @@ internal static class Native
     [DllImport("user32.dll", SetLastError = true)] static extern uint SendInput(uint count, Input[] data, int size);
     [DllImport("dwmapi.dll")] static extern int DwmGetWindowAttribute(nint h, int key, out int value, int size);
 
+    internal static bool IsCloaked(nint h) => DwmGetWindowAttribute(h, 14, out var cloak, 4) == 0 && cloak != 0;
     public static int Pid(nint h) { GetWindowThreadProcessId(h, out var pid); return pid; }
     public static string Title(nint h) { var s = new StringBuilder(512); GetWindowText(h, s, s.Capacity); return s.ToString(); }
     public static Box Bounds(nint h) => GetWindowRect(h, out var b) ? b : throw new InvalidOperationException("目标窗口已关闭。");
@@ -79,7 +80,7 @@ internal static class Native
         {
             if (!IsWindowVisible(hwnd) || (GetWindowLongW(hwnd, -20) & 0x80) != 0) return true;
             int pid = Pid(hwnd);
-            if (pid == Environment.ProcessId || pid == 0 || DwmGetWindowAttribute(hwnd, 14, out var cloak, 4) == 0 && cloak != 0) return true;
+            if (pid == Environment.ProcessId || pid == 0 || IsCloaked(hwnd)) return true;
             var title = Title(hwnd);
             if (string.IsNullOrWhiteSpace(title) || title == "Program Manager") return true;
             try
@@ -171,8 +172,3 @@ internal record Target(nint Handle, int Pid, string Process, string Title)
         throw new InvalidOperationException("未能切到目标。请先打开该窗口，再唤出助手。");
     }
 }
-
-
-
-
-

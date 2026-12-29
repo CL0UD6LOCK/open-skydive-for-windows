@@ -99,10 +99,14 @@ internal sealed class DeepSeek(string key, List<Turn>? chat = null, Action<strin
     public async Task<Plan> Next(string goal, Target target, Snapshot snapshot, List<string> history, CancellationToken ct)
     {
         var message = DirectMessage.Parse(goal);
-        var input = JsonSerializer.Serialize(new { goal, message, imageAttached = snapshot.Image != null, app = target.Process, page = snapshot.Page, controls = snapshot.Items.Select(i => i.Describe(snapshot.Bounds)), history, conversation = chat?.TakeLast(4), localTime = DateTimeOffset.Now, model = Model }, Json);
+        var input = JsonSerializer.Serialize(new { goal, message, imageAttached = snapshot.Image != null, app = target.Process, inPopup = snapshot.InPopup, popupRecipient = snapshot.PopupRecipient, page = snapshot.Page, controls = snapshot.Items.Select(i => i.Describe(snapshot.Bounds)), history, conversation = chat?.TakeLast(4), localTime = DateTimeOffset.Now, model = Model }, Json);
         object user = snapshot.Image == null ? input : new object[] {
             new {type="text",text=input},new {type="image_url",image_url=new {url="data:image/jpeg;base64,"+snapshot.Image}} };
         var prompt = message != null ? Messaging : Instructions + "\n" + (snapshot.Image == null ? ControlsOnly : Visual);
+        if (snapshot.InPopup)
+            prompt += "\n当前是刚打开的独立弹窗，画面仅包含弹窗。根据未完成的目标选取弹窗内实际项目，坐标相对整张新图，不沿用主窗口坐标。";
+        if (snapshot.PopupRecipient != null && message != null)
+            prompt += "\n如果弹窗没有会话名，popupRecipient 是刚才打开此面板时识别的会话标题，可用于本步 recipient。若可见标题不符则停止。点一下就发送的项目须用 chat=send，点击具体内容的中心，避开分类与管理按钮。";
         if (snapshot.Buttons.Count != 0)
             prompt += "\n点按工具栏图标时，text 只写图标的简短功能名，不加位置描述，例如表情、搜索、收藏。坐标取图标中心。";
         var (plan, model) = await Request<Plan>(prompt, user, ct);

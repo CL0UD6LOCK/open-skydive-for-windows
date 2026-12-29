@@ -246,6 +246,7 @@ internal sealed class Agent(IPlanner planner, Action<string> status, Func<string
             target.Guard(ct);
             if (Bounds(target.Handle) != view.Bounds) throw new InvalidOperationException("确认期间窗口已移动。");
         }
+        popups.CheckParents(target);
         status($"{Count + 1}  ·  {msg}");
         if (s.Op == "point")
         {
@@ -296,7 +297,7 @@ internal sealed class Agent(IPlanner planner, Action<string> status, Func<string
                 current = browser == null ? await Controls.Observe(t, autoVision, status, ct) :
                     await Read(() => browser.Inspect(t, ct, false, media), ct);
                 if (Controls.UsesImages(t)) break;
-                if (autoVision && browser == null && !expectChange && current.Items.Count == 0) break;
+                if (autoVision && browser == null && (!expectChange || last == null) && current.Items.Count == 0) break;
                 if (last is { Image: not null } && !expectChange) break;
                 if (current.Items.Count > 0 && (!expectChange || last == null || current.Location != last.Location ||
                     Signature(current) != Signature(last))) break;
@@ -365,7 +366,9 @@ internal sealed class Agent(IPlanner planner, Action<string> status, Func<string
             {
                 pointer.Hide();
                 status($"第 {round + 1} 轮 · 观察 {target.Process}");
+                popups.CheckParents(target);
                 var view = await Observe(target, browser, media, last, expectChange && !needImage && lastPoint == null, ct);
+                if (popups.InPopup) view = view with { InPopup = true, PopupRecipient = popups.Recipient };
                 target.Guard(ct);
                 if (last != null && expectChange)
                 {
@@ -434,7 +437,7 @@ internal sealed class Agent(IPlanner planner, Action<string> status, Func<string
                         if (step.Chat != "navigate" && string.IsNullOrWhiteSpace(step.Recipient))
                             throw new InvalidPlanException();
                         if (step.Chat != "navigate" && !message.Matches(step))
-                            throw new InvalidOperationException("当前会话与指定收件人不一致或无法核实，未发送。");
+                            throw new InvalidOperationException($"当前会话与收件人「{message.To}」不一致或无法核实，未发送。");
                         if (step.Op == "key" && step.Chat != "send")
                             throw new InvalidPlanException();
                         if (step.Op == "type" && step.Chat == "navigate" && !step.Text.Equals(message.To, StringComparison.OrdinalIgnoreCase))
@@ -532,10 +535,11 @@ internal sealed class Agent(IPlanner planner, Action<string> status, Func<string
                         }
                         if (message != null && action.Chat == "compose")
                             history.Add("上一步识别到的会话标题：" + message.To);
-                        if (follow && await popups.AfterClick(target, ct) is { } nextWindow)
+                        var recipient = action.Chat == "compose" ? message?.To : null;
+                        if (follow && await popups.AfterClick(target, ct, recipient) is { } nextWindow)
                         {
                             target = ActiveTarget = nextWindow;
-                            history.Add(popups.InPopup ? "当前为应用自己的前台弹窗，按新控件继续。" : "弹窗已关闭，已回到原窗口。");
+                            history.Add(popups.InPopup ? "已进入本次点击打开的弹窗。仅按新窗口的控件和画面继续，旧坐标已失效。" : "弹窗已关闭，已回到原窗口。");
                             status(popups.InPopup ? "正在观察应用弹窗" : "已回到原窗口");
                             last = null;
                             lastPoint = null;
@@ -583,9 +587,8 @@ internal sealed class Agent(IPlanner planner, Action<string> status, Func<string
                     if (result != null && !DidWrite) throw new InvalidOperationException($"计算结果 {result} 尚未写入。");
                     return;
                 }
-                // Desktop point clicks have already waited for an owned popup
-                // and input settling. Do not pay a second page-load delay.
-                if (lastPoint == null || browser != null) await Task.Delay(expectChange ? 520 : 200, ct);
+                // A window handoff already waited for stable bounds and focus.
+                if (last != null && (lastPoint == null || browser != null)) await Task.Delay(expectChange ? 520 : 200, ct);
             }
             throw new InvalidOperationException("达到 12 轮上限，已停止。");
         }

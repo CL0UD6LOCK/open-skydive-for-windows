@@ -6,9 +6,11 @@ namespace OpenSkydive;
 // and a planner-supplied name cannot grant permission to send.
 internal sealed record DirectMessage(string To, string Content)
 {
-    const string Name = @"(?<to>[^，,。！!？?、：:\r\n]{1,40}?)";
+    // Keep quoted names literal, including words that could start a verb phrase.
+    const string Name = """(?<to>“[^“”\r\n]{1,40}”|「[^「」\r\n]{1,40}」|"[^"\r\n]{1,40}"|[^“”「」"，,。！!？?、：:\r\n]{1,40}?)""";
+    const string SendVerb = @"\s*(?:(?:[，,]\s*)?(?:随便|随机|随意|任意)地?\s*)?(?:发送|发|传送)";
     static readonly Regex Request = new(
-        @"(?:给|向|对着|对)\s*" + Name + @"\s*(?:发送|发|传送)\s*[:：]?\s*(?<body>.+)$" +
+        @"(?:给|向|对着|对)\s*" + Name + SendVerb + @"\s*[:：]?\s*(?<body>.+)$" +
         @"|(?:发送给|发给|发送到|发到)\s*" + Name + @"(?:[：:,，\s]+)(?<body>.+)$" +
         @"|(?:把|将)(?<body>.+?)(?:发送给|发给|发到)" + Name + @"[。！!]*$" +
         @"|\bsend\s+(?<body>.+?)\s+to\s+" + Name + @"[.!]*$",
