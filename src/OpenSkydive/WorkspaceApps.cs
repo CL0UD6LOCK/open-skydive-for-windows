@@ -32,6 +32,10 @@ internal static class WorkspaceApps
         string key;
         try { key = Requested(name, goal); }
         catch (InvalidOperationException) { return null; }
+        return Registered(key);
+    }
+    internal static string? Registered(string key)
+    {
         if (!Regex.IsMatch(key, @"^[\p{L}\p{N} _-]{2,48}$") || Native.IsBlocked(key) ||
             Regex.IsMatch(key, "setup|install|update|terminal|shell|script|unins|console", RegexOptions.IgnoreCase)) return null;
         var roots = new[] { Environment.SpecialFolder.ProgramFiles, Environment.SpecialFolder.ProgramFilesX86 }

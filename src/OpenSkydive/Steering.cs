@@ -47,7 +47,8 @@ public partial class MainWindow
         string label = stop ? "停止" : Busy || revisions.Count > 0 ? "提交补充" : "发送";
         Send.ToolTip = stop ? "停止  ·  Esc" : label + "  ·  Enter    换行  ·  Shift + Enter";
         System.Windows.Automation.AutomationProperties.SetName(Send, label);
-        Hint.Text = Busy ? "随时补充要求…" : revisions.Count > 0 ? "补充要求，或输入“继续”…" : "想让我做什么？";
+        Hint.Visibility = Goal.Text.Length == 0 ? Visibility.Visible : Visibility.Collapsed;
+        Hint.Text = failureHint ?? (Busy ? "随时补充要求…" : revisions.Count > 0 ? "补充要求，或输入“继续”…" : "想让我做什么？");
     }
 
     // Expose the target for hit testing without changing the user's placement.

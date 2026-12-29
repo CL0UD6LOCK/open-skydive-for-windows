@@ -67,6 +67,7 @@ public partial class MainWindow
         StopSpeech();
         Goal.Focus();
         Settings.Visibility = Visibility.Collapsed;
+        ClearFailure();
         Notice.Visibility = Visibility.Collapsed;
         ShowVoice(true);
         VoiceState.Text = "正在启动本机听写…";

@@ -10,6 +10,8 @@ internal static class App
         if (args is ["--measure-window", var process]) return Acceptance.MeasureWindow(process);
         if (args is ["--measure-button", var appName, var label]) return Acceptance.MeasureWindow(appName, label);
         var app = new Application();
+        if (args is ["--intent-test"]) return Acceptance.IntentTest(app);
+        if (args is ["--names-test" or "--name-launch-test"]) return Acceptance.Names(app, args[0]);
         if (args is ["--capability-test"]) return Acceptance.Capabilities(app);
         if (args is ["--routing-test"]) return Acceptance.RoutingTest();
         if (args is ["--message-test"]) return Acceptance.MessageTest(app);

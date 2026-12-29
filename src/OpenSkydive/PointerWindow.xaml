@@ -3,6 +3,9 @@
     ShowInTaskbar="False" ShowActivated="False" Focusable="False" Background="Transparent" IsHitTestVisible="False">
   <Window.Resources><ResourceDictionary Source="Compass.xaml"/></Window.Resources>
   <Canvas>
+    <Canvas.RenderTransform>
+      <ScaleTransform ScaleX="0.8" ScaleY="0.8" CenterX="25.2" CenterY="20.6"/>
+    </Canvas.RenderTransform>
     <ContentControl x:Name="Arrow" Canvas.Left="16" Canvas.Top="16" Content="{StaticResource Compass}"/>
     <Path x:Name="Pulse" Canvas.Left="16" Canvas.Top="16" Data="{StaticResource ArrowShape}" Fill="#40103196" Visibility="Hidden"/>
   </Canvas>

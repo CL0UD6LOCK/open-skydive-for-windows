@@ -122,6 +122,16 @@ internal static partial class Acceptance
                 var visual = await model.Next(goal, target, view with { Image = image }, [], ct);
                 if (visual.Actions is not [{ Op: "point", X: > 580 and < 920, Y: > 300 and < 675 }])
                     throw new InvalidOperationException("未定位蓝色区域");
+                const string open = "点击蓝色入口打开预览，成功后会进入新的详情页。如果还停在双色选择页，请换个位置试试。";
+                var preview = view with { Image = image };
+                var begin = await model.Next(open, target, preview, [], ct);
+                if (begin.Actions is not [{ Op:"point", Purpose:"open", Region:{ Length:4 } } initial])
+                    throw new Exception("未给出可重定位的目标 " + System.Text.Json.JsonSerializer.Serialize(begin));
+                var retry = await model.Next(open, target, preview with {
+                    Feedback = new ClickFeedback("open", initial.Text, [[initial.X, initial.Y]], true)
+                }, ["已点过蓝色入口，等待后控件和画面都没有变化。"], ct);
+                if (retry.Actions is not [{ Op:"point", Purpose:"open", Retry:true, X: > 580 and < 920, Y: > 300 and < 675 }])
+                    throw new Exception("未尝试重新定位 " + System.Text.Json.JsonSerializer.Serialize(retry));
                 var drag = await model.Next("在这张画布上从橙色矩形中心按住鼠标中键拖到蓝色矩形中心再松开", target, view with { Image = image }, [], ct);
                 if (drag.Actions is not [{ Op: "drag", Mouse: "middle", X: > 80 and < 420, Y: > 300 and < 675,
                     EndX: > 580 and < 920, EndY: > 300 and < 675 }])
@@ -145,7 +155,7 @@ internal static partial class Acceptance
                 if (pick.Actions is not [{ Op: "point", Chat: "send", Recipient: "文件传输助手", X: > 50 and < 325, Y: > 460 and < 860 }])
                     throw new InvalidOperationException("独立弹窗选择失败 " + System.Text.Json.JsonSerializer.Serialize(pick));
             }).GetAwaiter().GetResult();
-            File.WriteAllText("routing-test.txt", "ok=True current=True visualFirst=True requestedVision=True bluePoint=True directControl=True messageScope=True scopedSend=True smallIcon=True panelWithoutTitle=True");
+            File.WriteAllText("routing-test.txt", "ok=True current=True visualFirst=True requestedVision=True bluePoint=True reaim=True directControl=True messageScope=True scopedSend=True smallIcon=True panelWithoutTitle=True");
             return 0;
         }
         catch (Exception ex) { File.WriteAllText("routing-test.txt", ex.Message); return 1; }

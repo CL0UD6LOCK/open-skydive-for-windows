@@ -90,7 +90,8 @@
               <Grid.ColumnDefinitions><ColumnDefinition/><ColumnDefinition Width="Auto"/></Grid.ColumnDefinitions>
               <Grid Grid.Column="0" Margin="1,0,8,0" VerticalAlignment="Center">
                 <TextBox x:Name="Goal" MinHeight="28" MaxHeight="116" Padding="0,2" VerticalContentAlignment="Center" FontSize="17" Foreground="#081B35" CaretBrush="#165AEE" Background="Transparent" BorderThickness="0" TextWrapping="Wrap" VerticalScrollBarVisibility="Auto" AcceptsReturn="True" MaxLength="1800" TextChanged="GoalChanged" AutomationProperties.Name="指令或问题"/>
-                <TextBlock x:Name="Hint" FontSize="16" Margin="5,0,0,0" VerticalAlignment="Center" Foreground="#081D36" Text="想让我做什么？" IsHitTestVisible="False"/>
+                <TextBlock x:Name="Hint" FontSize="16" Margin="5,0,0,0" VerticalAlignment="Center" Foreground="#818995"
+                           TextWrapping="Wrap" TextTrimming="CharacterEllipsis" MaxHeight="76" Text="想让我做什么？" IsHitTestVisible="False"/>
               </Grid>
               <StackPanel Orientation="Horizontal" Grid.Column="1" VerticalAlignment="Center">
                 <Button x:Name="More" ToolTip="对话、设置与窗口选项" AutomationProperties.Name="更多选项" Width="32" Height="34" Padding="5" Margin="0,0,5,0" Click="More_Click">

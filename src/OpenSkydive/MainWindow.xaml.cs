@@ -38,6 +38,7 @@ public partial class MainWindow : Window
     string? interrupted;
     bool summon;
     internal string LastNotice => Notice.Text;
+    string? failureHint;
     internal int Completed { get; private set; }
     internal Target? TestCalculator { get; private set; }
     internal bool Busy => run != null;
@@ -114,10 +115,26 @@ public partial class MainWindow : Window
         run?.Cancel();
         if (!Busy) { Inform(interrupted); UpdateSend(); EndVoice(); }
     }
-    void Inform(string text, bool fail = false)
+    void ClearFailure()
+    {
+        if (failureHint == null) return;
+        failureHint = null;
+        Goal.ToolTip = null;
+        UpdateSend();
+    }
+    internal void Inform(string text, bool fail = false, string? summary = null)
     {
         Notice.Text = text;
-        Notice.Foreground = fail ? Brushes.Firebrick : Brushes.RoyalBlue;
+        if (fail)
+        {
+            Notice.Visibility = Visibility.Collapsed;
+            failureHint = summary ?? text;
+            Goal.ToolTip = text;
+            UpdateSend();
+            return;
+        }
+        ClearFailure();
+        Notice.Foreground = Brushes.RoyalBlue;
         Notice.Visibility = Visibility.Visible;
     }
     void UpdateKey(object s, RoutedEventArgs e)
@@ -185,7 +202,7 @@ public partial class MainWindow : Window
     }
     void GoalChanged(object sender, TextChangedEventArgs e)
     {
-        if (Hint != null) Hint.Visibility = Goal.Text.Length == 0 ? Visibility.Visible : Visibility.Hidden;
+        if (Goal.Text.Length != 0) ClearFailure();
         if (Goal.Text.Length == 0) spokenDraft = false;
         else if (Busy) PauseForEdit();
         UpdateSend();
@@ -227,13 +244,14 @@ public partial class MainWindow : Window
         var web = selected == null ? Destination.FromGoal(goal) : null;
         Browser? browser = null;
         if (web?.OpenOnly != true && testPlanner == null && KeyValue.Length == 0) { Settings.Visibility = Visibility.Visible; Password.Focus(); Inform("请先填写 DeepSeek API Key。", true); return; }
-        if (goal.Length == 0) { Inform("请输入要执行的任务。"); return; }
+        if (goal.Length == 0) { Inform("请输入要执行的任务。", true); return; }
         if (!Native.RegisterHotKey(hwnd, 102, 0x4000, 27))
         {
             Inform("Esc 被其他程序占用，无法启用紧急停止。请释放快捷键。", true); return;
         }
         using var cts = new CancellationTokenSource(TimeSpan.FromSeconds(120));
         run = cts; interrupted = null; Completed = 0;
+        ClearFailure();
         var watch = Stopwatch.StartNew();
         voiceTurn = Listening || spokenDraft;
         if (live && next == null) Goal.Clear();
@@ -248,10 +266,12 @@ public partial class MainWindow : Window
         AppOption? opened = null;
         bool tableTask = false;
         bool vision = AutoVision.IsChecked == true && command == null;
-        async Task<Target> Switch(string name, CancellationToken ct)
+        async Task<Target> Switch(Step change, CancellationToken ct)
         {
-            var app = WorkspaceApps.Requested(name, goal);
-            return await Resolve(app, goal, ct);
+            var decision = new Decision("operate", change.Text, Mention: change.Mention, Aliases: change.Aliases);
+            if (AppCatalog.ProductNames(goal, decision).Length > 0)
+                return await Resolve(change.Text, goal, ct, decision);
+            return await Resolve(WorkspaceApps.Requested(change.Text, goal), goal, ct);
         }
         var agent = new Agent(testPlanner ?? model, Status, vision, Switch)
             { Avoid = Avoid, Reveal = RevealPanel, SystemDrag = UseSystemMouse.IsChecked == true };
@@ -292,10 +312,14 @@ public partial class MainWindow : Window
             else if (automatic)
             {
                 Inform("正在思考…");
+                PackagedApps.Warm();
                 var options = await Task.Run(() => AppCatalog.Discover(goal, cts.Token), cts.Token);
                 var decision = await model.Decide(goal, cts.Token, options);
                 cts.Token.ThrowIfCancellationRequested();
                 agent.VisualFirst = decision.Mode == "operate" && decision.Visual;
+                if (decision.Mode == "unsupported")
+                    throw new InvalidOperationException(string.IsNullOrWhiteSpace(decision.Answer)
+                        ? "暂不支持这个操作，请换个说法。" : decision.Answer);
                 if (decision.Mode == "reply" && !string.IsNullOrWhiteSpace(decision.Answer))
                 {
                     Reply(goal, decision.Answer);
@@ -348,7 +372,7 @@ public partial class MainWindow : Window
                         opened = option;
                     }
                     else target = await Resolve(revisions.Count > 0 && previous != null && decision.App == "current"
-                        ? "last" : decision.App, goal, cts.Token);
+                        ? "last" : decision.App, goal, cts.Token, decision);
                 }
             }
             cts.Token.ThrowIfCancellationRequested();
@@ -402,7 +426,9 @@ public partial class MainWindow : Window
                 : browser != null && target != null
                 ? $"（已打开浏览器，已执行 {agent.Count} 步页面操作）"
                 : $"（已执行 {agent.Count} 步）";
-            Inform(reason + progress + agent.Progress, true);
+            var summary = agent.Progress.Length > 0 ? reason + " 部分操作可能已执行，请先核实。" :
+                agent.Count > 0 ? reason + $"（已执行 {agent.Count} 步）" : reason;
+            Inform(reason + progress + agent.Progress, true, summary);
         }
         finally
         {

@@ -1,0 +1,120 @@
+using System.Runtime.InteropServices;
+using System.Text;
+using Microsoft.Win32.SafeHandles;
+using System.Text.RegularExpressions;
+
+namespace OpenSkydive;
+
+// AppsFolder resolves the current user's localized display names. Only keep packaged
+// application IDs. Never invoke shortcuts, file paths or command lines from the folder.
+internal static class PackagedApps
+{
+    sealed record Entry(string Name, string Id);
+    static readonly object Gate = new();
+    static Task<List<Entry>>? cache;
+    static long expires;
+    static Task<List<Entry>> Index()
+    {
+        lock (Gate)
+        {
+            if (cache == null || cache.IsCompleted && (cache.IsFaulted || Environment.TickCount64 >= expires))
+            {
+                expires = Environment.TickCount64 + 60000;
+                cache = Task.Run(Read);
+            }
+            return cache;
+        }
+    }
+    internal static void Warm() => _ = Index();
+
+    static List<Entry> Read()
+    {
+        var result = new List<Entry>();
+        var type = Type.GetTypeFromProgID("Shell.Application");
+        if (type == null) return result;
+        try
+        {
+            dynamic shell = Activator.CreateInstance(type)!;
+            dynamic folder = shell.NameSpace("shell:AppsFolder");
+            if (folder == null) return result;
+            foreach (dynamic item in folder.Items())
+            {
+                string? id = item.Path;
+                if (id == null || !Regex.IsMatch(id, @"^[\w.-]+_[a-zA-Z0-9]{13}![\w.-]+$")) continue;
+                string? name = item.Name;
+                if (string.IsNullOrWhiteSpace(name) || name.Any(char.IsControl) ||
+                    Native.IsBlocked(AppCatalog.Compact(name)) ||
+                    Regex.IsMatch(name + " " + id, "terminal|powershell|console|script|password|终端|命令提示符|密码管理", RegexOptions.IgnoreCase)) continue;
+                result.Add(new(name, id));
+            }
+        }
+        catch (COMException) { /* Some desktops do not expose the virtual folder. */ }
+        return result;
+    }
+    internal static async Task<AppOption?> Find(HashSet<string> keys, CancellationToken ct)
+    {
+        var entries = await Index().WaitAsync(ct);
+        var matches = entries.Where(e => keys.Contains(AppCatalog.Compact(e.Name))).DistinctBy(e => e.Id).ToArray();
+        if (matches.Length > 1) throw new InvalidOperationException("有多个匹配的应用，请用开始菜单里的全名。");
+        if (matches.Length == 0) return null;
+        var app = matches[0];
+        return new(app.Name, "开始菜单", token => Activate(app, token));
+    }
+
+    [ComImport, Guid("2e941141-7f97-4756-ba1d-9decde894a3d"), InterfaceType(ComInterfaceType.InterfaceIsIUnknown)]
+    interface IApplicationActivationManager
+    {
+        void ActivateApplication([MarshalAs(UnmanagedType.LPWStr)] string id,
+            [MarshalAs(UnmanagedType.LPWStr)] string? args, uint flags, out int processId);
+    }
+
+    [DllImport("ole32.dll")]
+    static extern int CoAllowSetForegroundWindow([MarshalAs(UnmanagedType.IUnknown)] object activation, nint reserved);
+
+    [DllImport("kernel32.dll")]
+    static extern SafeProcessHandle OpenProcess(uint access, bool inherit, int pid);
+    [DllImport("kernel32.dll", CharSet = CharSet.Unicode, ExactSpelling = true)]
+    static extern int GetApplicationUserModelId(SafeProcessHandle process, ref uint length, StringBuilder value);
+
+    static bool OwnsWindow(Entry app, Target window)
+    {
+        using var handle = OpenProcess(0x1000, false, window.Pid);
+        if (handle.IsInvalid) return false;
+        var id = new StringBuilder(256);
+        uint length = (uint)id.Capacity;
+        return GetApplicationUserModelId(handle, ref length, id) == 0 &&
+            string.Equals(id.ToString(), app.Id, StringComparison.OrdinalIgnoreCase);
+    }
+
+    static async Task<Target> Activate(Entry app, CancellationToken ct)
+    {
+        ct.ThrowIfCancellationRequested();
+        // A single-instance app can redirect activation to an older process.
+        // Its registered identity survives a change in the launcher's PID.
+        var existing = Native.Windows().Where(t => OwnsWindow(app, t)).ToArray();
+        if (existing.Length == 1) return existing[0];
+        if (existing.FirstOrDefault(t => t.Active) is { } front) return front;
+        var activation = (IApplicationActivationManager)Activator.CreateInstance(
+            Type.GetTypeFromCLSID(new Guid("45ba127d-10a8-46ea-8ab7-56ea9078943c"), true)!)!;
+        int pid;
+        try
+        {
+            // Delegate only the caller's own foreground permission to Windows activation.
+            CoAllowSetForegroundWindow(activation, 0);
+            activation.ActivateApplication(app.Id, null, 0, out pid);
+        }
+        catch (COMException) { throw new InvalidOperationException($"Windows 无法打开 {app.Name}，请检查安装状态。"); }
+        finally { Marshal.ReleaseComObject(activation); }
+        nint previous = 0;
+        for (var attempt = 0; attempt < 80; attempt++)
+        {
+            ct.ThrowIfCancellationRequested();
+            var windows = Native.Windows().Where(t => t.Pid == pid || OwnsWindow(app, t)).ToArray();
+            var target = windows.Length == 1 ? windows[0] : windows.FirstOrDefault(t => t.Active);
+            if (target != null && target.Handle == previous && (target.Active || attempt >= 10)) return target;
+            previous = target?.Handle ?? 0;
+            await Task.Delay(125, ct);
+        }
+        throw new InvalidOperationException($"已请求打开 {app.Name}，未找到对应窗口。");
+    }
+}

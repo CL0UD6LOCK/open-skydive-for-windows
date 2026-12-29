@@ -121,6 +121,7 @@ internal static class Native
         ["tab"] = 9,
         ["backspace"] = 8,
         ["space"] = 32,
+        ["menu"] = 0x5D,
         ["left"] = 37,
         ["up"] = 38,
         ["right"] = 39,
@@ -144,7 +145,7 @@ internal static class Native
     public static void Key(string name)
     {
         var vk = Keys[name];
-        uint ext = vk >= 33 && vk <= 40 ? 1u : 0u;
+        uint ext = vk is >= 33 and <= 40 or 0x5D ? 1u : 0u;
         if (name.StartsWith("ctrl+", StringComparison.OrdinalIgnoreCase))
             Send([K(17, 0, 0), K(vk, 0, ext), K(vk, 0, ext | 2), K(17, 0, 2)]);
         else Send([K(vk, 0, ext), K(vk, 0, ext | 2)]);

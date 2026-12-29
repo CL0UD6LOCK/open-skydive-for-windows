@@ -21,7 +21,7 @@ internal static class FrameWatch
             src.CopyPixels(data, src.PixelWidth * 3, 0);
             return new(src.PixelWidth,src.PixelHeight,data);
         }
-        public bool Differs(Sample other, Step? point)
+        public bool Differs(Sample other, Step? point, bool strict = false)
         {
             if (Width != other.Width || Height != other.Height) return true;
             int x = ((Width-1)*(point?.X ?? 0)+500)/1000, y = ((Height-1)*(point?.Y ?? 0)+500)/1000;
@@ -35,13 +35,18 @@ internal static class FrameWatch
                 if (diff > 98) delta++;
                 count++;
             }
-            return delta > count * (point == null ? .16 : .12);
+            return delta > count * (strict ? point == null ? .0015 : .05 : point == null ? .16 : .12);
         }
     }
     static Sample Reference(Snapshot view) => view.LocalFrame ??
         throw new InvalidOperationException("缺少本机画面，未执行坐标操作。");
-    internal static bool Changed(Target t, Snapshot view, Step point, CancellationToken ct) =>
-        Reference(view).Differs(Sample.From(WindowImage.Frame(t,view.Bounds,Size,ct)),point);
+    internal static bool Changed(Target t, Snapshot view, Step point, CancellationToken ct)
+    {
+        var current = Sample.From(WindowImage.Frame(t,view.Bounds,Size,ct));
+        var first = Reference(view);
+        return first.Differs(current, point) || point.Adjusted && (first.Differs(current, null, true) ||
+            view.Feedback?.Tried.Any(p => first.Differs(current, point with { X = p[0], Y = p[1] }, true)) == true);
+    }
 
     internal static async Task<bool> Monitor(Target t, Snapshot view, Task<Plan> pending, CancellationToken ct)
     {

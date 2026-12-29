@@ -66,6 +66,61 @@ internal static partial class Acceptance
         }
     }
 
+    sealed class MissProbe(Step point, List<Pt> hits) : IPlanner
+    {
+        bool repeated;
+        public Task<Plan> Next(string goal, Target t, Snapshot view, List<string> history, CancellationToken ct)
+        {
+            if (view.Image == null) return Task.FromResult(new Plan([], false, NeedVision:true));
+            if (hits.Count == 0) return Task.FromResult(new Plan([point], true));
+            if (view.Feedback is not { } f || f.Tried.Length != hits.Count || f.CanRetry != (hits.Count < 3))
+                throw new Exception("落点反馈错误 " + hits.Count);
+            if (!repeated) { repeated = true; return Task.FromResult(new Plan([point], false)); }
+            // Even if a planner keeps returning the same center, the last dispatch
+            // must be blocked before the window receives a fourth click.
+            return Task.FromResult(new Plan([point with { Retry = true }], true));
+        }
+    }
+    static async Task CheckMisses(Target target, CancellationToken ct)
+    {
+        var canvas = CreateWindowExW(0, "STATIC", "Preview", 0x50000100, 16, 15, 124, 48, target.Handle, 304, 0, 0);
+        List<Pt> hits = [];
+        nint Record(nint h, uint msg, nint wp, nint lp, nuint id, nuint data)
+        {
+            if (msg == 0x201) hits.Add(new((int)lp & 65535, (int)(lp >> 16) & 65535));
+            if (msg is 0x201 or 0x202) return 0;
+            return DefSubclassProc(h, msg, wp, lp);
+        }
+        CanvasProc proc = Record;
+        if (!SetWindowSubclass(canvas, proc, 1, 0)) throw new Exception("测试区域创建失败");
+        try
+        {
+            var b = Bounds(target.Handle);
+            var r = Bounds(canvas);
+            int X(int x) => (x-b.Left)*1000/(b.Width-1);
+            int Y(int y) => (y-b.Top)*1000/(b.Height-1);
+            var first = new Step("point", Text:"打开预览", X:X(r.Center.X), Y:Y(r.Center.Y))
+                { Purpose = "open", Region = [X(r.Left),Y(r.Top),X(r.Right),Y(r.Bottom)] };
+            var agent = new Agent(new MissProbe(first, hits), _ => { }, true) { VisualFirst = true };
+            try { await agent.Run(target, "打开预览", ct); throw new Exception("未限制点击次数"); }
+            catch (InvalidOperationException ex) when (ex.Message.Contains("三个不同落点")) { }
+            if (hits.Count != 3 || hits.Distinct().Count() != 3 || agent.Count != 3 ||
+                hits.Any(p => p.X < 2 || p.Y < 2 || p.X >= r.Width - 2 || p.Y >= r.Height - 2))
+                throw new Exception("未在同一区域内更换实际落点");
+            if (PointAttempts.Eligible(first with { Text = "添加收藏" }) ||
+                PointAttempts.Eligible(first with { Chat = "send" }) || PointAttempts.Eligible(first with { Text = "付款" }))
+                throw new Exception("误允许重试副作用操作");
+            var snap = await Task.Run(() => Desktop.Inspect(target, ct, true), ct);
+            var trial = new PointAttempts(target, snap, first, "", "same");
+            var frame = snap.LocalFrame!;
+            var changed = frame with { Pixels = frame.Pixels.Select(x => (byte)(255-x)).ToArray() };
+            if (trial.Observe(target, snap with { LocalFrame = changed }, "same").CanRetry ||
+                trial.Observe(target, snap, "same").CanRetry)
+                throw new Exception("目标变化后不应再试");
+        }
+        finally { RemoveWindowSubclass(canvas, proc, 1); }
+    }
+
     // A real native toolbar inside a throwaway window. Its buttons only
     // notify this test process; the system pointer is never repositioned.
     internal static int AimTest(Application app)
@@ -92,7 +147,7 @@ internal static partial class Acceptance
             int result = 1;
             try
             {
-                using var timeout = new CancellationTokenSource(15000);
+                using var timeout = new CancellationTokenSource(25000);
                 var ct = timeout.Token;
                 var h = new WindowInteropHelper(window).Handle;
                 var target = new Target(h, Environment.ProcessId, "TestToolbar", window.Title);
@@ -136,7 +191,9 @@ internal static partial class Acceptance
                 await Task.Delay(220, ct);
                 if (hits.Count != 1 || hits[0] != right) throw new Exception("目标未收到单次点击");
                 await CheckDrag(target, pointer, ct);
-                File.WriteAllText("aim-test.txt", $"ok=True centerError=0 tipErrorMax=1 hits=1 adjacentHits=0 visualFirst=True staleBlocked=True drag=True releaseOnCancel=True primaryUnchanged={primary == Pointer()}");
+                pointer.Hide();
+                await CheckMisses(target, ct);
+                File.WriteAllText("aim-test.txt", $"ok=True centerError=0 tipErrorMax=1 hits=1 adjacentHits=0 visualFirst=True staleBlocked=True drag=True releaseOnCancel=True distinctAttempts=3 fourthBlocked=True changedBlocked=True primaryUnchanged={primary == Pointer()}");
                 result = 0;
             }
             catch (Exception ex) { File.WriteAllText("aim-test.txt", ex.Message); }

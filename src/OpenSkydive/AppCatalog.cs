@@ -11,7 +11,8 @@ internal sealed record AppOption(string Name, string Source, Func<CancellationTo
 
 internal static class AppCatalog
 {
-    static string Compact(string text) => Regex.Replace(text, @"\s+", "");
+    internal static string Compact(string text) => Regex.Replace(text.Normalize(System.Text.NormalizationForm.FormKC), @"\s+", "");
+    static bool Same(string a, string b) => Compact(a).Equals(Compact(b), StringComparison.OrdinalIgnoreCase);
     internal static bool Mentions(string goal, string name)
     {
         var key = Compact(name);
@@ -27,12 +28,62 @@ internal static class AppCatalog
         if (decision.Candidate != 0)
         {
             if (decision.Candidate < 1 || decision.Candidate > options.Count ||
-                !options[decision.Candidate - 1].Name.Equals(decision.App, StringComparison.OrdinalIgnoreCase))
+                !Same(options[decision.Candidate - 1].Name, decision.App))
                 throw new InvalidOperationException("应用编号与名称不一致，未启动。");
             return options[decision.Candidate - 1];
         }
-        var matches = options.Where(o => o.Name.Equals(decision.App, StringComparison.OrdinalIgnoreCase)).ToArray();
+        var matches = options.Where(o => Same(o.Name, decision.App)).ToArray();
         return matches.Length == 1 ? matches[0] : null;
+    }
+
+    // Anchor translations to a literal product mention in this instruction. Never
+    // pass model output to the shell or upload the installed application list.
+    internal static string[] ProductNames(string goal, Decision decision)
+    {
+        var literal = decision.Mention?.Trim();
+        if (string.IsNullOrEmpty(literal)) literal = decision.App;
+        if (decision.Mode is not ("operate" or "open") || decision.Candidate != 0 ||
+            string.IsNullOrWhiteSpace(literal) || !Mentions(goal, literal)) return [];
+        return new[] { decision.App, literal }.Concat((decision.Aliases ?? []).Take(3))
+            .Where(s => !string.IsNullOrWhiteSpace(s) && s.Length is >= 2 and <= 64 &&
+                !s.Any(char.IsControl) && s.IndexOfAny(['\\', '/', ':', '!', '"', '<', '>', '|']) < 0)
+            .Select(s => s.Trim()).Distinct(StringComparer.OrdinalIgnoreCase).ToArray();
+    }
+
+    internal static async Task<AppOption?> Alternate(string goal, Decision decision, CancellationToken ct)
+    {
+        var names = ProductNames(goal, decision);
+        if (names.Length == 0) return null;
+        // A real product name takes priority over broad or historical nicknames.
+        var primary = await LocalMatch(names.Take(1), ct);
+        return primary ?? await LocalMatch(names.Skip(1), ct);
+    }
+
+    static async Task<AppOption?> LocalMatch(IEnumerable<string> names, CancellationToken ct)
+    {
+        var keys = names.Select(Compact).ToHashSet(StringComparer.OrdinalIgnoreCase);
+        if (keys.Count == 0) return null;
+        var running = Native.Windows().Where(t => keys.Contains(Compact(t.Process))).ToList();
+        if (running.Count > 1) throw new InvalidOperationException("有多个匹配的窗口，请补充窗口标题。");
+        if (running.Count == 1)
+        {
+            var target = running[0];
+            return new(target.Process, "运行中", token =>
+            {
+                token.ThrowIfCancellationRequested();
+                return Task.FromResult(WindowChoice.Match(Native.Windows(), target)
+                    ?? throw new InvalidOperationException("原窗口已关闭，请重试。"));
+            });
+        }
+        var store = await PackagedApps.Find(keys, ct);
+        if (store != null) return store;
+        foreach (var name in names.Concat(keys))
+        {
+            ct.ThrowIfCancellationRequested();
+            if (WorkspaceApps.Registered(name) is { } path)
+                return new(name, "Windows", token => WorkspaceApps.Launch(path, token));
+        }
+        return null;
     }
 
     internal static List<AppOption> Discover(string goal, CancellationToken ct)

@@ -24,6 +24,7 @@ public partial class MainWindow
         if (Busy) return;
         EndVoice(); StopSpeech();
         turns.Clear();
+        ClearFailure();
         ClearRevisions();
         UpdateSend();
         previous = null; previousBrowser = null;
@@ -81,6 +82,7 @@ public partial class MainWindow
     {
         run?.Token.ThrowIfCancellationRequested();
         finished = true;
+        ClearFailure();
         Notice.Visibility = Visibility.Collapsed;
         Notice.Text = answer;
         Message(answer, false);
@@ -106,7 +108,7 @@ public partial class MainWindow
         }
         throw new InvalidOperationException("未找到新打开的记事本。");
     }
-    internal async Task<Target> Resolve(string name, string goal, CancellationToken ct)
+    internal async Task<Target> Resolve(string name, string goal, CancellationToken ct, Decision? decision = null)
     {
         if (string.IsNullOrWhiteSpace(name)) name = "current";
         var key = WorkspaceApps.Canonical(name.Trim()).ToLowerInvariant();
@@ -143,7 +145,7 @@ public partial class MainWindow
             && !goal.Contains("edge", StringComparison.OrdinalIgnoreCase);
         var matches = windows.Where(t => genericBrowser
             ? t.Process.ToLowerInvariant() is "msedge" or "chrome" or "firefox" or "brave"
-            : t.Process.Equals(key, StringComparison.OrdinalIgnoreCase)).ToList();
+            : AppCatalog.Compact(t.Process).Equals(AppCatalog.Compact(key), StringComparison.OrdinalIgnoreCase)).ToList();
         if (genericBrowser && matches.Count == 0) return await Browser.Launch(null, ct);
         if (key == "msedge" && matches.Count == 0 && goal.Contains("edge", StringComparison.OrdinalIgnoreCase))
             return await Browser.Launch(null, ct, preferred: BrowserKind.Edge);
@@ -157,6 +159,12 @@ public partial class MainWindow
             throw new InvalidOperationException("有多个同名窗口，无法确定目标。请在指令中加上文件名或页面标题。");
         var executable = WorkspaceApps.Installed(key, goal);
         if (executable != null) return await WorkspaceApps.Launch(executable, ct);
-        throw new InvalidOperationException("没有找到对应窗口或已注册的桌面应用。请提供更具体的应用名或窗口标题。");
+        var option = await AppCatalog.Alternate(goal, decision ?? new Decision("operate", name), ct);
+        if (option != null)
+        {
+            Inform($"正在打开 {option.Name} · {option.Source}");
+            return await option.Open(ct);
+        }
+        throw new InvalidOperationException("没找到应用，试试其他名称。");
     }
 }

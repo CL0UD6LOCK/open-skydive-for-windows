@@ -7,11 +7,19 @@ namespace OpenSkydive;
 
 internal record ControlRef(int Id, string Role, string Name, Box Rect, UI Element, bool Focused, bool Editable, string? Link = null)
 {
+    public string? Function { get; init; }
+    public string? State { get; init; }
+    internal bool EmbeddedAction { get; init; }
+    internal string? ProviderId { get; init; }
+    internal bool SearchField { get; init; }
     public object Describe(Box window) => new
     {
         id = Id,
         role = Role,
         name = Name,
+        function = Function,
+        state = State,
+        searchField = SearchField ? true : (bool?)null,
         link = Link,
         focused = Focused,
         editable = Editable,
@@ -23,6 +31,8 @@ internal record Snapshot(Box Bounds, List<ControlRef> Items, string? Image = nul
 {
     internal FrameWatch.Sample? LocalFrame { get; init; }
     internal bool InPopup { get; init; }
+    internal bool ControlsOnly { get; init; }
+    internal ClickFeedback? Feedback { get; init; }
     internal string? PopupRecipient { get; init; }
     internal IReadOnlyList<VisualButton> Buttons { get; init; } = [];
     // IDs are snapshot-local. Reject the same visible candidate even if it has
@@ -55,6 +65,22 @@ internal static class Desktop
         if (string.IsNullOrWhiteSpace(s)) return "";
         var v = s.Trim().Replace('\n', ' ').Replace('\r', ' ');
         return v[..Math.Min(72, v.Length)];
+    }
+    // A short identifier can distinguish icon-only actions and localized labels.
+    // Exclude generated IDs, paths, user input and opaque data.
+    static string? FunctionHint(string id, string name)
+    {
+        if (!System.Text.RegularExpressions.Regex.IsMatch(id, @"\A[A-Za-z][A-Za-z_ -]{2,47}\z") ||
+            id.Equals(name, StringComparison.OrdinalIgnoreCase)) return null;
+        return id.Replace('_', ' ').Replace('-', ' ');
+    }
+    static string? StateOf(UI e, bool cached)
+    {
+        object Value(AutomationProperty p) => cached ? e.GetCachedPropertyValue(p, true) : e.GetCurrentPropertyValue(p, true);
+        if (Value(TogglePattern.ToggleStateProperty) is ToggleState toggle) return toggle.ToString();
+        if (Value(SelectionItemPattern.IsSelectedProperty) is bool selected) return selected ? "Selected" : "Unselected";
+        if (Value(ExpandCollapsePattern.ExpandCollapseStateProperty) is ExpandCollapseState expanded) return expanded.ToString();
+        return null;
     }
     public static Snapshot Inspect(Target t, CancellationToken ct, bool vision = false)
     {
@@ -112,7 +138,9 @@ internal static class Desktop
         var request = new CacheRequest();
         foreach (var property in new[]{UI.NameProperty,UI.ControlTypeProperty,UI.BoundingRectangleProperty,
             UI.IsEnabledProperty,UI.IsOffscreenProperty,UI.IsPasswordProperty,UI.AutomationIdProperty,UI.ClassNameProperty,
-            UI.HasKeyboardFocusProperty,UI.IsInvokePatternAvailableProperty,ValuePattern.IsReadOnlyProperty,UI.HelpTextProperty})
+            UI.HasKeyboardFocusProperty,UI.IsInvokePatternAvailableProperty,ValuePattern.IsReadOnlyProperty,UI.HelpTextProperty,
+            TogglePattern.ToggleStateProperty,SelectionItemPattern.IsSelectedProperty,ExpandCollapsePattern.ExpandCollapseStateProperty,
+            UI.IsTogglePatternAvailableProperty})
             request.Add(property);
         List<ControlRef> list = [];
         using (request.Activate())
@@ -140,12 +168,22 @@ internal static class Desktop
                     if (role == "Document") name = editable ? "文档编辑区" : "网页";
                     if (role == "Edit" && (name.Length > 36 || name.Contains('@'))) name = "输入框";
                     if (name.Length == 0) name = Short(c.AutomationId);
-                    if (page != null && role == "Edit" && editable &&
-                        System.Text.RegularExpressions.Regex.IsMatch($"{c.ClassName} {c.AutomationId} {c.HelpText}", @"(?i)(?:^|[^a-z])search(?:box|input|field)?(?:$|[^a-z])|搜索|检索"))
+                    var searchField = role == "Edit" && editable &&
+                        System.Text.RegularExpressions.Regex.IsMatch($"{c.ClassName} {c.AutomationId} {c.HelpText} {name}", @"(?i)(?:^|[^a-z])search(?:box|input|field)?(?:$|[^a-z])|搜索|检索|搜尋");
+                    if (searchField && !name.Contains("搜索"))
                         name = name.Length == 0 ? "搜索框" : Short("搜索框 " + name);
                     if (c.AutomationId is "Close" or "Minimize" or "Maximize" or "Restore" or "SystemMenuBar") continue;
                     var link = page != null && role == "Hyperlink" ? Browser.Locator(e) : null;
-                    list.Add(new(0, role, name, b, e, c.HasKeyboardFocus, editable, link));
+                    var hint = page == null && !browser && !editable ? FunctionHint(c.AutomationId, name) : null;
+                    list.Add(new(0, role, name, b, e, c.HasKeyboardFocus, editable, link)
+                    {
+                        Function = hint, SearchField = searchField,
+                        State = editable ? null : StateOf(e, true),
+                        ProviderId = c.AutomationId,
+                        EmbeddedAction = page == null && !browser && (role is "Button" or "CheckBox") &&
+                            !string.IsNullOrWhiteSpace(c.AutomationId) && (e.GetCachedPropertyValue(UI.IsInvokePatternAvailableProperty) is true ||
+                                e.GetCachedPropertyValue(UI.IsTogglePatternAvailableProperty) is true)
+                    });
                 }
                 catch (ElementNotAvailableException) { }
             }
@@ -202,6 +240,22 @@ internal static class Desktop
         var under = UI.FromPoint(new Point(p.X, p.Y));
         if (under == null || under.Current.IsPassword) return false;
         if (Related(under, item.Element)) return true;
+        // An embedded UIA fragment can report only its host pane at every pixel.
+        // Accept only a proven ancestor through a nested window, never a sibling
+        // overlay. ActAt uses the exact provider's Invoke, never a pixel click.
+        if (item.EmbeddedAction && under.Current.ControlType == ControlType.Pane)
+        {
+            bool nested = false;
+            var walker = TreeWalker.RawViewWalker;
+            var parent = walker.GetParent(item.Element);
+            for (var depth = 0; parent != null && depth < 24; depth++, parent = walker.GetParent(parent))
+            {
+                if (Automation.Compare(parent, under))
+                    return nested && item.Element.Current.AutomationId == item.ProviderId &&
+                        (Short(item.Element.Current.Name) is { Length: > 0 } label ? label : Short(item.ProviderId)) == item.Name;
+                nested |= parent.Current.ControlType == ControlType.Window;
+            }
+        }
         // A provider returning only its container is inconclusive, not proof of an overlay.
         covered = !Related(item.Element, under);
         return false;
@@ -250,6 +304,8 @@ internal static class Desktop
     {
         CheckPoint(t, item, point, ct);
         var e = item.Element;
+        if (item.State != null && StateOf(e, false) != item.State)
+            throw new TargetUnavailableException("控件状态已改变，需要重新观察。");
         if (item.Editable)
         {
             commit(); e.SetFocus();
@@ -264,6 +320,7 @@ internal static class Desktop
         {
             commit(); ((TogglePattern)pattern).Toggle(); return;
         }
+        if (item.EmbeddedAction) throw new TargetUnavailableException("按钮的操作接口已改变，未点击。");
         if (e.TryGetCurrentPattern(SelectionItemPattern.Pattern, out pattern))
         {
             commit(); ((SelectionItemPattern)pattern).Select(); return;
@@ -273,6 +330,13 @@ internal static class Desktop
             commit(); ((ExpandCollapsePattern)pattern).Expand(); return;
         }
         throw new TargetUnavailableException("这个控件不支持独立点按。已保留主鼠标位置。");
+    }
+    internal static void CheckMenuFocus(Target t, ControlRef item, CancellationToken ct)
+    {
+        var actual = CheckKeyboard(t, null, ct);
+        if (item.Editable || !item.Focused || !Automation.Compare(actual, item.Element) ||
+            !CurrentBox(item).Contains(item.Rect.Center) || !Hit(t.Handle, item.Rect.Center))
+            throw new TargetUnavailableException("当前项目焦点已改变，未打开菜单。");
     }
     public static UI CheckKeyboard(Target t, ControlRef? item, CancellationToken ct, UI? verified = null)
     {
