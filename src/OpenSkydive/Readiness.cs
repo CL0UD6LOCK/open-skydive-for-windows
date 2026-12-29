@@ -1,0 +1,87 @@
+using System.Diagnostics;
+using System.Windows.Automation;
+using static OpenSkydive.Native;
+
+namespace OpenSkydive;
+
+internal sealed partial class Agent
+{
+    internal int WaitBudgetMs { get; init; } = 30000;
+    long waitStarted;
+    int waitCount;
+    void MadeProgress()
+    {
+        waitStarted = 0;
+        waitCount = 0;
+    }
+
+    static bool JustStarted(Target target)
+    {
+        if (target.Pid == Environment.ProcessId) return false;
+        try
+        {
+            using var process = Process.GetProcessById(target.Pid);
+            return DateTime.Now - process.StartTime < TimeSpan.FromSeconds(10);
+        }
+        catch (Exception e) when (e is ArgumentException or InvalidOperationException or System.ComponentModel.Win32Exception)
+        {
+            return false;
+        }
+    }
+
+    // Poll locally while the provider is loading. Idle polls spend neither an
+    // action nor a model request. A visual sample is only taken when the prior
+    // observation already passed the screenshot checks.
+    async Task<bool> WaitForUi(Target t, Browser? browser, Snapshot start, CancellationToken ct,
+        bool startup = false, int graceMs = 0)
+    {
+        t.Guard(ct);
+        long now = Environment.TickCount64;
+        if (!startup && graceMs == 0)
+        {
+            if (waitCount++ == 0) waitStarted = now;
+            if (now - waitStarted >= WaitBudgetMs || waitCount > 14)
+                throw new InvalidOperationException("等待应用响应超时，已保留当前进度，未重复操作。");
+        }
+        var duration = startup ? 2500 : graceMs > 0 ? graceMs : Math.Min(6000, 900 << Math.Min(3, waitCount - 1));
+        var deadline = now + duration;
+        if (waitCount > 0) deadline = Math.Min(deadline, waitStarted + WaitBudgetMs);
+        var previous = start;
+        var frame = start.LocalFrame;
+        long stableSince = now;
+        bool changed = false;
+        int polls = 0;
+        status(startup ? "正在等应用启动完成…" : "正在等界面响应，不会重复点击…");
+        while (Environment.TickCount64 < deadline)
+        {
+            await Task.Delay((int)Math.Clamp(deadline - Environment.TickCount64, 1, Math.Min(500, 145 + polls++ * 55)), ct);
+            t.Guard(ct);
+            if (Bounds(t.Handle) != start.Bounds) return true;
+            Snapshot current;
+            try
+            {
+                current = browser == null ? await Controls.Observe(t, autoVision, status, ct) :
+                    await Read(() => browser.Inspect(t, ct, false, false), ct);
+            }
+            catch (ElementNotAvailableException) { changed = true; stableSince = Environment.TickCount64; continue; }
+            if (current.Bounds != start.Bounds || current.Location != start.Location) return true;
+            bool evolving = current.Loading != previous.Loading || Signature(current) != Signature(previous);
+            if (frame != null && !current.Loading)
+            {
+                var next = await FrameWatch.ReadLocal(t, current.Bounds, ct);
+                evolving |= frame.Differs(next, null, true);
+                frame = next;
+            }
+            t.Guard(ct);
+            previous = current;
+            now = Environment.TickCount64;
+            if (evolving || current.Loading)
+            {
+                stableSince = now;
+                changed |= evolving;
+            }
+            else if ((startup || changed) && now - stableSince >= (startup ? 450 : 180)) break;
+        }
+        return changed;
+    }
+}

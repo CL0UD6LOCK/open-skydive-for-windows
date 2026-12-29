@@ -4,7 +4,7 @@ using static OpenSkydive.Native;
 
 namespace OpenSkydive;
 
-internal sealed class Agent(IPlanner planner, Action<string> status, bool autoVision = false, Func<Step, CancellationToken, Task<Target>>? resolve = null)
+internal sealed partial class Agent(IPlanner planner, Action<string> status, bool autoVision = false, Func<Step, CancellationToken, Task<Target>>? resolve = null)
 {
     static readonly Regex Sensitive = new("发送|发布|提交|删除|清空|移除|覆盖|替换|确认订单|付款|支付|购买|下单|登录|授权|安装|上传|共享|转账|保存|注销|退出|关闭|格式化|启用宏|启用内容|运行脚本|永久|取消订阅|\\b(send|post|submit|delete|discard|pay|buy|purchase|upload|publish|sign in|install|save|remove|erase|share|close|reset|overwrite|replace|enable content|run script)\\b",
         RegexOptions.IgnoreCase | RegexOptions.CultureInvariant);

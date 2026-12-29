@@ -32,6 +32,7 @@ internal record Snapshot(Box Bounds, List<ControlRef> Items, string? Image = nul
     internal FrameWatch.Sample? LocalFrame { get; init; }
     internal bool InPopup { get; init; }
     internal bool ControlsOnly { get; init; }
+    internal bool Loading { get; init; }
     internal ClickFeedback? Feedback { get; init; }
     internal string? PopupRecipient { get; init; }
     internal IReadOnlyList<VisualButton> Buttons { get; init; } = [];
@@ -58,7 +59,7 @@ internal static class Desktop
 {
     static readonly ControlType[] Roles = [ControlType.Button,ControlType.Edit,ControlType.Document,
         ControlType.CheckBox,ControlType.ComboBox,ControlType.ListItem,ControlType.RadioButton,ControlType.Hyperlink,
-        ControlType.MenuItem,ControlType.TabItem,ControlType.TreeItem,ControlType.SplitButton,ControlType.DataItem,ControlType.HeaderItem,ControlType.Custom];
+        ControlType.MenuItem,ControlType.TabItem,ControlType.TreeItem,ControlType.SplitButton,ControlType.DataItem,ControlType.HeaderItem,ControlType.Custom,ControlType.ProgressBar];
     static Box ToBox(Rect r) => new((int)Math.Ceiling(r.Left), (int)Math.Ceiling(r.Top), (int)Math.Floor(r.Right), (int)Math.Floor(r.Bottom));
     static string Short(string? s)
     {
@@ -143,6 +144,7 @@ internal static class Desktop
             UI.IsTogglePatternAvailableProperty})
             request.Add(property);
         List<ControlRef> list = [];
+        bool loading = false;
         using (request.Activate())
         {
             var filter = new OrCondition(Roles.Select(role => (System.Windows.Automation.Condition)new PropertyCondition(UI.ControlTypeProperty, role)).ToArray());
@@ -154,6 +156,14 @@ internal static class Desktop
                     var c = e.Cached;
                     if (c.IsOffscreen || c.BoundingRectangle.IsEmpty) continue;
                     if (vision && c.IsPassword) throw new InvalidOperationException("检测到密码框，未发送截图。");
+                    if (c.ControlType == ControlType.ProgressBar)
+                    {
+                        // Playback timelines and volume meters are not loading indicators.
+                        if (System.Text.RegularExpressions.Regex.IsMatch($"{c.Name} {c.AutomationId} {c.ClassName}",
+                            @"(?i)加载中|正在加载|正在启动|载入中|正在载入|載入中|loading|please wait|progressring|busyindicator"))
+                            loading = true;
+                        continue;
+                    }
                     if (!c.IsEnabled || c.IsPassword) continue;
                     var b = ToBox(c.BoundingRectangle);
                     b = new Box(Math.Max(bounds.Left, b.Left), Math.Max(bounds.Top, b.Top),
@@ -192,7 +202,7 @@ internal static class Desktop
         var items = list.OrderByDescending(i => i.Focused).ThenByDescending(i => i.Editable)
             .ThenBy(i => i.Role == "TabItem")
             .Take(180).Select((c, i) => c with { Id = i + 1 }).ToList();
-        return new(bounds, items);
+        return new(bounds, items) { Loading = loading };
     }
     // Local verification only. Never include existing field contents in the planner request.
     public static string? ReadText(ControlRef item)

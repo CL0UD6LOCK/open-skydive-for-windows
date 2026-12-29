@@ -40,6 +40,9 @@ internal static class FrameWatch
     }
     static Sample Reference(Snapshot view) => view.LocalFrame ??
         throw new InvalidOperationException("缺少本机画面，未执行坐标操作。");
+    internal static Task<Sample> ReadLocal(Target t, Native.Box bounds, CancellationToken ct) =>
+        Task.Run(() => Sample.From(WindowImage.Frame(t, bounds, Size, ct)), ct)
+            .WaitAsync(TimeSpan.FromSeconds(3), ct);
     internal static bool Changed(Target t, Snapshot view, Step point, CancellationToken ct)
     {
         var current = Sample.From(WindowImage.Frame(t,view.Bounds,Size,ct));
