@@ -90,6 +90,137 @@ internal static class WindowImage
             throw new InvalidOperationException("落点不在窗口内容区。");
         return p;
     }
+    internal static async Task Drag(Target target, Box box, Pt start, Pt end, bool middle,
+        PointerWindow pointer, CancellationToken ct, bool system = false)
+    {
+        var h = WindowFromPoint(start);
+        if (!system) CheckMouseSource(h);
+        var mask = middle ? 0x10 : 1;
+        nint Pack(Pt p)
+        {
+            target.Guard(ct);
+            if (Bounds(target.Handle) != box || WindowFromPoint(p) != h || GetAncestor(h, 2) != target.Handle)
+                throw new InvalidOperationException("拖动区域被遮挡或窗口已改变。");
+            ClientPoint(target.Handle, p);
+            var local = ClientPoint(h, p);
+            return (nint)((local.Y << 16) | (local.X & 65535));
+        }
+        void Send(int msg, int flags, nint point)
+        {
+            if (!PostMessageW(h, (uint)msg, flags, point)) throw new InvalidOperationException("应用拒绝拖动消息。");
+        }
+        var count = Math.Clamp((int)(double.Hypot(end.X - start.X, end.Y - start.Y) / 10), 14, 80);
+        var path = Enumerable.Range(1, count).Select(i => new Pt(
+            start.X + (end.X - start.X) * i / count, start.Y + (end.Y - start.Y) * i / count)).ToArray();
+        foreach (var p in path) Pack(p);
+        if (system)
+        {
+            await SystemPath(target, box, h, start, path, middle, pointer, ct);
+            return;
+        }
+        var last = Pack(start);
+        Send(0x200, 0, last);
+        await Task.Delay(55, ct);
+        Send(middle ? 0x207 : 0x201, mask, Pack(start));
+        try
+        {
+            foreach (var p in path)
+            {
+                await Task.Delay(14, ct);
+                last = Pack(p);
+                pointer.Place(p);
+                Send(0x200, mask, last);
+            }
+        }
+        finally
+        {
+            // Release only the original recipient, even on cancellation.
+            if (Pid(h) == target.Pid && GetAncestor(h, 2) == target.Handle)
+                Send(middle ? 0x208 : 0x202, 0, last);
+        }
+    }
+
+    static async Task SystemPath(Target target, Box box, nint h, Pt start, Pt[] path, bool middle,
+        PointerWindow pointer, CancellationToken ct)
+    {
+        var original = Pointer();
+        var expected = original;
+        bool pressed = false;
+        void Check(Pt next)
+        {
+            ct.ThrowIfCancellationRequested();
+            if (Held(27) || ModifierHeld() || Held(2) || Held(middle ? 1 : 4) ||
+                Held(middle ? 4 : 1) != pressed || Pointer() != expected)
+                throw new InvalidOperationException("检测到鼠标或键盘输入，已中断拖动。");
+            if (!target.Active || Bounds(target.Handle) != box || WindowFromPoint(next) != h ||
+                GetAncestor(h, 2) != target.Handle)
+                throw new InvalidOperationException("拖动目标已改变，已停止。");
+        }
+        try
+        {
+            Check(start);
+            MouseInput(1, start);
+            expected = start;
+            await Task.Delay(90, ct);
+            Check(start);
+            MouseInput(middle ? 0x20u : 2u);
+            pressed = true;
+            await Task.Delay(40, ct);
+            foreach (var p in path)
+            {
+                Check(p);
+                MouseInput(1, p);
+                expected = p;
+                pointer.Place(p);
+                await Task.Delay(16, ct);
+            }
+        }
+        finally
+        {
+            if (pressed)
+            {
+                MouseInput(middle ? 0x40u : 4u);
+                // Give the receiving viewport time to release cursor capture.
+                await Task.Delay(95);
+            }
+            if (Pointer() == expected && target.Active && !Held(1) && !Held(2) && !Held(4))
+                MouseInput(1, original);
+        }
+    }
+
+    internal static async Task CanvasKey(Target target, Box box, string key, Pt? hover, CancellationToken ct)
+    {
+        var original = Pointer();
+        try
+        {
+            if (hover is Pt pt)
+            {
+                target.Guard(ct);
+                if (!Hit(target.Handle, pt) || Held(4)) throw new InvalidOperationException("视口被遮挡，未按键。");
+                ClientPoint(target.Handle, pt);
+                MouseInput(1, pt);
+                await Task.Delay(130, ct);
+            }
+            await Task.Run(() =>
+            {
+                var focus = Desktop.CheckKeyboard(target, null, ct);
+                if (focus.Current.ControlType == System.Windows.Automation.ControlType.Edit ||
+                    focus.Current.ControlType == System.Windows.Automation.ControlType.Document)
+                    throw new InvalidOperationException("焦点在编辑区，未发送画布快捷键。");
+            }, ct).WaitAsync(TimeSpan.FromSeconds(2), ct);
+            target.Guard(ct);
+            if (Bounds(target.Handle) != box || Pointer() != (hover ?? original) || Held(4))
+                throw new InvalidOperationException("鼠标或窗口位置已变化，未发送快捷键。");
+            Key(key);
+            await Task.Delay(120, ct);
+        }
+        finally
+        {
+            if (hover is Pt pt && Pointer() == pt && target.Active && !Held(1) && !Held(2) && !Held(4))
+                MouseInput(1, original);
+        }
+    }
+
     internal static void Click(Target t, Box bounds, Pt p, CancellationToken ct, string? expectedButton = null, Action? commit = null)
     {
         var label = Desktop.CheckPixel(t, p, ct);

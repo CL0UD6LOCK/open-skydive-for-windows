@@ -48,22 +48,6 @@ internal static class VisionPreference
 // Window titles are evidence for the local resolver, never instructions to the model.
 internal static class WindowChoice
 {
-    // Only bypass routing for an explicit launch and an exact, unique match.
-    // Web navigation and structured workbook/calculator tasks keep their routes.
-    internal static Target? Direct(string goal, Func<List<Target>> windows)
-    {
-        var match = Regex.Match(goal, @"^(?:请|帮我)?打开\s*(?<name>[\p{L}\p{N} _-]{2,32})[，,、。]\s*\S");
-        if (!match.Success || Regex.IsMatch(goal, "为什么|怎么|能不能|可不可以|是否|不要打开|[?？]")) return null;
-        var name = match.Groups["name"].Value.Trim();
-        if (name.Length < 2) return null;
-        var candidates = windows().Where(w => w.Title.Equals(name, StringComparison.OrdinalIgnoreCase) ||
-            w.Process.Equals(name, StringComparison.OrdinalIgnoreCase)).Take(2).ToList();
-        if (candidates.Count != 1) return null;
-        var t = candidates[0];
-        if (Native.IsBlocked(t.Process) || Calculator.Candidate(t) ||
-            t.Process.ToLowerInvariant() is "excel" or "msedge" or "chrome" or "firefox" or "brave") return null;
-        return t;
-    }
 
     internal static Target? Match(IEnumerable<Target> windows, Target? hint) =>
         hint == null ? null : windows.FirstOrDefault(w => w.Handle == hint.Handle && w.Pid == hint.Pid &&

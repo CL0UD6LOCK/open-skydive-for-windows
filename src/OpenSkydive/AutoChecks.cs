@@ -65,13 +65,16 @@ internal static partial class Acceptance
     {
         try
         {
-            var targetApp = new Target(10, 11, "SampleApp", "示例应用");
-            if (WindowChoice.Direct("打开示例应用，点击第一个按钮", () => [targetApp]) != targetApp ||
-                WindowChoice.Direct("打开示例应用，点击按钮", () => [targetApp, targetApp with { Handle = 42 }]) != null ||
-                WindowChoice.Direct("打开示例应用，怎么点击？", () => [targetApp]) != null ||
-                WindowChoice.Direct("打开示例应用，点击按钮", () => [targetApp with { Process = "msedge" }]) != null ||
-                WindowChoice.Direct("打开Excel，创建一个表格", () => [targetApp with { Process = "EXCEL" }]) != null)
-                throw new InvalidOperationException("本地窗口直达判断有误");
+            AppOption[] candidates = [new("示例应用", "Windows", _ => throw new Exception("unexpected launch"))];
+            if (AppCatalog.Select(candidates, new Decision("reply", "示例应用")) != null ||
+                AppCatalog.Select(candidates, new Decision("operate", "示例应用", Candidate: 1)) != candidates[0])
+                throw new InvalidOperationException("候选应用选择错误");
+            try
+            {
+                AppCatalog.Select(candidates, new Decision("open", "其他应用", Candidate: 1));
+                throw new Exception("应用编号与名称不符时未拒绝");
+            }
+            catch (InvalidOperationException) { }
             LegacyCheck.CheckState(0);
             try { LegacyCheck.CheckState(0x20000004); throw new InvalidOperationException("未识别受保护状态"); }
             catch (InvalidOperationException ex) when (ex.Message.Contains("检测到密码框")) { }
@@ -128,6 +131,10 @@ internal static partial class Acceptance
                 var visual = await model.Next(goal, target, view with { Image = image }, [], ct);
                 if (visual.Actions is not [{ Op: "point", X: > 580 and < 920, Y: > 300 and < 675 }])
                     throw new InvalidOperationException("未定位蓝色区域");
+                var drag = await model.Next("在这张画布上从橙色矩形中心按住鼠标中键拖到蓝色矩形中心再松开", target, view with { Image = image }, [], ct);
+                if (drag.Actions is not [{ Op: "drag", Mouse: "middle", X: > 80 and < 420, Y: > 300 and < 675,
+                    EndX: > 580 and < 920, EndY: > 300 and < 675 }])
+                    throw new InvalidOperationException("画布拖动规划错误 " + System.Text.Json.JsonSerializer.Serialize(drag));
                 var direct = await model.Next("点击帮助按钮", target, view, [], ct);
                 if (direct.NeedVision || direct.Actions is not [{ Op: "click", Id: 1 }]) throw new InvalidOperationException("标准按钮未直接操作");
                 var smile = new VisualButton("表情", new Box(209, 326, 247, 364));

@@ -11,6 +11,47 @@ internal static partial class Acceptance
     [DllImport("user32.dll", CharSet = CharSet.Unicode)]
     static extern nint CreateWindowExW(uint ex, string cls, string name, uint style, int x, int y,
         int width, int height, nint parent, nint id, nint instance, nint data);
+    delegate nint CanvasProc(nint hwnd, uint msg, nint wp, nint lp, nuint id, nuint data);
+    [DllImport("comctl32.dll")] static extern bool SetWindowSubclass(nint hwnd, CanvasProc proc, nuint id, nuint data);
+    [DllImport("comctl32.dll")] static extern bool RemoveWindowSubclass(nint hwnd, CanvasProc proc, nuint id);
+    [DllImport("comctl32.dll")] static extern nint DefSubclassProc(nint hwnd, uint msg, nint wp, nint lp);
+
+    static async Task CheckDrag(Target target, PointerWindow pointer, CancellationToken ct)
+    {
+        var canvas = CreateWindowExW(0, "STATIC", "", 0x50000100, 60, 138, 285, 46, target.Handle, 303, 0, 0);
+        int down = 0, up = 0, moves = 0, x = 0;
+        using var interrupt = CancellationTokenSource.CreateLinkedTokenSource(ct);
+        nint Draw(nint h, uint msg, nint wp, nint lp, nuint id, nuint data)
+        {
+            if (msg is 0x201 or 0x207) down++;
+            if (msg == 0x200 && wp is 1 or 16)
+            {
+                moves++;
+                x = (int)lp & 65535;
+                if (down == 2) interrupt.Cancel();
+            }
+            if (msg is 0x202 or 0x208) up++;
+            return DefSubclassProc(h, msg, wp, lp);
+        }
+        CanvasProc proc = Draw;
+        if (!SetWindowSubclass(canvas, proc, 1, 0)) throw new Exception("未创建测试画布");
+        try
+        {
+            var bounds = Bounds(target.Handle);
+            var rect = Bounds(canvas);
+            var start = new Pt(rect.Left + 12, rect.Center.Y);
+            var end = new Pt(rect.Left + 214, rect.Center.Y);
+            await pointer.Move(start, bounds, ct);
+            await WindowImage.Drag(target, bounds, start, end, true, pointer, ct);
+            await Task.Delay(90, ct);
+            if (down != 1 || up != 1 || x != 214 || moves < 10) throw new Exception($"中键拖动失败 {down}/{up} x={x} moves={moves}");
+            try { await WindowImage.Drag(target, bounds, end, start, false, pointer, interrupt.Token); }
+            catch (OperationCanceledException) when (interrupt.IsCancellationRequested) { }
+            await Task.Delay(90, ct);
+            if (down != 2 || up != 2 || x == 12) throw new Exception("取消拖动时未松开按键");
+        }
+        finally { RemoveWindowSubclass(canvas, proc, 1); }
+    }
 
     // A real native toolbar inside a throwaway window. Its buttons only
     // notify this test process; the system pointer is never repositioned.
@@ -71,7 +112,8 @@ internal static partial class Acceptance
                 await Task.Run(() => WindowImage.Click(target, box, p, ct, "表情"), ct);
                 await Task.Delay(220, ct);
                 if (hits.Count != 1 || hits[0] != right) throw new Exception("目标未收到单次点击");
-                File.WriteAllText("aim-test.txt", $"ok=True centerError=0 tipErrorMax=1 hits=1 adjacentHits=0 primaryUnchanged={primary == Pointer()}");
+                await CheckDrag(target, pointer, ct);
+                File.WriteAllText("aim-test.txt", $"ok=True centerError=0 tipErrorMax=1 hits=1 adjacentHits=0 drag=True releaseOnCancel=True primaryUnchanged={primary == Pointer()}");
                 result = 0;
             }
             catch (Exception ex) { File.WriteAllText("aim-test.txt", ex.Message); }

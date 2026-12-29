@@ -64,6 +64,8 @@
             <PasswordBox x:Name="Password" Padding="8,5" BorderBrush="#CBD7EE" MaxLength="256" PasswordChanged="UpdateKey"/>
             <TextBlock x:Name="KeyHint" Margin="0,5,0,10" FontSize="11" Foreground="#536B89" TextWrapping="Wrap"/>
             <CheckBox x:Name="AutoVision" Content="控件不足时自动看图" FontSize="13" Margin="0,1,0,8" IsChecked="True"/>
+            <CheckBox x:Name="UseSystemMouse" Content="系统鼠标兼容模式 · 画布拖动和快捷键定位" FontSize="13" Margin="0,1,0,8"
+                ToolTip="临时移动主鼠标，正常结束后归位。手动移动或按 Esc 会打断。"/>
             <CheckBox x:Name="ReadAloud" Content="朗读语音提问的回复" IsChecked="True" FontSize="13"/>
             <TextBlock Margin="0,6,0,0" Text="听写在本机完成。DeepSeek 会收到近期对话及操作所需的控件信息。自动视觉仅在需要时发送目标窗口截图，可能包含私人信息。" TextWrapping="Wrap" Foreground="#536B89" FontSize="11"/>
             <TextBlock x:Name="Shortcut" Text="Ctrl + Alt + Space  唤出或收起     ·     Esc  停止" Margin="0,10,0,0" FontSize="12" Foreground="#315EAD"/>

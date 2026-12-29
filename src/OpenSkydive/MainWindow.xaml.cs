@@ -44,6 +44,7 @@ public partial class MainWindow : Window
     public MainWindow()
     {
         InitializeComponent();
+        Goal.PreviewMouseLeftButtonDown += (_, _) => PauseForEdit();
         AutoVision.IsChecked = VisionPreference.Enabled;
         UpdateVisionMode();
         AutoVision.Click += (_, _) =>
@@ -90,7 +91,8 @@ public partial class MainWindow : Window
     {
         if (msg == 0x0006 && (id.ToInt64() & 0xffff) != 0 && lp != 0) RememberForeground(lp);
         if (msg != 0x312) return 0;
-        if (id == 102 || id == 101 && Busy) { Stop(); handled = true; }
+        if (id == 102) { Stop(); handled = true; }
+        else if (id == 101 && Busy) { PauseForEdit(); Summon(); handled = true; }
         else if (id == 101)
         {
             if (IsActive && IsVisible) WindowState = WindowState.Minimized;
@@ -104,7 +106,13 @@ public partial class MainWindow : Window
         return 0;
     }
     void Summon() { Show(); WindowState = WindowState.Normal; Activate(); Goal.Focus(); }
-    void Stop() { interrupted = "已停止。已执行的操作不会自动撤回。"; run?.Cancel(); }
+    void Stop()
+    {
+        ClearRevisions();
+        interrupted = "已停止。已执行的操作不会自动撤回。";
+        run?.Cancel();
+        if (!Busy) { RestorePosition(); Inform(interrupted); UpdateSend(); EndVoice(); }
+    }
     void Inform(string text, bool fail = false)
     {
         Notice.Text = text;
@@ -159,7 +167,7 @@ public partial class MainWindow : Window
         if (e.Key == Key.Escape)
         {
             e.Handled = true;
-            if (Busy) Stop();
+            if (Busy || revisions.Count != 0) Stop();
             else if (speaker != null) StopSpeech();
             else if (Listening || startingVoice) EndVoice();
             else if (Tools.IsVisible) Tools.Visibility = Visibility.Collapsed;
@@ -177,15 +185,15 @@ public partial class MainWindow : Window
     {
         if (Hint != null) Hint.Visibility = Goal.Text.Length == 0 ? Visibility.Visible : Visibility.Hidden;
         if (Goal.Text.Length == 0) spokenDraft = false;
+        else if (Busy) PauseForEdit();
+        UpdateSend();
     }
     void Running(bool busy)
     {
-        Goal.IsReadOnly = busy;
-        Mic.IsEnabled = AutoVision.IsEnabled = !busy;
-        Up.Visibility = busy ? Visibility.Collapsed : Visibility.Visible;
-        StopMark.Visibility = busy ? Visibility.Visible : Visibility.Collapsed;
-        Send.ToolTip = busy ? "停止  ·  Esc" : "发送  ·  Enter    换行  ·  Shift + Enter";
-        System.Windows.Automation.AutomationProperties.SetName(Send, busy ? "停止" : "发送");
+        Goal.IsReadOnly = busy && !live;
+        Mic.IsEnabled = !busy || live;
+        AutoVision.IsEnabled = !busy;
+        UpdateSend();
     }
     // Acceptance tests supply their own synthetic target. Interactive runs always resolve it.
     internal void SelectTarget(Target t) => fixtureTarget = t;
@@ -196,13 +204,30 @@ public partial class MainWindow : Window
             dialog.PlaceOver(Native.Bounds(currentTask.Handle));
         return dialog.Ask(ct);
     }
-    async void Run_Click(object s, RoutedEventArgs e) { if (Busy) Stop(); else await Start(); }
-    internal async Task Start(string? command = null, IPlanner? testPlanner = null, Uri? webFixture = null)
+    async void Run_Click(object s, RoutedEventArgs e)
+    {
+        if (!Busy) { await Start(); return; }
+        if (string.IsNullOrWhiteSpace(Goal.Text)) { Stop(); return; }
+        SubmitUpdate(Goal.Text);
+        Goal.Clear();
+    }
+    internal async Task Start(string? command = null, IPlanner? testPlanner = null, Uri? webFixture = null, bool interactive = false)
     {
         if (Busy || startingVoice) return;
+        live = command == null || interactive;
+        do
+        {
+            var next = queued;
+            queued = null;
+            editing = finished = false;
+            await Segment(command, testPlanner, webFixture, next);
+        } while (queued != null && IsLoaded);
+    }
+    async Task Segment(string? command, IPlanner? testPlanner, Uri? webFixture, string? next)
+    {
         StopSpeech();
-        if (command != null) Goal.Text = command;
-        var goal = Goal.Text.Trim();
+        if (command != null && next == null) Goal.Text = command;
+        var goal = next ?? Goal.Text.Trim();
         var selected = command == null ? null : fixtureTarget;
         var web = selected == null ? Destination.FromGoal(goal) : null;
         Browser? browser = null;
@@ -216,11 +241,16 @@ public partial class MainWindow : Window
         run = cts; interrupted = null; Completed = 0;
         var watch = Stopwatch.StartNew();
         voiceTurn = Listening || spokenDraft;
-        correction = null;
+        if (live && next == null) Goal.Clear();
         var hud = activeHud = new Hud();
-        void Status(string message) => hud.Status(Listening ? "听取中  ·  " + message : message);
-        var model = new DeepSeek(KeyValue, turns, s => { if (IsVisible) Inform(s); else hud.Status(s); });
+        void Status(string message)
+        {
+            if (live && IsVisible) { if (!editing) Inform(message); }
+            else hud.Status(Listening ? "听取中  ·  " + message : message);
+        }
+        var model = new DeepSeek(KeyValue, turns, Status, revisions: revisions.ToArray());
         var target = selected;
+        AppOption? opened = null;
         bool tableTask = false;
         bool vision = AutoVision.IsChecked == true && command == null;
         async Task<Target> Switch(string name, CancellationToken ct)
@@ -230,23 +260,25 @@ public partial class MainWindow : Window
             currentTask = next;
             return next;
         }
-        var agent = new Agent(testPlanner ?? model, Status, Approve, vision, Switch);
+        var agent = new Agent(testPlanner ?? model, Status, Approve, vision, Switch)
+            { Avoid = Avoid, SystemDrag = UseSystemMouse.IsChecked == true };
         var monitor = new DispatcherTimer { Interval = TimeSpan.FromMilliseconds(50) };
         monitor.Tick += (_, _) =>
         {
             if (agent.ActiveTarget != null) currentTask = agent.ActiveTarget;
             if (!agent.Confirming && !agent.Switching && !cts.IsCancellationRequested && (agent.ActiveTarget ?? target)?.Active == false)
             {
-                interrupted = "已停止，目标窗口失去焦点。"; cts.Cancel();
+                if (live && Native.GetForegroundWindow() == hwnd) PauseForEdit();
+                else { interrupted = "已停止，目标窗口失去焦点。"; cts.Cancel(); }
             }
         };
         Settings.Visibility = Visibility.Collapsed;
         Tools.Visibility = Visibility.Collapsed;
         Running(true);
         Message(goal, true);
+        if (live) DockInput();
         try
         {
-            if (web == null && command == null) target = WindowChoice.Direct(goal, Native.Windows);
             bool automatic = target == null;
             bool openOnly = false;
             if (webFixture != null && web == null) throw new InvalidOperationException("测试的站点解析失败。");
@@ -267,7 +299,9 @@ public partial class MainWindow : Window
             else if (automatic)
             {
                 Inform("正在思考…");
-                var decision = await model.Decide(goal, cts.Token);
+                var options = await Task.Run(() => AppCatalog.Discover(goal, cts.Token), cts.Token);
+                var decision = await model.Decide(goal, cts.Token, options);
+                cts.Token.ThrowIfCancellationRequested();
                 if (decision.Mode == "reply" && !string.IsNullOrWhiteSpace(decision.Answer))
                 {
                     Reply(goal, decision.Answer);
@@ -282,7 +316,7 @@ public partial class MainWindow : Window
                     Inform("正在新建 Excel 工作簿…");
                     using var book = new ExcelBook();
                     target = await book.Open(cts.Token);
-                    Hide();
+                    if (!live) Hide();
                     currentTask = target;
                     monitor.Start();
                     await book.Write(grid, Status, cts.Token);
@@ -314,9 +348,17 @@ public partial class MainWindow : Window
                 {
                     if (decision.Mode is not ("operate" or "open")) throw new JsonException();
                     openOnly = decision.Mode == "open";
-                    target = await Resolve(decision.App, goal, cts.Token);
+                    if (AppCatalog.Select(options, decision) is { } option)
+                    {
+                        Inform($"正在打开 {option.Name} · {option.Source}");
+                        target = await option.Open(cts.Token);
+                        opened = option;
+                    }
+                    else target = await Resolve(revisions.Count > 0 && previous != null && decision.App == "current"
+                        ? "last" : decision.App, goal, cts.Token);
                 }
             }
+            cts.Token.ThrowIfCancellationRequested();
             if (target == null) throw new InvalidOperationException("找不到目标。");
             currentTask = target;
             if (openOnly && web == null)
@@ -329,13 +371,13 @@ public partial class MainWindow : Window
             }
             Inform("正在操作 " + target.Process + "…");
             await target.Activate(cts.Token);
-            Hide();
+            if (!live) Hide();
             monitor.Start();
             if (browser == null && target.Handle == previous?.Handle && target.Pid == previous.Pid)
                 browser = previousBrowser;
             if (browser != null) await browser.WaitReady(target, cts.Token);
             var currentBrowserHandle = target.Handle;
-            if (!openOnly) await agent.Run(target, goal, cts.Token, browser);
+            if (!openOnly) await agent.Run(target, goal, cts.Token, browser, opened);
             monitor.Stop();
             target = agent.ActiveTarget ?? target;
             var report = $"已执行 {agent.Count} 步   ·   {watch.Elapsed.TotalSeconds:0.0} 秒";
@@ -346,9 +388,8 @@ public partial class MainWindow : Window
             if (agent.CalculationReport != null && target.Process.Equals("Notepad", StringComparison.OrdinalIgnoreCase) && agent.DidWrite)
                 summary += "\n已写入记事本";
             Reply(goal, openOnly ? summary : summary + "\n" + report);
-            hud.Status(openOnly ? summary : report);
-            await Task.Delay(850);
-            if (web != null && target.Active && !(agent.Outcome?.Contains("未能") ?? false))
+            if (!live) { hud.Status(openOnly ? summary : report); await Task.Delay(850); }
+            if (!live && web != null && target.Active && !(agent.Outcome?.Contains("未能") ?? false))
             {
                 ShowActivated = false; WindowState = WindowState.Minimized; Show(); ShowActivated = true;
             }
@@ -377,23 +418,14 @@ public partial class MainWindow : Window
             if (command != null && agent.NewCalculator != null) TestCalculator = agent.NewCalculator;
             monitor.Stop(); Native.UnregisterHotKey(hwnd, 102);
             hud.Close(); activeHud = null; run = null; currentTask = null;
-            Running(false);
-            if (Listening) EndVoice();
-            if (correction != null)
+            if (editing && !finished) SaveRevision(goal, agent, target, browser);
+            else
             {
-                previous = agent.ActiveTarget ?? target ?? previous;
-                previousBrowser = previous?.Handle == target?.Handle ? browser : null;
-                turns.Add(new Turn(goal, $"任务被语音打断，已执行 {agent.Count} 步。原计划已取消，不要重放。后续根据补充要求及当前界面判断。"));
-                if (turns.Count > 6) turns.RemoveAt(0);
-                Message($"已打断 · 已执行 {agent.Count} 步", false);
-                SetConversation(true);
-                Inform("补充要求已放入输入框，确认后发送。");
-                Goal.Text = correction;
-                Goal.CaretIndex = Goal.Text.Length;
-                spokenDraft = true;
-                correction = null;
-                Summon();
+                revisions.Clear();
+                RestorePosition();
+                if (Listening) EndVoice();
             }
+            Running(false);
             voiceTurn = false;
             if (IsLoaded && !IsVisible)
             {

@@ -11,6 +11,9 @@ internal sealed class Agent(IPlanner planner, Action<string> status, Func<string
     static readonly Regex SendIntent = new(@"发送|发给|发到|发.{0,12}(表情|贴纸|消息|图片|文件|视频)|\b(send|post|share)\b", RegexOptions.IgnoreCase);
     public string? Outcome { get; private set; }
     public int Count { get; private set; }
+    internal List<string> Dispatched { get; } = [];
+    internal Action<Pt>? Avoid { get; init; }
+    internal bool SystemDrag { get; init; }
     internal int VisualRounds { get; private set; }
     readonly PopupTracker popups = new();
     internal ControlReader Controls { get; init; } = new();
@@ -42,6 +45,12 @@ internal sealed class Agent(IPlanner planner, Action<string> status, Func<string
             switch (s.Op)
             {
                 case "click": screen.Get(s.Id); break;
+                case "drag" when screen.Image != null && screen.Page == null && plan.Actions.Length == 1 &&
+                    s.Mouse is "left" or "middle" && s.X is >= 0 and <= 1000 && s.Y is >= 0 and <= 1000 &&
+                    s.EndX is >= 0 and <= 1000 && s.EndY is >= 0 and <= 1000 && (s.X != s.EndX || s.Y != s.EndY) &&
+                    s.Text is { Length: > 0 and <= 100 } && !s.Text.Any(char.IsControl): break;
+                case "timed" when plan.Actions.Length == 1 && screen.Page == null &&
+                    TimedControl.StopLabel(screen.Get(s.Id)) != null: break;
                 case "wait" when plan.Actions.Length == 1: break;
                 case "switch" when plan.Actions.Length == 1 && s.Text is { Length: > 0 and <= 64 }: break;
                 case "search" when screen.Page != null && plan.Actions.Length == 1 && screen.Get(s.Id).Editable &&
@@ -51,12 +60,14 @@ internal sealed class Agent(IPlanner planner, Action<string> status, Func<string
                 case "type" when screen.Get(s.Id).Editable && s.Text is { Length: > 0 and <= 1500 } &&
                     !s.Text.Any(c => char.IsControl(c) && c != '\n' && c != '\r'):
                     break;
-                case "key" when s.Key != null && Keys.ContainsKey(s.Key): break;
+                case "key" when s.Key != null && Keys.ContainsKey(s.Key) &&
+                    (!Keypad(s) || plan.Actions.Length == 1 && screen.Image != null && screen.Page == null): break;
                 default: throw new InvalidPlanException();
             }
         }
     }
     sealed class InvalidPlanException() : InvalidOperationException("重新规划后仍无法执行该动作，已停在当前界面。");
+    static bool Keypad(Step s) => s.Op == "key" && s.Key?.StartsWith("numpad", StringComparison.OrdinalIgnoreCase) == true;
 
     internal static bool NeedsApproval(string process, string goal, Step s, string label)
     {
@@ -215,6 +226,7 @@ internal sealed class Agent(IPlanner planner, Action<string> status, Func<string
         string? button = null;
         if (s.Op == "point")
         {
+            Avoid?.Invoke(point);
             await pointer.Move(point, view.Bounds, ct);
             try { button = await Read(() => Desktop.CheckPixel(target, point, ct), ct); }
             catch (TimeoutException) { throw new InvalidOperationException("检查画面落点归属超时，未发送点击。"); }
@@ -222,6 +234,7 @@ internal sealed class Agent(IPlanner planner, Action<string> status, Func<string
         else if (control != null && !hasFocus)
         {
             pointer.Hide();
+            Avoid?.Invoke(control.Rect.Center);
             point = await ControlReader.Locate(target, control, ct);
             await pointer.Move(point, view.Bounds, ct);
         }
@@ -248,6 +261,7 @@ internal sealed class Agent(IPlanner planner, Action<string> status, Func<string
         }
         popups.CheckParents(target);
         status($"{Count + 1}  ·  {msg}");
+        Progress = $" 正在尝试「{msg}」，结果未核实，请勿重复。";
         if (s.Op == "point")
         {
             await PointerWindow.DispatchOnce(target, commit =>
@@ -275,13 +289,27 @@ internal sealed class Agent(IPlanner planner, Action<string> status, Func<string
                 }
             }
         }
+        else if (Keypad(s))
+        {
+            Pt? hover = null;
+            if (SystemDrag && s.X is >= 0 and <= 1000 && s.Y is >= 0 and <= 1000)
+            {
+                hover = WindowImage.PointFor(view.Bounds, s);
+                Avoid?.Invoke(hover.Value);
+                await pointer.Move(hover.Value, view.Bounds, ct);
+                await Read(() => Desktop.CheckPixel(target, hover.Value, ct), ct);
+            }
+            await WindowImage.CanvasKey(target, view.Bounds, s.Key, hover, ct);
+        }
         else
         {
             await Read(() => { Desktop.CheckKeyboard(target, null, ct); return true; }, ct);
             target.Guard(ct); Key(s.Key);
         }
         Count++;
+        Progress = "";
         history.Add(msg + (s.Op == "type" ? " 已输入：" + s.Text : ""));
+        Dispatched.Add(history[^1]);
     }
 
     static string Signature(Snapshot view) => string.Join("|", view.Items.Select(x => $"{x.Role}:{x.Name}:{x.Link}:{x.Rect.Center}:{x.Focused}"));
@@ -333,9 +361,11 @@ internal sealed class Agent(IPlanner planner, Action<string> status, Func<string
         return snapshot;
     }
 
-    public async Task Run(Target target, string goal, CancellationToken ct, Browser? browser = null)
+    public async Task Run(Target target, string goal, CancellationToken ct, Browser? browser = null, AppOption? opened = null)
     {
         List<string> history = [];
+        if (opened != null)
+            history.Add($"已定位并激活目标应用「{opened.Name}」，来源「{opened.Source}」，对应当前进程 {target.Process}。启动已完成，不要重复打开或切回启动器。");
         var message = DirectMessage.Parse(goal);
         bool detail = false;
         var pointer = new PointerWindow();
@@ -349,6 +379,10 @@ internal sealed class Agent(IPlanner planner, Action<string> status, Func<string
         bool repairing = false;
         bool media = Regex.IsMatch(goal, "播放|看视频|play video", RegexOptions.IgnoreCase);
         int stalls = 0;
+        bool timedCompleted = false;
+        string? beforeGesture = null;
+        Step? gesture = null;
+        bool triedAlternative = false;
         string? previousAction = null;
         try
         {
@@ -391,16 +425,30 @@ internal sealed class Agent(IPlanner planner, Action<string> status, Func<string
                 else plan = await planner.Next(goal, target, view, history, ct);
                 needImage = false;
                 target.Guard(ct);
-                if (plan.NeedVision || plan.Actions is [{ Op: "point" }] ||
+                if (plan.NeedVision || plan.Actions is [{ Op: "point" or "drag" }] || plan.Actions is [var hotkey] && Keypad(hotkey) ||
                     (autoVision && stalls >= 2 && plan.Actions is [{ Op: "wait" }]))
                 {
                     if (plan.NeedVision && plan.Actions is { Length: > 0 })
                         throw new InvalidOperationException("看图请求不能同时执行操作。");
                     last = await WithImage(target, browser, view, media, ct, detail);
                     view = last.WithoutFailed(failed);
+                    var unchanged = beforeGesture != null && view.Image == beforeGesture;
+                    const string noEffect = "操作后画面未变化，未确认效果。";
+                    var hint = SystemDrag ? "请检查画布焦点和快捷键。" : "可在设置开启系统鼠标兼容模式。";
+                    if (unchanged)
+                    {
+                        if (triedAlternative) throw new InvalidOperationException(noEffect + hint);
+                        triedAlternative = true;
+                        history.Add(noEffect + "只在确定安全且有等效替代方法时改用另一种方式（快捷键或拖动）。不能重放原动作或声称完成。");
+                        status("画面未变化，正在检查其他操作方式");
+                    }
+                    beforeGesture = null;
                     var planned = planner.Next(goal, target, view, history, ct);
                     var changed = await FrameWatch.Monitor(target, view, planned, ct);
                     plan = await planned;
+                    if (unchanged && (plan.Actions is not [var alternate] || alternate == null ||
+                        !(gesture?.Op == "drag" && Keypad(alternate) || gesture?.Op == "key" && alternate.Op == "drag")))
+                        throw new InvalidOperationException(noEffect + hint);
                     if (plan.NeedVision)
                     {
                         if (detail || browser != null || plan.Actions is { Length: > 0 })
@@ -410,7 +458,7 @@ internal sealed class Agent(IPlanner planner, Action<string> status, Func<string
                         detail = needImage = true;
                         continue;
                     }
-                    if (changed && (plan.Actions is [{ Op: "point" or "wait" }] || plan.Actions is []))
+                    if (changed && (plan.Actions is [{ Op: "point" or "drag" or "wait" }] || plan.Actions is []))
                     {
                         if (++stalls > 3) throw new InvalidOperationException("窗口持续变化，无法确认落点。");
                         status("画面已变化，正在重新观察");
@@ -495,6 +543,7 @@ internal sealed class Agent(IPlanner planner, Action<string> status, Func<string
                     finally { Switching = false; }
                     Count++;
                     history.Add("已切换到 " + target.Process);
+                    Dispatched.Add(history[^1]);
                     last = null;
                     lastPoint = null;
                     failed.Clear();
@@ -506,6 +555,70 @@ internal sealed class Agent(IPlanner planner, Action<string> status, Func<string
                 foreach (var raw in plan.Actions)
                 {
                     var action = VisualButton.Resolve(view, raw);
+                    if (action.Op == "drag")
+                    {
+                        if (browser != null || message != null || Sensitive.IsMatch(action.Text) || SendIntent.IsMatch(goal))
+                            throw new InvalidOperationException("该目标不支持画布拖动。");
+                        var start = WindowImage.PointFor(view.Bounds, action);
+                        var dest = action with { X = action.EndX, Y = action.EndY };
+                        var end = WindowImage.PointFor(view.Bounds, dest);
+                        var note = $"拖动 · {action.Text} ({action.X},{action.Y}) → ({action.EndX},{action.EndY})";
+                        if (lastPoint is { Op: "drag" } && SamePoint(action with { Op = "point" }, lastPoint with { Op = "point" }))
+                            throw new InvalidOperationException("已在此处拖动，未重复执行。");
+                        Avoid?.Invoke(start);
+                        Avoid?.Invoke(end);
+                        status(note);
+                        await pointer.Move(start, view.Bounds, ct);
+                        await Read(() =>
+                        {
+                            Desktop.CheckPixel(target, start, ct);
+                            Desktop.CheckPixel(target, end, ct);
+                            if (FrameWatch.Changed(target, view, action, ct) || FrameWatch.Changed(target, view, dest, ct))
+                                throw new InvalidOperationException("画布已变化，未拖动。");
+                            return true;
+                        }, ct);
+                        popups.CheckParents(target);
+                        Progress = " 已尝试拖动，请核实当前画面。";
+                        await WindowImage.Drag(target, view.Bounds, start, end, action.Mouse == "middle", pointer, ct, SystemDrag);
+                        Count++;
+                        Dispatched.Add(note);
+                        history.Add(note);
+                        beforeGesture = view.Image;
+                        gesture = action;
+                        Progress = "";
+                        lastPoint = action;
+                        needImage = expectChange = true;
+                        await Task.Delay(180, ct);
+                        break;
+                    }
+                    if (action.Op == "timed")
+                    {
+                        var button = view.Get(action.Id);
+                        if (browser != null || message != null || Count > 30 ||
+                            TimedControl.Seconds(goal) is not int seconds ||
+                            NeedsApproval(target.Process, goal, action with { Op = "click" }, button.Name) ||
+                            Regex.IsMatch(button.Name, "直播|推流|广播|stream|broadcast", RegexOptions.IgnoreCase))
+                            throw new InvalidOperationException("无法核实此定时操作，未启动。");
+                        if (timedCompleted)
+                            throw new InvalidOperationException("已执行过一次定时操作，未重复启动。");
+                        popups.CheckParents(target);
+                        Avoid?.Invoke(button.Rect.Center);
+                        Progress = $" 已尝试「{button.Name}」，请核实状态，不要重复启动。";
+                        await TimedControl.Run(target, button, seconds, pointer, status, () => Count++, ct);
+                        Progress = "";
+                        timedCompleted = true;
+                        history.Add($"已完成定时操作 · {button.Name}，{seconds} 秒后停止，按钮已复原。");
+                        Dispatched.Add(history[^1]);
+                        if (plan.Finish) { Outcome = history[^1]; return; }
+                        last = null;
+                        lastPoint = null;
+                        failed.Clear();
+                        previousAction = null;
+                        break;
+                    }
+                    if (action.Op == "click" && TimedControl.StopLabel(view.Get(action.Id)) != null &&
+                        TimedControl.Seconds(goal) != null && browser == null)
+                        throw new InvalidOperationException("定时任务缺少停止计划，未点击开始。");
                     if (result != null && raw.Op == "type" && !DidWrite)
                     {
                         var content = raw.Text.Replace("{{result}}", result);
@@ -573,6 +686,14 @@ internal sealed class Agent(IPlanner planner, Action<string> status, Func<string
                     failed.Clear();
                     stalls = 0;
                     await Task.Delay(110, ct);
+                    if (Keypad(action))
+                    {
+                        beforeGesture = view.Image;
+                        gesture = action;
+                        needImage = expectChange = true;
+                        await Task.Delay(190, ct);
+                        break;
+                    }
                     if (action.Op == "search" || browser != null && (action.Op is "click" or "point" or "key"))
                     {
                         expectChange = true;

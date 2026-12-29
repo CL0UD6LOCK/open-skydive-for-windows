@@ -47,7 +47,6 @@ public partial class MainWindow
     SpeechRecognitionEngine? listener;
     SpeechSynthesizer? speaker;
     bool startingVoice, spokenDraft, voiceTurn;
-    string? correction;
     int voiceEpoch;
     Hud? activeHud;
     bool Listening => listener != null;
@@ -64,7 +63,7 @@ public partial class MainWindow
     async void Voice_Click(object sender, RoutedEventArgs e)
     {
         if (Listening || startingVoice) { EndVoice(); return; }
-        if (Busy) return;
+        if (Busy) PauseForEdit();
         StopSpeech();
         Goal.Focus();
         Settings.Visibility = Visibility.Collapsed;
@@ -118,15 +117,19 @@ public partial class MainWindow
         if (text.Length == 0) return;
         if (Speech.IsStop(text))
         {
-            if (Busy) { correction = null; Stop(); }
+            if (Busy || revisions.Count > 0) Stop();
             EndVoice();
             return;
         }
         if (Busy)
         {
-            correction = Limit((correction ?? "") + text);
-            interrupted = "已打断。";
-            run?.Cancel();
+            SubmitUpdate(text);
+            return;
+        }
+        if (revisions.Count > 0 && Goal.Text.Length == 0 && !startingVoice)
+        {
+            Goal.Text = Limit(text);
+            _ = Start();
             return;
         }
         var room = Goal.MaxLength - Goal.Text.Length + Goal.SelectionLength;

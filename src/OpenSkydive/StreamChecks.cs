@@ -10,8 +10,24 @@ internal static partial class Acceptance
 {
     sealed class InterruptPlan(MainWindow main, string words) : IPlanner
     {
+        public string? Received;
         public async Task<Plan> Next(string goal, Target target, Snapshot view, List<string> history, CancellationToken ct)
         {
+            if (goal == words)
+            {
+                Received = goal;
+                return new Plan([new Step("type", view.Items.Single(c => c.Editable).Id, "B", Append: true)], true);
+            }
+            if (words == "追加B")
+            {
+                var edit = view.Items.Single(c => c.Editable);
+                if (history.Count == 0) return new Plan([new Step("type", edit.Id, "A")], false);
+                if (!main.IsVisible || main.Goal.IsReadOnly || main.Goal.Text != "") throw new Exception("输入框不可用");
+                main.Goal.Text = words;
+                main.Send.RaiseEvent(new RoutedEventArgs(System.Windows.Controls.Button.ClickEvent));
+                // A stale plan can finish even after cancellation. It must not be sent.
+                return new Plan([new Step("type", edit.Id, "STALE")], true);
+            }
             using var audio = await Task.Run(() => TestAudio(words), ct);
             var recognizer = await Task.Run(Speech.Recognizer, ct);
             main.Listen(recognizer,audio);
@@ -33,16 +49,24 @@ internal static partial class Acceptance
     }
     static async Task StreamTest(MainWindow main, Process child)
     {
-        using var timeout = new CancellationTokenSource(25000);
+        using var timeout = new CancellationTokenSource(45000);
         var ct = timeout.Token;
         if (!Speech.IsStop("停止。") || Speech.IsStop("不要停止")) throw new InvalidOperationException("停止词错误");
         var t = await App.FindPractice(child, ct);
+        main.ShowActivated = false;
+        main.Show();
         await FocusTest(t,ct);
         main.SelectTarget(t);
-        await main.Start("测试停止",new InterruptPlan(main,"停止"));
+        await main.Start("测试停止",new InterruptPlan(main,"停止"), interactive: true);
         if (main.Completed != 0 || !main.LastNotice.Contains("已停止")) throw new InvalidOperationException(main.LastNotice);
-        await main.Start("测试补充",new InterruptPlan(main,"打开记事本"));
-        if (main.Completed != 0 || main.Goal.Text != "打开记事本") throw new InvalidOperationException(main.LastNotice+" "+main.Goal.Text);
+        var typed = new InterruptPlan(main,"追加B");
+        await main.Start("测试键盘修改", typed, interactive: true);
+        if (typed.Received == null || main.Completed != 1) throw new InvalidOperationException("文字补充失败 " + main.LastNotice);
+        var spoken = new InterruptPlan(main,"打开记事本");
+        await main.Start("测试补充", spoken, interactive: true);
+        if (spoken.Received == null || main.Completed != 1) throw new InvalidOperationException("语音补充失败 " + main.LastNotice);
+        var value = await Task.Run(() => Desktop.ReadText(Desktop.Inspect(t, ct).Items.Single(c => c.Editable)), ct);
+        if (value != "ABB") throw new InvalidOperationException("旧动作被重放或补充遗漏 " + value);
         MainWindow.RenderWindow(main,"interrupt.png",2);
         main.Hide();
         var win = new Surface();
@@ -64,6 +88,6 @@ internal static partial class Acceptance
                 throw new InvalidOperationException("未发现画面变化");
         }
         finally { win.Close(); }
-        File.WriteAllText("stream-test.txt","ok=True stop=True correction=True sceneChange=True stalePoint=True syntheticSpeech=" + main.Goal.Text);
+        File.WriteAllText("stream-test.txt","ok=True stop=True typed=True correction=True noReplay=True sceneChange=True stalePoint=True syntheticSpeech=" + spoken.Received);
     }
 }

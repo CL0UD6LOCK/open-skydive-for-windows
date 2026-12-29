@@ -24,6 +24,9 @@ public partial class MainWindow
         if (Busy) return;
         EndVoice(); StopSpeech();
         turns.Clear();
+        ClearRevisions();
+        RestorePosition();
+        UpdateSend();
         previous = null; previousBrowser = null;
         Messages.Children.Clear();
         ThreadView.Visibility = Visibility.Collapsed;
@@ -77,6 +80,8 @@ public partial class MainWindow
     }
     void Reply(string goal, string answer)
     {
+        run?.Token.ThrowIfCancellationRequested();
+        finished = true;
         Notice.Visibility = Visibility.Collapsed;
         Notice.Text = answer;
         Message(answer, false);
@@ -84,7 +89,7 @@ public partial class MainWindow
         ReadReply(answer);
         turns.Add(new Turn(goal, answer));
         if (turns.Count > 6) turns.RemoveAt(0);
-        Goal.Clear();
+        if (!live) Goal.Clear();
     }
     internal static async Task<Target> LaunchNotepad(CancellationToken ct, string? fixture = null)
     {

@@ -133,6 +133,10 @@ internal static class Native
         ["ctrl+z"] = 90,
         ["ctrl+end"] = 35,
         ["ctrl+home"] = 36,
+        ["numpad0"] = 96, ["numpad1"] = 97, ["numpad2"] = 98, ["numpad3"] = 99,
+        ["numpad4"] = 100, ["numpad5"] = 101, ["numpad6"] = 102, ["numpad7"] = 103,
+        ["numpad8"] = 104, ["numpad9"] = 105, ["numpad+"] = 107, ["numpad-"] = 109,
+        ["numpad."] = 110,
         ["pagedown"] = 34,
         ["pageup"] = 33
     };
@@ -143,6 +147,20 @@ internal static class Native
         if (name.StartsWith("ctrl+", StringComparison.OrdinalIgnoreCase))
             Send([K(17, 0, 0), K(vk, 0, ext), K(vk, 0, ext | 2), K(17, 0, 2)]);
         else Send([K(vk, 0, ext), K(vk, 0, ext | 2)]);
+    }
+    [DllImport("user32.dll")] static extern int GetSystemMetrics(int index);
+    internal static void MouseInput(uint flags, Pt point = default)
+    {
+        int Axis(int value, int origin, int width) =>
+            (int)Math.Clamp(((value - GetSystemMetrics(origin)) + 0.5) * 65536 / GetSystemMetrics(width), 0, 65535);
+        var m = new Mouse { flags = flags };
+        if (flags == 1)
+        {
+            m.flags |= 0xC000; // ABSOLUTE | VIRTUALDESK
+            m.x = Axis(point.X, 76, 78);
+            m.y = Axis(point.Y, 77, 79);
+        }
+        Send([new Input { type = 0, payload = new Payload { mouse = m } }]);
     }
     internal static void TestEscape() => Send([K(27, 0, 0), K(27, 0, 2)]);
 }

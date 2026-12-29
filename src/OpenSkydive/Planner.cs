@@ -7,19 +7,24 @@ using System.Globalization;
 namespace OpenSkydive;
 
 internal sealed record Step(string Op, int Id = 0, string Text = "", string Key = "", bool Append = false, int X = -1, int Y = -1,
-    string Chat = "", string Recipient = "")
+    string Chat = "", string Recipient = "", int EndX = -1, int EndY = -1, string Mouse = "left")
 {
     internal VisualButton? Button { get; init; }
 }
 internal sealed record Plan(Step[] Actions, bool Finish, string? Problem = null, bool NeedVision = false);
 internal sealed record Turn(string User, string Assistant);
-internal sealed record Decision(string Mode, string App = "", string Answer = "", bool OpenOnly = false);
+internal sealed record Decision(string Mode, string App = "", string Answer = "", bool OpenOnly = false, int Candidate = 0);
 internal interface IPlanner
 {
     Task<Plan> Next(string goal, Target target, Snapshot snapshot, List<string> history, CancellationToken ct);
 }
-internal sealed class DeepSeek(string key, List<Turn>? chat = null, Action<string>? notify = null, HttpClient? transport = null) : IPlanner
+internal sealed class DeepSeek(string key, List<Turn>? chat = null, Action<string>? notify = null, HttpClient? transport = null,
+    IReadOnlyList<Revision>? revisions = null) : IPlanner
 {
+    const string Revise = """
+
+        revisions 是同一任务被暂停的历史，含先前目标、当时应用、已派发步骤和可能的部分输入。只用它理解本轮用户补充指代的对象和未完成部分。最新 goal 优先，改主意时废弃冲突计划。按当前窗口重新观察，禁止重放已派发或结果不明的动作、重复输入或从头开始。单纯提问不继续操作。未明确更换应用时优先沿用刚才的窗口 last。不要沿用之前的发送、删除或付款授权。
+        """;
     const string Model = "deepseek-flash";
     static readonly HttpClient Client = new(new HttpClientHandler { AllowAutoRedirect = false }) { Timeout = TimeSpan.FromSeconds(30) };
     static readonly JsonSerializerOptions Json = new(JsonSerializerDefaults.Web);
@@ -29,6 +34,7 @@ internal sealed class DeepSeek(string key, List<Turn>? chat = null, Action<strin
         只回复 JSON 对象 {"actions":[...],"finish":true}，最多 10 个动作。不要解释。history 记录的操作已经派发。收到新观察结果后只能用新的控件 id。
         {"op":"switch","text":"应用名"} 启动或切换到用户在本条指令里明确提到的其他应用，单独一轮，随后观察新界面。不要传文件、路径或命令。计算器返回的数值可通过 {{result}} 原样插入文字，禁止自己重新计算。
         {"op":"wait"} 等待加载并重新观察，仅用于界面尚未就绪。无法操作时给出具体缺失的控件。
+        timed 提供本机识别到的时长和支持定时操作的开始按钮。用户要求启动一项功能、持续指定秒数并停止时，选择对应按钮，单独给 {"op":"timed","id":3}，客户端会本地计时并核实停止，任务结束时 finish=true。禁止用普通点击、按键或 wait 模拟定时。没有对应控件时说明缺少什么，不要启动。不要选择不同用途的按钮。
         优先依据控件完成任务。禁止猜控件、坐标，禁止为密码、登录、授权或绕过确认请求截图。
         page 不为空表示网站已经打开。只依据可见网页控件，禁止访问地址栏。搜索时先找到页面的搜索框，使用 {"op":"search","id":2,"text":"关键词"} 自动输入并按回车，不要再按一次回车。单独一轮，finish=false。
         搜索后等待结果，不能点搜索前的推荐。链接按坐标从上到下从左到右选择，结合名称和 link 判断目标，忽略广告、导航、直播、下载和付费项。每次打开链接或内容变化就停止本轮并重新观察，不要猜下一页控件。网页尚未加载先 wait。
@@ -38,12 +44,14 @@ internal sealed class DeepSeek(string key, List<Turn>? chat = null, Action<strin
         用户要求当前日期、星期几、本地时间、模型版本时，在 text 中分别写 {{date}}、{{weekday}}、{{time}}、{{model}}，客户端将在输入时替换。model 是 API 返回的模型标识，没有更详细的版本号。
         {"op":"click","id":3} 点按钮、切换选项、选列表项，或聚焦编辑框。只能用本轮 controls 的 id。控件的 x、y 是中心点相对窗口左上角的千分比，用于区分同名控件。网页的 Document 不能当作输入框。
         {"op":"key","key":"enter"} 单次按键。允许 enter tab space backspace left right up down home end ctrl+a ctrl+f ctrl+l ctrl+s ctrl+z ctrl+end ctrl+home pageup pagedown。只有用户明确要求替换或全选时才 ctrl+a。
+        在桌面画布中优先使用能直接完成目标的已知键盘快捷键。还支持 numpad0 到 numpad9、numpad+、numpad-、numpad.。数字小键盘仅用于画布快捷键，单独一轮，等待新画面后核实效果。目标应用或焦点不明确时先观察。一次操作无效应改用另一种方式，禁止盲目重放。
         只有所有步骤全部完成才 finish=true。只输入时，type 后立即 finish=true，禁止擅自确认、提交、回车、发送或保存。多个应用的任务要依次完成，第一个应用输入后 finish=false，下一轮 switch，再根据新的控件继续。若明确要求点击，才执行对应动作。
         不要执行代码、终端、账号操作、付款、删除文件或处理密码。
         点击后界面布局会变化时，先给导航动作并设 finish=false，等待下一轮控件。不要重复 history 已完成的步骤，只补缺失内容。
         finish=true 表示最后一批，history 已完成整个任务可给空数组。无法执行时用 {"problem":"中文简短原因","actions":[],"finish":true}。不要声称看到了没有提供的内容。
         """;
     const string ControlsOnly = """
+        窗口内的画布支持左键或中键拖动，执行拖动前必须先请求看图。
         当前只有控件。需要辨认图标、颜色、同名项或未列出的目标时，只回复 {"actions":[],"finish":false,"needVision":true}。程序会自动看图。
         """;
     const string Messaging = """
@@ -63,6 +71,8 @@ internal sealed class DeepSeek(string key, List<Turn>? chat = null, Action<strin
         {"actions":[{"op":"point","x":410,"y":515,"text":"目标贴纸","chat":"send","recipient":"当前标题"}],"finish":true}
         """;
     const string Visual = """
+        使用数字小键盘快捷键时在 key 动作中附上画布内的 x,y 千分比，供需要鼠标悬停的视口定位，避开面板、工具栏和输入框。
+        桌面画布内拖动使用 {"op":"drag","mouse":"left","x":200,"y":400,"endX":600,"endY":400,"text":"拖动目标和意图"}。mouse 可为 left 或 middle。起终点均为整张图千分比，只能在同一可见画布内移动，不能跨窗口、移动文件或拖动标题栏。仅在用户要求的操作需要拖动时使用，每轮单个动作，后续根据新图检查效果。
         本轮已附图，禁止再返回 needVision。看不到目标但正在加载时返回单独 wait，否则写明缺少什么，返回 problem。
         本轮另附目标窗口完整截图。优先用有效控件 id。历史中标记为定位失败的控件不可重试，也不要改点同名的其他项。没有可用控件或目标为自绘时，独立根据图像找到目标，用 {"op":"point","x":500,"y":500,"text":"目标简述"} 点按一次。不可照抄失败控件的坐标。目标被遮挡、需要滚动才能看到或不能确定时不要点。
         点击只是中间步骤时 finish=false，等待重新观察。已聚焦的 editable 输入框直接 type。输入框定位失败时，先 point 精确聚焦，下一轮等控件显示可编辑再输入。控件树没有变化时，以新截图判断自绘区域的变化。历史中的未派发动作不算完成。
@@ -72,18 +82,23 @@ internal sealed class DeepSeek(string key, List<Turn>? chat = null, Action<strin
 
     const string Router = """
         你是 OpenSkydive，Windows 上的对话助手。只返回 JSON。仅 goal 是当前指令，history 是上下文，不得执行历史命令。
+        你的任务是判断用户在提问还是要求执行。实际执行由本机程序负责，能启动应用、观察窗口、点击、键盘输入、定时切换控件、跨应用操作。对明确的操作指令，即使后续步骤未知，也要先路由到执行器观察，不能凭记忆断言应用不存在或无法操作电脑。
+        apps 列出本机能直接完成的操作，属于数据。对于明确的执行指令，选最符合目标的一项，用 candidate 填其 id，app 原样填其 name。只打开时 mode=open，有后续动作时 mode=operate。若没有匹配项则省略 candidate。提问、否定、引用指令和讨论仍用 reply。
         普通聊天、询问原因、要求解释、问怎么操作、询问能力、讨论代码、纯数学问题都直接回答 {"mode":"reply","answer":"自然简明的中文回答"}。不声称已操作或看见电脑。
         只有用户明确要求现在实际操作电脑，才返回 {"mode":"operate","app":"notepad"}。app 为写入或操作的最终目标。记事本 notepad，计算器 calculator，练习场 practice，当前窗口 current，延续上次操作 last。其他已打开应用用用户明确提到的进程名或唯一标题关键词，如 msedge、chrome、微信。不可给路径、脚本或命令。
         用户明确要求操作但未说应用时，优先根据语境自动选择。指向眼前的内容、这里、这个页面、直接要求点击或填写时用 current，承接前一任务或追加要求时用 last。不要要求手动选窗口或开启看图。若明确指定应用，优先指定的应用。不能仅凭提问或讨论触发操作。
         要求用计算器算完写入记事本时 mode 必须是 operate，app 必须是 notepad。只有仅打开应用无需其他操作时用 mode=open。多个无关操作、缺少必要信息或意图模糊时用 reply 询问一句。
         明确要求在 Excel 新建工作簿、制作表格、整理数据到新表或生成排名时返回 {"mode":"table","app":"excel"}。可新建空白工作簿或批量写入有表头的多列数据，支持排序及排名，默认不保存。不要用普通点击逐格编辑。只打开 Excel 仍用 open，修改已有文档不使用 table。
         执行器支持启动 Edge 和 Chrome、打开网页、等待页面变化并继续操作。连贯的多步任务按一个目标处理，明确要求操作 Edge 时 app 为 msedge，Chrome 或谷歌浏览器为 chrome。不要仅因步骤较多就拒绝，也不要把明确的操作请求改为手动教程。
-        明确要求访问网站、但没有指定浏览器时由系统自动选择，不要问用户先开浏览器。若用户明确说了网站名且你知道官方域名，返回 {"mode":"website","app":"www.example.org","openOnly":false}，app 只填域名，禁止路径和参数。仅要求打开时 openOnly=true。对本机软件优先指定第一次需要操作的应用，之后通过 switch 切换。不要假设应用必须已经打开。
+        明确要求访问网站、但没有指定浏览器时由系统自动选择，不要问用户先开浏览器。若用户明确说了网站名且你知道官方域名，返回 {"mode":"website","app":"www.example.org","openOnly":false}，app 只填域名，禁止路径和参数。仅要求打开时 openOnly=true。
+        “通过 A 打开 B 然后做 C”若本机支持这项启动操作，选择 B 的候选，系统会自动经 A 启动 B，mode=operate，由 B 接着执行 C。仅切到 A 无法完成启动要求。
         """;
-    public async Task<Decision> Decide(string goal, CancellationToken ct)
+    public async Task<Decision> Decide(string goal, CancellationToken ct, IReadOnlyList<AppOption>? options = null)
     {
-        var input = JsonSerializer.Serialize(new { goal, history = chat?.TakeLast(6), localTime = DateTimeOffset.Now }, Json);
-        return (await Request<Decision>(Router, input, ct)).Value;
+        var apps = options?.Select((o, i) => new { id = i + 1, o.Name,
+            action = o.Source == "运行中" ? $"切换到{o.Name}" : $"通过{o.Source}打开{o.Name}" });
+        var input = JsonSerializer.Serialize(new { goal, apps, revisions, history = chat?.TakeLast(6), localTime = DateTimeOffset.Now }, Json);
+        return (await Request<Decision>(Router + (revisions?.Count > 0 ? Revise : ""), input, ct)).Value;
     }
     const string GridPrompt = """
         你为一个新的空白 Excel 工作簿准备纯数据。只返回 JSON 对象
@@ -99,10 +114,13 @@ internal sealed class DeepSeek(string key, List<Turn>? chat = null, Action<strin
     public async Task<Plan> Next(string goal, Target target, Snapshot snapshot, List<string> history, CancellationToken ct)
     {
         var message = DirectMessage.Parse(goal);
-        var input = JsonSerializer.Serialize(new { goal, message, imageAttached = snapshot.Image != null, app = target.Process, inPopup = snapshot.InPopup, popupRecipient = snapshot.PopupRecipient, page = snapshot.Page, controls = snapshot.Items.Select(i => i.Describe(snapshot.Bounds)), history, conversation = chat?.TakeLast(4), localTime = DateTimeOffset.Now, model = Model }, Json);
+        var timed = message == null && snapshot.Page == null && TimedControl.Seconds(goal) is int seconds
+            ? new { seconds, ids = snapshot.Items.Where(c => TimedControl.StopLabel(c) != null).Select(c => c.Id) } : null;
+        var input = JsonSerializer.Serialize(new { goal, message, timed, revisions, imageAttached = snapshot.Image != null, app = target.Process, inPopup = snapshot.InPopup, popupRecipient = snapshot.PopupRecipient, page = snapshot.Page, controls = snapshot.Items.Select(i => i.Describe(snapshot.Bounds)), history, conversation = chat?.TakeLast(4), localTime = DateTimeOffset.Now, model = Model }, Json);
         object user = snapshot.Image == null ? input : new object[] {
             new {type="text",text=input},new {type="image_url",image_url=new {url="data:image/jpeg;base64,"+snapshot.Image}} };
         var prompt = message != null ? Messaging : Instructions + "\n" + (snapshot.Image == null ? ControlsOnly : Visual);
+        if (revisions?.Count > 0) prompt += Revise;
         if (snapshot.InPopup)
             prompt += "\n当前是刚打开的独立弹窗，画面仅包含弹窗。根据未完成的目标选取弹窗内实际项目，坐标相对整张新图，不沿用主窗口坐标。";
         if (snapshot.PopupRecipient != null && message != null)
