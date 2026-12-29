@@ -19,6 +19,7 @@ internal sealed class PointAttempts
     readonly FrameWatch.Sample? frame;
     readonly string? buttonName;
     readonly Box? area;
+    readonly bool fixedControl;
     bool changed;
     internal static bool SingleAttempt(string goal) => Regex.IsMatch(goal,
         @"只(?:要|需)?(?:点|按)|(?:点|按).{0,30}?(?:[一1](?:次|下|遍))|(?:别|不要|不许|禁止|无需)(?:再|重复|重试|多次)|\b(once|single[ -]click|no retries|do not retry)\b",
@@ -44,7 +45,9 @@ internal sealed class PointAttempts
         var pt = WindowImage.PointFor(bounds, action);
         area = action.Button?.Rect ?? view.Items.Where(i => i.Rect.Contains(pt) &&
             (i.Role is "Button" or "Hyperlink" || i.Editable) && i.Rect.Width <= 420 && i.Rect.Height <= 180)
-            .OrderBy(i => i.Rect.Width * i.Rect.Height).FirstOrDefault()?.Rect ?? Region(action);
+            .OrderBy(i => i.Rect.Width * i.Rect.Height).FirstOrDefault()?.Rect;
+        fixedControl = area != null;
+        area ??= Region(action);
         changed = !SafeLabel(button) || !SafeAt(view, pt);
         tried.Add(action);
     }
@@ -69,7 +72,7 @@ internal sealed class PointAttempts
     }
     internal bool Repeats(Step s) => s.Op == "point" && (s.Retry || tried.Any(p => Agent.SamePoint(p, s)) ||
         s.Purpose == tried[0].Purpose && (area?.Contains(WindowImage.PointFor(bounds, s)) == true ||
-            s.Text.Equals(tried[0].Text, StringComparison.OrdinalIgnoreCase)));
+            string.Equals(s.Text, tried[0].Text, StringComparison.OrdinalIgnoreCase)));
     internal void Record(Step adjusted) => tried.Add(adjusted);
     internal void CheckLabel(string? label)
     {
@@ -83,9 +86,21 @@ internal sealed class PointAttempts
             proposed.Purpose != tried[0].Purpose || view.Bounds != bounds)
             throw new InvalidOperationException("无法确认上次点击是否生效，未重复点击。");
 
-        var region = area ?? Region(proposed);
-        if (region is not Box box || !box.Contains(WindowImage.PointFor(bounds, tried[0])) ||
-            box.Width < 10 || box.Height < 10)
+        var first = WindowImage.PointFor(bounds, tried[0]);
+        var next = WindowImage.PointFor(bounds, proposed);
+        var region = area;
+        // A hit on a caption may need to move to the artwork or icon within
+        // the very same result. Require one enclosing row, not just a similar Y.
+        if (!fixedControl && Region(proposed) is Box revised)
+        {
+            var rows = view.Items.Where(i => (i.Role is "ListItem" or "DataItem" or "TreeItem") &&
+                i.Rect.Contains(first) && i.Rect.Contains(next) && i.Rect.Height < bounds.Height / 2).ToArray();
+            if (revised.Contains(first) || rows.Length == 1 && rows[0].Rect.Contains(new Pt(revised.Left, revised.Top)) &&
+                rows[0].Rect.Contains(new Pt(revised.Right - 1, revised.Bottom - 1)))
+                region = revised;
+        }
+        if (region is not Box box || box.Width < 10 || box.Height < 10 ||
+            !box.Contains(next) && !Agent.SamePoint(proposed, tried[0]))
             throw new InvalidOperationException("无法确定同一目标的可点范围，未再次点击。");
         // Use the model's new point first. If it returns the same center, try
         // the inner portion of the same hit area, never its border or a neighbour.

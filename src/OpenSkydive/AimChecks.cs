@@ -66,7 +66,10 @@ internal static partial class Acceptance
         }
     }
 
-    sealed class MissProbe(Step point, List<Pt> hits) : IPlanner
+    [DllImport("user32.dll", CharSet = CharSet.Unicode)]
+    static extern bool SetWindowTextW(nint hwnd, string text);
+
+    sealed class MissProbe(Step point, List<Pt> hits, bool succeeds = false) : IPlanner
     {
         bool repeated;
         public Task<Plan> Next(string goal, Target t, Snapshot view, List<string> history, CancellationToken ct)
@@ -75,6 +78,7 @@ internal static partial class Acceptance
             if (hits.Count == 0) return Task.FromResult(new Plan([point], true));
             if (view.Feedback is not { } f || f.Tried.Length != hits.Count || f.CanRetry != (hits.Count < 3))
                 throw new Exception("落点反馈错误 " + hits.Count);
+            if (succeeds && hits.Count == 3) return Task.FromResult(new Plan([], true));
             if (!repeated) { repeated = true; return Task.FromResult(new Plan([point], false)); }
             // Even if a planner keeps returning the same center, the last dispatch
             // must be blocked before the window receives a fourth click.
@@ -85,9 +89,11 @@ internal static partial class Acceptance
     {
         var canvas = CreateWindowExW(0, "STATIC", "Preview", 0x50000100, 16, 15, 124, 48, target.Handle, 304, 0, 0);
         List<Pt> hits = [];
+        bool acceptLeft = false;
         nint Record(nint h, uint msg, nint wp, nint lp, nuint id, nuint data)
         {
             if (msg == 0x201) hits.Add(new((int)lp & 65535, (int)(lp >> 16) & 65535));
+            if (msg == 0x202 && acceptLeft && hits[^1].X < 48) SetWindowTextW(h, "Preview Opened");
             if (msg is 0x201 or 0x202) return 0;
             return DefSubclassProc(h, msg, wp, lp);
         }
@@ -107,6 +113,12 @@ internal static partial class Acceptance
             if (hits.Count != 3 || hits.Distinct().Count() != 3 || agent.Count != 3 ||
                 hits.Any(p => p.X < 2 || p.Y < 2 || p.X >= r.Width - 2 || p.Y >= r.Height - 2))
                 throw new Exception("未在同一区域内更换实际落点");
+            hits.Clear();
+            acceptLeft = true;
+            var recovered = new Agent(new MissProbe(first, hits, true), _ => { }, true) { VisualFirst = true };
+            await recovered.Run(target, "打开预览", ct);
+            if (recovered.Count != 3 || hits.Count != 3 || Title(canvas) != "Preview Opened")
+                throw new Exception("未在更换落点后完成操作");
             if (PointAttempts.Eligible(first with { Text = "添加收藏" }) ||
                 PointAttempts.Eligible(first with { Chat = "send" }) || PointAttempts.Eligible(first with { Text = "付款" }))
                 throw new Exception("误允许重试副作用操作");
@@ -193,7 +205,7 @@ internal static partial class Acceptance
                 await CheckDrag(target, pointer, ct);
                 pointer.Hide();
                 await CheckMisses(target, ct);
-                File.WriteAllText("aim-test.txt", $"ok=True centerError=0 tipErrorMax=1 hits=1 adjacentHits=0 visualFirst=True staleBlocked=True drag=True releaseOnCancel=True distinctAttempts=3 fourthBlocked=True changedBlocked=True primaryUnchanged={primary == Pointer()}");
+                File.WriteAllText("aim-test.txt", $"ok=True centerError=0 tipErrorMax=1 hits=1 adjacentHits=0 visualFirst=True staleBlocked=True drag=True releaseOnCancel=True distinctAttempts=3 thirdSucceeded=True fourthBlocked=True changedBlocked=True primaryUnchanged={primary == Pointer()}");
                 result = 0;
             }
             catch (Exception ex) { File.WriteAllText("aim-test.txt", ex.Message); }
