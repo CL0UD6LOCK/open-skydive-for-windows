@@ -38,7 +38,7 @@ internal static class LegacyCheck
         if ((state & Protected) != 0) throw new InvalidOperationException("检测到密码框，未发送截图。");
     }
 
-    internal static int Verify(Target t, CancellationToken ct)
+    internal static int Verify(Target t, CancellationToken ct, List<VisualButton>? buttons = null)
     {
         t.Guard(ct);
         var root = UI.FromHandle(t.Handle);
@@ -54,6 +54,7 @@ internal static class LegacyCheck
         if (panes != 1) throw Incomplete();
         var iid = typeof(IAccessible).GUID;
         Marshal.ThrowExceptionForHR(AccessibleObjectFromWindow(t.Handle, Client, ref iid, out var client));
+        var window = Native.Bounds(t.Handle);
         int total = 0;
         void Walk(IAccessible node, int id, int depth)
         {
@@ -61,6 +62,8 @@ internal static class LegacyCheck
             if (depth > 64 || ++total > Limit) throw Incomplete();
             if (node.get_accState(id) is not int state) throw Incomplete();
             CheckState(state);
+            if (buttons != null && (state & 0x18001) == 0)
+                VisualButton.Collect(buttons, node, id, window);
             if (id != 0) return;
             var count = node.accChildCount;
             if (count == 0) return;

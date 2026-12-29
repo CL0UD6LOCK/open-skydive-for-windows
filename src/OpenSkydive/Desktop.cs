@@ -21,6 +21,7 @@ internal record ControlRef(int Id, string Role, string Name, Box Rect, UI Elemen
 }
 internal record Snapshot(Box Bounds, List<ControlRef> Items, string? Image = null, PageInfo? Page = null, Uri? Location = null)
 {
+    internal IReadOnlyList<VisualButton> Buttons { get; init; } = [];
     // IDs are snapshot-local. Reject the same visible candidate even if it has
     // been renumbered, without hiding another row with the same label.
     internal Snapshot WithoutFailed(IReadOnlyList<ControlRef> failed)

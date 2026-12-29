@@ -8,8 +8,11 @@ internal static class App
     static int Main(string[] args)
     {
         if (args is ["--measure-window", var process]) return Acceptance.MeasureWindow(process);
+        if (args is ["--measure-button", var appName, var label]) return Acceptance.MeasureWindow(appName, label);
         var app = new Application();
         if (args is ["--routing-test"]) return Acceptance.RoutingTest();
+        if (args is ["--message-test"]) return Acceptance.MessageTest(app);
+        if (args is ["--aim-test"]) return Acceptance.AimTest(app);
         if (args.Contains("--practice")) return app.Run(new Practice());
         if (args is ["--web-test" or "--chrome-test" or "--site-check" or "--edge-site-check"]) return Acceptance.Run(app, args[0]);
         if (args is ["--transfer-test" or "--transport-test" or "--stream-test" or "--auto-test" or "--excel-test"]) return Acceptance.Run(app, args[0]);

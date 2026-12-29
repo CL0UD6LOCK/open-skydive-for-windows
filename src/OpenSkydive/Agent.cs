@@ -63,9 +63,9 @@ internal sealed class Agent(IPlanner planner, Action<string> status, Func<string
         if (DirectMessage.Parse(goal) is { } message && message.Allows(s, label))
         {
             if (s.Op == "key") return false;
-            if (Sensitive.IsMatch(label) && !DirectMessage.IsSendLabel(label)) return true;
-            if (s.Op == "point" && Sensitive.IsMatch(s.Text) &&
-                !(s.Chat == "send" && DirectMessage.IsSendLabel(s.Text))) return true;
+            var description = s.Op == "point" ? label + " " + s.Text : label;
+            if (s.Chat == "send") description = Regex.Replace(description, @"发送|\bsend\b", "", RegexOptions.IgnoreCase);
+            if (Sensitive.IsMatch(description)) return true;
             return false;
         }
         bool editor = process.Equals("Notepad", StringComparison.OrdinalIgnoreCase);
@@ -225,7 +225,9 @@ internal sealed class Agent(IPlanner planner, Action<string> status, Func<string
             point = await ControlReader.Locate(target, control, ct);
             await pointer.Move(point, view.Bounds, ct);
         }
-        var riskLabel = s.Op == "key" ? view.Items.FirstOrDefault(i => i.Focused && i.Editable)?.Name ?? "" : button ?? label;
+        if (s.Button != null && !string.IsNullOrEmpty(button) && s.Button.Name != button)
+            throw new TargetUnavailableException("目标按钮上方存在其他控件，未点击。");
+        var riskLabel = s.Op == "key" ? view.Items.FirstOrDefault(i => i.Focused && i.Editable)?.Name ?? "" : s.Button?.Name ?? button ?? label;
         if (s.Op is "point" or "click" && DirectMessage.IsSendLabel(riskLabel) &&
             DirectMessage.Parse(goal) != null && s.Chat != "send")
             throw new InvalidOperationException("落点是发送按钮，但本步只应导航或编辑，已停止。");
@@ -251,6 +253,7 @@ internal sealed class Agent(IPlanner planner, Action<string> status, Func<string
             {
                 if (FrameWatch.Changed(target, view, s, ct))
                     throw new TargetUnavailableException("落点附近画面已变化，未执行点击。");
+                s.Button?.Recheck();
                 WindowImage.Click(target, view.Bounds, point, ct, button, commit);
             }, TimeSpan.FromSeconds(5), ct);
         }
@@ -428,8 +431,14 @@ internal sealed class Agent(IPlanner planner, Action<string> status, Func<string
                     {
                         if (plan.Actions is not [var step] || step.Chat is not ("navigate" or "compose" or "send"))
                             throw new InvalidPlanException();
+                        if (step.Chat != "navigate" && string.IsNullOrWhiteSpace(step.Recipient))
+                            throw new InvalidPlanException();
                         if (step.Chat != "navigate" && !message.Matches(step))
                             throw new InvalidOperationException("当前会话与指定收件人不一致或无法核实，未发送。");
+                        if (step.Op == "key" && step.Chat != "send")
+                            throw new InvalidPlanException();
+                        if (step.Op == "type" && step.Chat == "navigate" && !step.Text.Equals(message.To, StringComparison.OrdinalIgnoreCase))
+                            throw new InvalidOperationException("搜索词与收件人不符，未输入。");
                         if (step.Chat == "send" && step.Op is not ("click" or "point") &&
                             !(step.Op == "key" && step.Key.Equals("enter", StringComparison.OrdinalIgnoreCase)))
                             throw new InvalidPlanException();
@@ -493,7 +502,7 @@ internal sealed class Agent(IPlanner planner, Action<string> status, Func<string
                     throw new InvalidOperationException("网页任务不能操作地址栏或保存网页。");
                 foreach (var raw in plan.Actions)
                 {
-                    var action = raw;
+                    var action = VisualButton.Resolve(view, raw);
                     if (result != null && raw.Op == "type" && !DidWrite)
                     {
                         var content = raw.Text.Replace("{{result}}", result);

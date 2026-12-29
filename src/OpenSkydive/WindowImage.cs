@@ -81,7 +81,8 @@ internal static class WindowImage
             ReleaseDC(t.Handle, dc);
         }
     }
-    internal static Pt PointFor(Box b, Step s) => new(b.Left + (b.Width - 1) * s.X / 1000, b.Top + (b.Height - 1) * s.Y / 1000);
+    internal static Pt PointFor(Box b, Step s) => s.Button?.Rect.Center ??
+        new Pt(b.Left + ((b.Width - 1) * s.X + 500) / 1000, b.Top + ((b.Height - 1) * s.Y + 500) / 1000);
 
     static Pt ClientPoint(nint h, Pt p)
     {

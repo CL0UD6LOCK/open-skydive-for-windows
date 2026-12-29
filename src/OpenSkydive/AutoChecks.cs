@@ -13,7 +13,7 @@ internal static partial class Acceptance
 {
     // Read-only foreground timing. No screenshots or network calls. Output
     // only durations, counts and the provider choice, never window contents.
-    internal static int MeasureWindow(string process)
+    internal static int MeasureWindow(string process, string? buttonName = null)
     {
         var output = "window-times.txt";
         File.WriteAllText(output, "");
@@ -33,8 +33,28 @@ internal static partial class Acceptance
             var view = reader.Observe(t, true, Log, ct).GetAwaiter().GetResult();
             var observe = watch.ElapsedMilliseconds;
             Log($"observeMs={observe} legacy={reader.UsesLegacy(t)} controls={view.Items.Count}");
-            int nodes = reader.Verify(t, ct).GetAwaiter().GetResult();
-            Log($"privacyMs={watch.ElapsedMilliseconds - observe} nodes={nodes} totalMs={watch.ElapsedMilliseconds}");
+            List<VisualButton> buttons = [];
+            int nodes = reader.Verify(t, ct, buttons).GetAwaiter().GetResult();
+            Log($"privacyMs={watch.ElapsedMilliseconds - observe} nodes={nodes} totalMs={watch.ElapsedMilliseconds} buttons={buttons.Count}");
+            if (buttonName != null)
+            {
+                var candidates = buttons.Where(v => v.Name.Contains(buttonName, StringComparison.OrdinalIgnoreCase)).ToList();
+                if (candidates.Count != 1) throw new InvalidOperationException("Expected a unique button");
+                var expected = candidates[0];
+                var b = view.Bounds;
+                var offset = new Step("point", Text: "打开" + buttonName + "面板",
+                    X: (int)Math.Round((expected.Rect.Left - 8 - b.Left) * 1000.0 / (b.Width - 1)),
+                    Y: (int)Math.Round((expected.Rect.Top - 8 - b.Top) * 1000.0 / (b.Height - 1)));
+                var result = VisualButton.Resolve(view with { Buttons = buttons }, offset);
+                var p0 = WindowImage.PointFor(b, offset);
+                var p1 = WindowImage.PointFor(b, result);
+                Log($"size={expected.Rect.Width}x{expected.Rect.Height} before={p0.X - expected.Rect.Center.X},{p0.Y - expected.Rect.Center.Y} after={p1.X - expected.Rect.Center.X},{p1.Y - expected.Rect.Center.Y}");
+                if (result.Button != expected || p1 != expected.Rect.Center || !Hit(h, p1))
+                    throw new InvalidOperationException("Off target");
+                expected.Recheck();
+                Desktop.CheckPixel(t, p1, ct);
+                Log("ok=True verified=True clicks=0");
+            }
             return 0;
         }
         catch (Exception ex) { Log(ex.GetType().Name + " " + ex.TargetSite?.Name); return 1; }
@@ -79,6 +99,18 @@ internal static partial class Acceptance
             using var data = new MemoryStream();
             encoder.Save(data);
             var image = Convert.ToBase64String(data.ToArray());
+            var chatImage = MockChatImage();
+            var toolbarImage = MockChatImage(true);
+            var send = new Step("point", Text: "发送笑脸贴纸", Chat: "send", Recipient: "文件传输助手");
+            if (DirectMessage.Parse("打开微信，然后对着文件传输助手发第一个表情包")?.To != "文件传输助手" ||
+                DirectMessage.Parse("不要给小蓝发个表情包") != null ||
+                Agent.NeedsApproval("Demo", MessageGoal, send, "") ||
+                Agent.NeedsApproval("Demo", MessageGoal, send with { Op = "click" }, "发送") ||
+                Agent.NeedsApproval("Demo", MessageGoal, send with { Op = "key", Key = "enter" }, "") ||
+                Agent.NeedsApproval("Demo", MessageGoal, send with { Chat = "navigate", Text = "定位会话" }, "") ||
+                !Agent.NeedsApproval("Demo", MessageGoal, send, "确认付款") ||
+                !Agent.NeedsApproval("Demo", MessageGoal, send with { Text = "删除文件" }, ""))
+                throw new InvalidOperationException("消息授权范围错误");
             var target = new Target(0, 0, "TestCanvas", "测试窗口");
             var control = new ControlRef(1, "Button", "帮助", new Box(10, 10, 60, 40), AutomationElement.RootElement, false, false);
             var view = new Snapshot(new Box(0, 0, 640, 400), [control]);
@@ -97,8 +129,19 @@ internal static partial class Acceptance
                     throw new InvalidOperationException("未定位蓝色区域");
                 var direct = await model.Next("点击帮助按钮", target, view, [], ct);
                 if (direct.NeedVision || direct.Actions is not [{ Op: "click", Id: 1 }]) throw new InvalidOperationException("标准按钮未直接操作");
+                var smile = new VisualButton("表情", new Box(209, 326, 247, 364));
+                var toolbar = new Snapshot(new Box(0, 0, 800, 500), [], toolbarImage)
+                { Buttons = [smile, new VisualButton("文件", new Box(259, 326, 297, 364))] };
+                var picker = await model.Next(MessageGoal, target, toolbar, [], ct);
+                if (picker.Actions is not [{ Op: "point", Chat: "compose" } icon] ||
+                    VisualButton.Resolve(toolbar, icon).Button != smile)
+                    throw new InvalidOperationException("模拟工具栏定位失败 " + System.Text.Json.JsonSerializer.Serialize(picker));
+                var reply = await model.Next(MessageGoal, target, new Snapshot(new Box(0, 0, 800, 500), [], chatImage), [], ct);
+                if (reply.Actions is not [{ Op: "point", Chat: "send", Recipient: "文件传输助手", X: > 50 and < 325, Y: > 460 and < 860 } step] ||
+                    Agent.NeedsApproval("Demo", MessageGoal, step, ""))
+                    throw new InvalidOperationException("模拟会话贴纸规划失败 " + System.Text.Json.JsonSerializer.Serialize(reply));
             }).GetAwaiter().GetResult();
-            File.WriteAllText("routing-test.txt", "ok=True current=True requestedVision=True bluePoint=True directControl=True riskChecks=True");
+            File.WriteAllText("routing-test.txt", "ok=True current=True requestedVision=True bluePoint=True directControl=True riskChecks=True scopedSend=True smallIcon=True");
             return 0;
         }
         catch (Exception ex) { File.WriteAllText("routing-test.txt", ex.Message); return 1; }
@@ -219,7 +262,8 @@ internal static partial class Acceptance
         };
         try { await slow.Run(target, "检查画面", ct); throw new InvalidOperationException("缺少落点确认"); }
         catch (InvalidOperationException ex) when (ex.Message.Contains("未获确认") && probe.Calls == 2 &&
-            scans == 1 && approvals == 1 && slow.VisualRounds == 2 && slow.Count == 0) { }
+            scans == 1 && approvals == 1 && slow.VisualRounds == 2 && slow.Count == 0)
+        { }
         var off = new Agent(probe, _ => { }, (_, _, _) => false)
         {
             Controls = new ControlReader { Inspect = (_, _) => throw new TimeoutException() }

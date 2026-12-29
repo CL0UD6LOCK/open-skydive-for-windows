@@ -17,13 +17,13 @@ internal sealed record DirectMessage(string To, string Content)
 
     internal static DirectMessage? Parse(string goal)
     {
-        if (Exclude.IsMatch(goal)) return null;
+        if (Exclude.IsMatch(goal) || Regex.IsMatch(goal, @"别给|别向|不想|不许|不可以|不必|不用发|请问|能不能|该不该|^[^，。]*[？?]")) return null;
         var match = Request.Match(goal);
         if (!match.Success) return null;
         var to = match.Groups["to"].Value.Trim(' ', '“', '”', '"', '「', '」');
         var body = match.Groups["body"].Value.Trim(' ', '。', '！', '!');
         if (to is "" or "联系人" or "他" or "她" or "他们" or "对方" or "所有人" or "朋友" ||
-            body.Length == 0 || Regex.IsMatch(body, @"^(?:个|一个|一条)?(?:消息|信息|文件|附件)$")) return null;
+            body.Length == 0 || Regex.IsMatch(body, @"^(?:个|一个|一条)?(?:消息|信息|文件|附件)$|文件|文档|压缩包|通讯录|银行卡|私钥|密钥")) return null;
         return new(to, body);
     }
 

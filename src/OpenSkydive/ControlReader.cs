@@ -76,7 +76,7 @@ internal sealed class ControlReader
         }
     }
 
-    internal async Task<int> Verify(Target target, CancellationToken ct)
+    internal async Task<int> Verify(Target target, CancellationToken ct, List<VisualButton>? buttons = null)
     {
         using var pending = CancellationTokenSource.CreateLinkedTokenSource(ct);
         var token = pending.Token;
@@ -85,7 +85,7 @@ internal sealed class ControlReader
         {
             var nodes = await Task.Run(() =>
             {
-                if (native || LegacyCheck.Candidate(target, token)) return LegacyCheck.Verify(target, token);
+                if (native || LegacyCheck.Candidate(target, token)) return LegacyCheck.Verify(target, token, buttons);
                 Desktop.CheckImagePermission(target, token);
                 return 0;
             }, token).WaitAsync(TimeSpan.FromMilliseconds(2200), ct);
@@ -105,13 +105,14 @@ internal sealed class ControlReader
 
     internal async Task<Snapshot> WithImage(Target target, Snapshot view, CancellationToken ct, bool detail = false)
     {
-        await Verify(target, ct);
+        List<VisualButton> buttons = [];
+        await Verify(target, ct, buttons);
         target.Guard(ct);
         try
         {
             var image = await Task.Run(() => WindowImage.Capture(target, view.Bounds, ct, detail), ct)
                 .WaitAsync(TimeSpan.FromSeconds(4), ct);
-            return view with { Image = image };
+            return view with { Image = image, Buttons = buttons };
         }
         catch (TimeoutException)
         {

@@ -1,0 +1,82 @@
+using System.IO;
+using System.Runtime.InteropServices;
+using System.Windows;
+using System.Windows.Interop;
+using static OpenSkydive.Native;
+
+namespace OpenSkydive;
+
+internal static partial class Acceptance
+{
+    [DllImport("user32.dll", CharSet = CharSet.Unicode)]
+    static extern nint CreateWindowExW(uint ex, string cls, string name, uint style, int x, int y,
+        int width, int height, nint parent, nint id, nint instance, nint data);
+
+    // A real native toolbar inside a throwaway window. Its buttons only
+    // notify this test process; the system pointer is never repositioned.
+    internal static int AimTest(Application app)
+    {
+        var window = new Window
+        {
+            Title = "本地落点测试",
+            Width = 460,
+            Height = 240,
+            Content = new System.Windows.Controls.Grid(),
+            WindowStartupLocation = WindowStartupLocation.CenterScreen
+        };
+        var hits = new List<nint>();
+        nint Record(nint hwnd, int msg, nint wp, nint lp, ref bool handled)
+        {
+            if (msg == 0x111 && lp != 0 && (wp >> 16) == 0) hits.Add(lp);
+            return 0;
+        }
+        window.Loaded += async (_, _) =>
+        {
+            if (window.Tag != null) return;
+            window.Tag = true;
+            var pointer = new PointerWindow();
+            int result = 1;
+            try
+            {
+                using var timeout = new CancellationTokenSource(15000);
+                var ct = timeout.Token;
+                var h = new WindowInteropHelper(window).Handle;
+                var target = new Target(h, Environment.ProcessId, "TestToolbar", window.Title);
+                HwndSource.FromHwnd(h).AddHook(Record);
+                var left = CreateWindowExW(0, "BUTTON", "收藏", 0x50000000, 140, 80, 38, 38, h, 301, 0, 0);
+                var right = CreateWindowExW(0, "BUTTON", "表情", 0x50000000, 190, 80, 38, 38, h, 302, 0, 0);
+                if (left == 0 || right == 0) throw new Exception("无法创建测试按钮");
+                await FocusTest(target, ct);
+                var box = Bounds(h);
+                var button = new VisualButton("表情", Bounds(right));
+                var neighbor = new VisualButton("收藏", Bounds(left));
+                var view = new Snapshot(box, []) { Buttons = [neighbor, button] };
+                var center = button.Rect.Center;
+                Step Offset(int dx, int dy) => new("point", Text: "打开表情面板", Chat: "compose",
+                    X: (int)Math.Round((center.X + dx - box.Left) * 1000.0 / (box.Width - 1)),
+                    Y: (int)Math.Round((center.Y + dy - box.Top) * 1000.0 / (box.Height - 1)));
+                var wrong = Offset(-27, -27);
+                if (VisualButton.Resolve(view, Offset(-50, 0)).Button != button ||
+                    VisualButton.Resolve(view, Offset(-130, 0)).Button != null ||
+                    VisualButton.Resolve(view with { Buttons = [button, neighbor with { Name = "表情" }] }, wrong).Button != null)
+                    throw new Exception("相邻或同名按钮校验失败");
+                var aim = VisualButton.Resolve(view, wrong);
+                var p = WindowImage.PointFor(box, aim);
+                if (p != center || aim.Button != button) throw new Exception("未对准中心");
+                var primary = Pointer();
+                await pointer.Move(p, box, ct);
+                var tip = pointer.PointToScreen(pointer.ArrowTip());
+                if (Math.Abs(tip.X - p.X) > 1 || Math.Abs(tip.Y - p.Y) > 1)
+                    throw new Exception("指针与点击不同步");
+                await Task.Run(() => WindowImage.Click(target, box, p, ct, "表情"), ct);
+                await Task.Delay(220, ct);
+                if (hits.Count != 1 || hits[0] != right) throw new Exception("目标未收到单次点击");
+                File.WriteAllText("aim-test.txt", $"ok=True centerError=0 tipErrorMax=1 hits=1 adjacentHits=0 primaryUnchanged={primary == Pointer()}");
+                result = 0;
+            }
+            catch (Exception ex) { File.WriteAllText("aim-test.txt", ex.Message); }
+            finally { pointer.Close(); app.Shutdown(result); }
+        };
+        return app.Run(window);
+    }
+}
