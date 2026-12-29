@@ -259,19 +259,27 @@ internal static partial class Acceptance
                     var path = Path.Combine(dir, $"{i}.html");
                     await File.WriteAllTextAsync(path, $$"""
                         <!doctype html><meta charset="utf-8"><title>{{id}} {{name}}</title>
+                        <style>.placeholder:before{position:absolute;content:attr(data-hint);color:#999;pointer-events:none}</style>
                         <input type="search" aria-label="搜索历史对话">
                         <section style="position:relative;margin:70px">
-                        <div role="textbox" aria-label="向 {{name}} 提问" contenteditable="true" style="padding:30px;border:2px solid">{{(draft ? "保留的草稿" : "")}}</div>
+                        <div role="textbox" aria-label="向 {{name}} 提问" contenteditable="true" style="padding:30px;border:2px solid"
+                            class="{{(moving ? "placeholder" : "")}}" data-hint="Escribe aquí">{{(moving ? "<p style='margin:0'><br></p>" : draft ? "保留的草稿" : "")}}</div>
                         <span role="img" aria-label="覆盖中心区域" style="display:{{(moving ? "block" : "none")}};position:absolute;left:36%;right:36%;top:0;bottom:0;background:silver"></span>
                         </section>
                         <script>
                         let submissions=0;
+                        document.querySelector('[role=textbox]').oninput=e=>e.currentTarget.classList.remove('placeholder');
                         document.querySelector('[role=textbox]').onkeydown=e=>{
                             if(e.key!=='Enter')return;
                             e.preventDefault();
                             document.title='{{id}} received-'+{{i}}+'-'+(++submissions)+'-'+e.currentTarget.innerText.trim();
                             const input=e.currentTarget;
-                            setTimeout(()=>input.textContent='',{{(moving ? 2200 : 0)}});
+                            setTimeout(()=>{
+                                if ({{(moving ? "true" : "false")}}) {
+                                    input.innerHTML="<p style='margin:0'><br></p>";
+                                    input.classList.add('placeholder');
+                                } else input.textContent='';
+                            },{{(moving ? 2200 : 0)}});
                         };
                         </script>
                         """, ct);

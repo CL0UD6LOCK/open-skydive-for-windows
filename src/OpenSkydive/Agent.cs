@@ -129,9 +129,13 @@ internal sealed partial class Agent(IPlanner planner, Action<string> status, boo
             await Task.Delay(18, ct);
         }
     }
-    async Task Write(Target t, ControlRef c, Step s, string id, bool replaceQuery, CancellationToken ct)
+    async Task Write(Target t, ControlRef c, Step s, string id, bool replaceQuery, CancellationToken ct, Action? checkPage)
     {
-        var before = await Read(() => Desktop.ReadText(c), ct);
+        // Preserve document-specific line endings. Text fields and embedded
+        // editors use the same probe regardless of the host application.
+        bool field = c.Role is "Edit" or "ComboBox" || checkPage != null;
+        var before = field ? (await InspectEditor(t, c, checkPage, ct)).Value
+            : await Read(() => Desktop.ReadText(c), ct);
         if (replaceQuery && before == s.Text)
         {
             // An existing query may have been entered by the user or restored
@@ -167,7 +171,7 @@ internal sealed partial class Agent(IPlanner planner, Action<string> status, boo
         {
             await Task.Delay(100, ct);
             t.Guard(ct);
-            var after = await Read(() => Desktop.ReadText(c), ct);
+            var after = await Read(() => field ? EditorContent.Text(c) : Desktop.ReadText(c), ct);
             if (after == null)
             {
                 if (!replaceQuery) break;
@@ -343,7 +347,8 @@ internal sealed partial class Agent(IPlanner planner, Action<string> status, boo
                 () => browser?.Check(target, view, control), () => status("控件移动了，正在重新定位…"));
             if (s.Op == "type")
             {
-                await Write(target, control, s, id, replaceQuery, ct);
+                await Write(target, control, s, id, replaceQuery, ct,
+                    browser == null ? null : () => browser.Check(target, view, control));
                 if (search)
                 {
                     await Read(() => Desktop.CheckKeyboard(target, control, ct), ct);

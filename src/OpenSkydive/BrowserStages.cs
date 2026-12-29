@@ -20,15 +20,6 @@ internal sealed partial class DeepSeek
 
 internal sealed partial class Agent
 {
-    static string? FieldValue(ControlRef box)
-    {
-        var e = box.Element;
-        if (!box.Editable || e.Current.IsPassword) return null;
-        var raw = e.TryGetCurrentPattern(ValuePattern.Pattern, out var pattern)
-            ? ((ValuePattern)pattern).Current.Value : Desktop.ReadText(box);
-        return raw?.TrimEnd('\r', '\n', '\u200b');
-    }
-
     async Task<(Snapshot View, ControlRef Box)> FocusComposer(Target target, Browser page, TaskStage step,
         PointerWindow pointer, CancellationToken ct)
     {
@@ -116,21 +107,16 @@ internal sealed partial class Agent
     {
         var question = step.Question!;
         var (view, box) = await FocusComposer(target, page, step, pointer, ct);
-        var draft = await Read(() =>
-        {
-            page.Check(target, view, box);
-            Desktop.CheckKeyboard(target, box, ct);
-            return FieldValue(box);
-        }, ct);
-        if (draft == null || draft.Trim().Length > 0)
-            throw new InvalidOperationException("输入框已有草稿或无法核实，未改动。");
+        var draft = await InspectEditor(target, box, () => page.Check(target, view, box), ct);
+        if (draft.Value == null) throw new InvalidOperationException("多次读取后仍无法核实输入框内容，未输入。");
+        if (draft.Value.Trim().Length > 0) throw new InvalidOperationException("输入框已有草稿，已保留，未发送。");
         await SendText(target, box, question, ct, i => Progress = $" 已输入 {i}/{question.Length} 个字符。");
         await Task.Delay(150, ct);
         await Read(() =>
         {
             page.Check(target, view, box);
             Desktop.CheckKeyboard(target, box, ct);
-            if (FieldValue(box) != question) throw new InvalidOperationException("问题回读不符，未发送。");
+            if (EditorContent.Text(box) != question) throw new InvalidOperationException("问题回读不符，未发送。");
             return true;
         }, ct);
         target.Guard(ct);
@@ -142,7 +128,7 @@ internal sealed partial class Agent
         {
             await Task.Delay(i < 6 ? 100 : 300, ct);
             target.Guard(ct);
-            if (await Read(() => FieldValue(box), ct) is { } text && text.Trim().Length == 0)
+            if (await Read(() => draft.Cleared(box, question), ct))
             {
                 Progress = "";
                 return "已按回车提交问题，输入框已清空";
