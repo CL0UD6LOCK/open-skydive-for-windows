@@ -93,6 +93,7 @@ internal static class Native
         }, 0);
         return list;
     }
+    public static bool IsBlocked(string name) => Blocked.Contains(name);
     static readonly HashSet<string> Blocked = new(StringComparer.OrdinalIgnoreCase){
         "powershell","pwsh","cmd","conhost","WindowsTerminal","regedit","taskmgr","CredentialUIBroker",
         "consent","LockApp","LogonUI","KeePass","KeePassXC","1Password","Bitwarden","mstsc","WindowsTerminalPreview"};
@@ -127,14 +128,18 @@ internal static class Native
         ["ctrl+f"] = 70,
         ["ctrl+l"] = 76,
         ["ctrl+s"] = 83,
-        ["ctrl+z"] = 90
+        ["ctrl+z"] = 90,
+        ["ctrl+end"] = 35,
+        ["ctrl+home"] = 36,
+        ["pagedown"] = 34,
+        ["pageup"] = 33
     };
     public static void Key(string name)
     {
         var vk = Keys[name];
-        uint ext = vk >= 35 && vk <= 40 ? 1u : 0u;
+        uint ext = vk >= 33 && vk <= 40 ? 1u : 0u;
         if (name.StartsWith("ctrl+", StringComparison.OrdinalIgnoreCase))
-            Send([K(17, 0, 0), K(vk, 0, 0), K(vk, 0, 2), K(17, 0, 2)]);
+            Send([K(17, 0, 0), K(vk, 0, ext), K(vk, 0, ext | 2), K(17, 0, 2)]);
         else Send([K(vk, 0, ext), K(vk, 0, ext | 2)]);
     }
     internal static void TestEscape() => Send([K(27, 0, 0), K(27, 0, 2)]);
@@ -147,7 +152,7 @@ internal record Target(nint Handle, int Pid, string Process, string Title)
     public void Guard(CancellationToken ct)
     {
         ct.ThrowIfCancellationRequested();
-        if (Native.Held(27)) throw new OperationCanceledException();
+        if (Native.Held(27)) throw new InvalidOperationException("按下了 Esc，已停止。");
         if (!Active) throw new InvalidOperationException("已停止，目标窗口失去焦点。");
         if (Native.ModifierHeld() || Native.Held(1) || Native.Held(2)) throw new InvalidOperationException("检测到手动操作，已停止。");
     }

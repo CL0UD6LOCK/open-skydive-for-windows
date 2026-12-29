@@ -2,16 +2,18 @@ using System.Diagnostics;
 using System.IO;
 using System.Windows;
 using System.Windows.Automation;
+using System.Text.RegularExpressions;
 using static OpenSkydive.Native;
 
 namespace OpenSkydive;
 
-// All interactive checks use a fresh private practice process. Never select a user's app.
-internal static class Acceptance
+// Only test freshly created windows using synthetic data.
+internal static partial class Acceptance
 {
     internal static int Run(Application app, string mode)
     {
-        using var child = mode is "--preview" or "--notepad-test" ? null : App.OpenPractice();
+        using var child = mode is "--preview" or "--notepad-test" or "--edge-test" or "--calc-test" or "--calc-live" or "--math-test" or "--multiline-test" or "--web-test" or "--chrome-test" or "--site-check" or "--edge-site-check" ? null :
+            App.OpenPractice(mode == "--vision-test" ? "--canvas" : "--practice");
         var main = new MainWindow();
         app.ShutdownMode = ShutdownMode.OnExplicitShutdown;
         main.ContentRendered += async (_, _) =>
@@ -22,7 +24,23 @@ internal static class Acceptance
             try
             {
                 if (mode == "--notepad-test") { main.Hide(); await Notepad(); }
-                else if (child == null) main.RenderTo("panel.png");
+                else if (mode == "--transfer-test") { main.Hide(); await Transfer(main, child!); }
+                else if (mode == "--transport-test") { main.Hide(); await Transport(main, child!); }
+                else if (mode is "--web-test" or "--chrome-test") { await BrowserCheck(main, mode == "--chrome-test"); }
+                else if (mode is "--site-check" or "--edge-site-check") { main.Hide(); await SiteCheck(mode == "--edge-site-check"); }
+                else if (mode == "--math-test") { main.Hide(); await MathTest(); }
+                else if (mode == "--multiline-test") { main.Hide(); await Notepad(null, mode); }
+                else if (mode is "--calc-test" or "--calc-live") { main.Hide(); await Notepad(main, mode); }
+                else if (mode == "--edge-test") { main.Hide(); await Edge(); }
+                else if (mode == "--vision-test") { main.Hide(); await Vision(child!); }
+                else if (child == null)
+                {
+                    main.RenderTo("panel.png");
+                    if (!main.IsDragPoint(new(300, 19)) || !main.IsDragPoint(new(55, 50)) ||
+                       main.IsDragPoint(new(550, 52)) || main.IsDragPoint(new(300, 270)))
+                        throw new InvalidOperationException("标题栏拖动范围错误");
+                    File.WriteAllText("preview.txt", "ok=True topEdge=True logo=True buttonsExcluded=True");
+                }
                 else
                 {
                     var t = await App.FindPractice(child, CancellationToken.None);
@@ -34,8 +52,12 @@ internal static class Acceptance
                     }
                     main.SelectTarget(t);
                     var before = Pointer();
-                    var probe = mode == "--smoke" ? null : new CancelProbe(mode);
-                    await main.Start("在练习内容中输入“早安 Windows 2026”，然后点击“确认输入”", probe);
+                    var probe = mode is "--focus-test" or "--esc-test" ? new CancelProbe(mode) : null;
+                    var start = DateTime.Now;
+                    if (mode == "--compose-test")
+                        await main.Start("在练习场里面，输入\"你好我是deepseek\"，然后在末尾输入现在的年月日，星期数，本地时间，以及当前的模型版本，最后输入50以内的所有质数");
+                    else if (mode == "--retry-test") await main.Start("分步输入", new RepeatProbe());
+                    else await main.Start("在练习内容中输入“早安 Windows 2026”，然后点击“确认输入”", probe);
                     probe?.Other?.Close();
                     if (probe != null && !probe.Triggered) throw new InvalidOperationException("测试未触发。" + main.LastNotice);
                     var result = await Task.Run(() =>
@@ -43,11 +65,25 @@ internal static class Acceptance
                         var root = AutomationElement.FromHandle(t.Handle);
                         var label = root.FindFirst(TreeScope.Descendants,
                             new PropertyCondition(AutomationElement.AutomationIdProperty, "Result"));
-                        return label?.Current.Name;
+                        var edit = root.FindFirst(TreeScope.Descendants, new PropertyCondition(AutomationElement.AutomationIdProperty, "Entry"));
+                        return (Label: label?.Current.Name, Value: ((ValuePattern)edit.GetCurrentPattern(ValuePattern.Pattern)).Current.Value);
                     }).WaitAsync(TimeSpan.FromSeconds(4));
-                    var ok = probe == null ? result == "已确认 1 次 · 早安 Windows 2026" && main.Completed >= 2 :
-                        result == "等待输入" && main.Completed == 0 && main.LastNotice.Contains("已停止");
+                    var ok = probe == null ? result.Label == "已确认 1 次 · 早安 Windows 2026" && main.Completed >= 2 :
+                        result.Label == "等待输入" && main.Completed == 0 && main.LastNotice.Contains("已停止");
+                    if (mode == "--compose-test")
+                    {
+                        var value = result.Value;
+                        var date = start.ToString("yyyy年M月d日");
+                        var week = start.ToString("dddd", System.Globalization.CultureInfo.GetCultureInfo("zh-CN"));
+                        var times = Enumerable.Range(0, (int)(DateTime.Now - start).TotalSeconds + 2).Select(i => start.AddSeconds(i).ToString("HH:mm:ss"));
+                        ok = value.StartsWith("你好我是deepseek") && value.LastIndexOf("你好我是deepseek", StringComparison.Ordinal) == 0 &&
+                            value.Contains(date) && value.Contains(week) && times.Any(value.Contains) && value.Contains("deepseek-flash") &&
+                            string.Join(",", Regex.Matches(value, @"\d+").Select(m => m.Value).TakeLast(15)) == "2,3,5,7,11,13,17,19,23,29,31,37,41,43,47" &&
+                            result.Label == "等待输入" && main.Completed == 1;
+                    }
+                    if (mode == "--retry-test") ok = result.Value == "甲乙" && main.Completed == 2 && main.LastNotice.Contains("重复输入");
                     var line = $"ok={ok} primaryUnchanged={before == Pointer()} panel={main.IsVisible} steps={main.Completed} {main.LastNotice}";
+                    if (mode is "--compose-test" or "--retry-test") line += " readback=" + result.Value;
                     if (!ok || !main.IsVisible) throw new InvalidOperationException(line);
                     File.WriteAllText(mode[2..] + ".txt", line);
                 }
@@ -61,26 +97,44 @@ internal static class Acceptance
         };
         return app.Run(main);
     }
-    // The test is local. Never inspect an existing Notepad session or transmit its UI labels.
-    static async Task Notepad()
+    static async Task MathTest()
+    {
+        using var timeout = new CancellationTokenSource(47000);
+        var ct = timeout.Token;
+        var calc = await Calculator.Launch(ct);
+        var pointer = new PointerWindow();
+        var pos = Pointer();
+        try
+        {
+            await FocusTest(calc, ct);
+            var results = new List<string>();
+            foreach (var (goal, expected) in new[]{("10÷6，保留三位小数","1.667"),("1除以8，保留3位小数","0.125"),
+                ("1/2 保留3位小数","0.500"),("1-2 保留3位小数","-1.000"),("√30，保留3位小数","5.477")})
+            {
+                var calcTask = Calculation.Parse(goal, true)!;
+                var value = await Calculator.Execute(calc, calcTask, pointer, _ => { }, () => { }, ct);
+                if (value != expected) throw new InvalidOperationException($"{goal} -> {value}");
+                results.Add($"{calcTask.Formula} -> {value}");
+            }
+            var original = Calculation.Parse("在计算器里面计算根号30的值，保留3位小数。然后把结果写入到记事本里面。同时在后面加上当前的年月日星期时间，精确到分钟。然后输出《百年孤独》中文译本的开篇第一段。最后输出100-150中最小和最大的质数", false);
+            if (original is not { Operator: '√', Left: "30", Places: 3, WriteBack: true } || !original.Tail.Contains("100-150") ||
+               !original.Tail.Contains("精确到分钟") || original.Format(1.2345m) != "1.235") throw new InvalidOperationException("复合指令解析失败。");
+            File.WriteAllText("math-test.txt", $"ok=True primaryUnchanged={pos == Pointer()} " + string.Join(" | ", results));
+        }
+        finally { pointer.Close(); await Task.Run(() => Calculator.CloseTestWindow(calc)); }
+    }
+    // Never inspect an existing Notepad session. The live fixture only uses synthetic data.
+    static async Task Notepad(MainWindow? main = null, string mode = "--notepad-test")
     {
         if (Process.GetProcessesByName("notepad").Length != 0) throw new InvalidOperationException("记事本正在使用，已跳过。");
         var id = "sky-mvp-" + Guid.NewGuid().ToString("N");
         var file = Path.Combine(Path.GetTempPath(), id + ".txt");
-        const string sample = "光标二号 · Windows 2026";
+        string sample = "光标二号 · Windows 2026";
+        if (mode == "--multiline-test") sample = "5.477\n2026年12月29日 星期二 20:00\n\n" + string.Concat(Enumerable.Repeat("连续数字验证 777、888、999、000，结果 5.477。", 5)) + "\n101 和 149";
         await File.WriteAllTextAsync(file, "", new System.Text.UTF8Encoding(true));
-        var start = new ProcessStartInfo(Path.Combine(Environment.SystemDirectory, "notepad.exe")) { UseShellExecute = false };
-        start.ArgumentList.Add(file);
-        start.Environment.Remove("DEEPSEEK_API_KEY");
-        using var proc = Process.Start(start);
-        using var timeout = new CancellationTokenSource(15000);
+        using var timeout = new CancellationTokenSource(95000);
         var ct = timeout.Token;
-        Target? t = null;
-        while (t == null)
-        {
-            await Task.Delay(100, ct);
-            t = Native.Windows().FirstOrDefault(x => x.Process.Equals("notepad", StringComparison.OrdinalIgnoreCase) && x.Title.Contains(id));
-        }
+        var t = await MainWindow.LaunchNotepad(ct, file);
         bool Own() => Pid(t.Handle) == t.Pid && Title(t.Handle).Contains(id);
         var pointer = new PointerWindow();
         try
@@ -89,6 +143,39 @@ internal static class Acceptance
             if (!Own()) throw new InvalidOperationException("标识已变更");
             await Task.Run(() => AutomationElement.FromHandle(t.Handle).SetFocus(), ct);
             await t.Activate(ct);
+            if (main != null)
+            {
+                var posBefore = Pointer();
+                if (mode == "--calc-test") main.SelectTarget(t);
+                var command = "在计算器里面计算根号30的值，保留3位小数。然后把结果写入到记事本里面。";
+                if (mode == "--calc-live") command += "同时在后面加上当前的年月日星期时间，精确到分钟。然后输出一段约80字的中文测试文字。最后输出100-150中最小和最大的质数。所有内容放在同一行，用空格隔开。";
+                await main.Start(command, mode == "--calc-test" ? new RepeatProbe() : null);
+                if (main.TestCalculator == null || !main.LastNotice.Contains("√30 = 5.477"))
+                    throw new InvalidOperationException(main.LastNotice);
+                var report = main.LastNotice;
+                if (mode == "--calc-live")
+                {
+                    await main.Start("我们刚才求的平方根保留三位小数是多少？只回答数字，不要操作电脑。");
+                    if (!main.LastNotice.Contains("5.477") || main.Completed != 0)
+                        throw new InvalidOperationException("对话追问失败 " + main.LastNotice);
+                    main.RenderTo("conversation.png");
+                }
+                main.Hide();
+                if (!Own()) throw new InvalidOperationException("记事本目标改变");
+                await Task.Run(() => AutomationElement.FromHandle(t.Handle).SetFocus(), ct);
+                await t.Activate(ct);
+                var entry = await Task.Run(() => Desktop.Inspect(t, ct).Items.First(c => c.Role == "Document"), ct);
+                await Task.Run(() => Desktop.CheckKeyboard(t, entry, ct), ct);
+                t.Guard(ct);
+                Key("ctrl+s");
+                await Task.Delay(750, ct);
+                sample = await File.ReadAllTextAsync(file, ct);
+                bool ok = mode == "--calc-test" ? sample == "5.477" :
+                    sample.StartsWith("5.477 ") && Regex.IsMatch(sample, @"\d{2}:\d{2}(?!:)") && sample.Contains("101") && sample.Contains("149");
+                if (!ok) throw new InvalidOperationException("保存后内容错误 " + sample[..Math.Min(60, sample.Length)]);
+                File.WriteAllText(mode[2..] + ".txt", $"ok=True primaryUnchanged={posBefore == Pointer()} fileVerified=True {report} chars={sample.Length} prefix={sample[..Math.Min(36, sample.Length)]}");
+                return;
+            }
             var view = await Task.Run(() => Desktop.Inspect(t, ct), ct);
             var edit = view.Items.Where(x => x.Role == "Document").OrderByDescending(x => x.Rect.Height).FirstOrDefault()
                 ?? throw new InvalidOperationException("找不到文档编辑区。");
@@ -105,21 +192,32 @@ internal static class Acceptance
             if (!Own()) throw new InvalidOperationException("测试窗口已更改");
             t.Guard(ct); Key("ctrl+s");
             await Task.Delay(900, ct);
-            if (await File.ReadAllTextAsync(file, ct) != sample) throw new InvalidOperationException("回读内容不符。");
-            File.WriteAllText("notepad-test.txt", $"ok=True primaryUnchanged={pos == Pointer()} ctrl+s=True Chinese=True");
+            var saved = (await File.ReadAllTextAsync(file, ct)).Replace("\r\n", "\n");
+            var actual = await Task.Run(() => Desktop.ReadText(edit), ct);
+            if (saved != sample || actual != sample) throw new InvalidOperationException($"回读内容不符。期望{sample.Length} 文件{saved.Length} 控件{actual?.Length} 文件匹配={saved == sample} 控件匹配={actual == sample}");
+            File.WriteAllText(mode[2..] + ".txt", $"ok=True primaryUnchanged={pos == Pointer()} ctrl+s=True Chinese=True chars={sample.Length}");
         }
         finally
         {
             pointer.Close();
+            if (main?.TestCalculator is { } calc) await Task.Run(() => Calculator.CloseTestWindow(calc));
             if (Own() && !Title(t.Handle).Contains('*'))
             {
                 var content = File.ReadAllText(file);
-                if (content is sample or "")
+                if (content.Replace("\r\n", "\n") == sample || content == "")
                 {
                     using var child = Process.GetProcessById(t.Pid);
                     if (child.MainWindowHandle == t.Handle && child.CloseMainWindow() && child.WaitForExit(1800)) File.Delete(file);
                 }
             }
+        }
+    }
+    sealed class RepeatProbe : IPlanner
+    {
+        public Task<Plan> Next(string goal, Target target, Snapshot snapshot, List<string> history, CancellationToken ct)
+        {
+            var edit = snapshot.Items.Single(x => x.Name == "练习内容");
+            return Task.FromResult(new Plan([new Step("type", edit.Id, history.Count == 0 ? "甲" : "甲乙")], false));
         }
     }
     sealed class CancelProbe(string mode) : IPlanner
@@ -145,4 +243,3 @@ internal static class Acceptance
         }
     }
 }
-

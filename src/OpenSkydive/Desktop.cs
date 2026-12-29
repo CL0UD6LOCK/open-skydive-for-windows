@@ -5,20 +5,31 @@ using UI = System.Windows.Automation.AutomationElement;
 
 namespace OpenSkydive;
 
-internal record ControlRef(int Id, string Role, string Name, Box Rect, UI Element)
+internal record ControlRef(int Id, string Role, string Name, Box Rect, UI Element, bool Focused, bool Editable, string? Link = null)
 {
-    public bool Editable => Role is "Edit" or "Document" or "ComboBox";
-    public object Describe() => new { id = Id, role = Role, name = Name };
+    public object Describe(Box window) => new
+    {
+        id = Id,
+        role = Role,
+        name = Name,
+        link = Link,
+        focused = Focused,
+        editable = Editable,
+        x = (Rect.Center.X - window.Left) * 1000 / window.Width,
+        y = (Rect.Center.Y - window.Top) * 1000 / window.Height
+    };
 }
-internal record Snapshot(Box Bounds, List<ControlRef> Items)
+internal record Snapshot(Box Bounds, List<ControlRef> Items, string? Image = null, PageInfo? Page = null, Uri? Location = null)
 {
     public ControlRef Get(int id) => Items.Find(c => c.Id == id) ?? throw new InvalidOperationException("窗口中找不到指定控件，已停止。");
 }
+// Thrown before any UIA action or keystroke has been dispatched.
+internal sealed class TargetUnavailableException(string message) : InvalidOperationException(message);
 internal static class Desktop
 {
     static readonly ControlType[] Roles = [ControlType.Button,ControlType.Edit,ControlType.Document,
         ControlType.CheckBox,ControlType.ComboBox,ControlType.ListItem,ControlType.RadioButton,ControlType.Hyperlink,
-        ControlType.MenuItem,ControlType.TabItem,ControlType.TreeItem,ControlType.SplitButton];
+        ControlType.MenuItem,ControlType.TabItem,ControlType.TreeItem,ControlType.SplitButton,ControlType.DataItem,ControlType.HeaderItem,ControlType.Custom];
     static Box ToBox(Rect r) => new((int)Math.Ceiling(r.Left), (int)Math.Ceiling(r.Top), (int)Math.Floor(r.Right), (int)Math.Floor(r.Bottom));
     static string Short(string? s)
     {
@@ -26,14 +37,31 @@ internal static class Desktop
         var v = s.Trim().Replace('\n', ' ').Replace('\r', ' ');
         return v[..Math.Min(72, v.Length)];
     }
-    public static Snapshot Inspect(Target t, CancellationToken ct)
+    public static Snapshot Inspect(Target t, CancellationToken ct, bool vision = false)
+    {
+        var browser = t.Process.ToLowerInvariant() is "msedge" or "chrome" or "firefox" or "brave";
+        var view = Scan(t, ct, vision, browser);
+        // Chromium may start exposing its renderer tree only after the first UIA call.
+        if (browser && !view.Items.Any(c => c.Role == "Document"))
+        {
+            foreach (var delay in new[] { 150, 300, 550 })
+            {
+                if (ct.WaitHandle.WaitOne(delay)) ct.ThrowIfCancellationRequested();
+                view = Scan(t, ct, vision, browser);
+                if (view.Items.Any(c => c.Role == "Document")) break;
+            }
+        }
+        return vision ? view with { Image = WindowImage.Capture(t, view.Bounds, ct) } : view;
+    }
+    internal static Snapshot Scan(Target t, CancellationToken ct, bool vision, bool browser, UI? page = null)
     {
         t.Guard(ct);
-        var root = UI.FromHandle(t.Handle);
+        var root = page ?? UI.FromHandle(t.Handle);
         var bounds = Bounds(t.Handle);
         var request = new CacheRequest();
         foreach (var property in new[]{UI.NameProperty,UI.ControlTypeProperty,UI.BoundingRectangleProperty,
-            UI.IsEnabledProperty,UI.IsOffscreenProperty,UI.IsPasswordProperty,UI.AutomationIdProperty})
+            UI.IsEnabledProperty,UI.IsOffscreenProperty,UI.IsPasswordProperty,UI.AutomationIdProperty,UI.ClassNameProperty,
+            UI.HasKeyboardFocusProperty,UI.IsInvokePatternAvailableProperty,ValuePattern.IsReadOnlyProperty,UI.HelpTextProperty})
             request.Add(property);
         List<ControlRef> list = [];
         using (request.Activate())
@@ -45,23 +73,55 @@ internal static class Desktop
                 try
                 {
                     var c = e.Cached;
-                    if (c.IsOffscreen || !c.IsEnabled || c.IsPassword || c.BoundingRectangle.IsEmpty) continue;
+                    if (c.IsOffscreen || c.BoundingRectangle.IsEmpty) continue;
+                    if (vision && c.IsPassword) throw new InvalidOperationException("检测到密码框，未发送截图。");
+                    if (!c.IsEnabled || c.IsPassword) continue;
                     var b = ToBox(c.BoundingRectangle);
                     if (b.Width < 4 || b.Height < 4 || !bounds.Contains(b.Center)) continue;
                     var role = c.ControlType.ProgrammaticName.Split('.').Last();
                     var name = Short(c.Name);
-                    if (role == "Document") name = "文档编辑区";
+                    if (page != null && role == "Edit" && name.Length == 0) name = Short(c.HelpText);
+                    if (role == "Custom" && e.GetCachedPropertyValue(UI.IsInvokePatternAvailableProperty) is not true) continue;
+                    var readOnly = e.GetCachedPropertyValue(ValuePattern.IsReadOnlyProperty, true);
+                    bool editable = readOnly is not true && (role is "Edit" or "ComboBox" || role == "Document" && (!browser || readOnly is false));
+                    if (role == "Document") name = editable ? "文档编辑区" : "网页";
                     if (role == "Edit" && (name.Length > 36 || name.Contains('@'))) name = "输入框";
                     if (name.Length == 0) name = Short(c.AutomationId);
+                    if (page != null && role == "Edit" && editable &&
+                        System.Text.RegularExpressions.Regex.IsMatch($"{c.ClassName} {c.AutomationId} {c.HelpText}", @"(?i)(?:^|[^a-z])search(?:box|input|field)?(?:$|[^a-z])|搜索|检索"))
+                        name = name.Length == 0 ? "搜索框" : Short("搜索框 " + name);
                     if (c.AutomationId is "Close" or "Minimize" or "Maximize" or "Restore" or "SystemMenuBar") continue;
-                    list.Add(new(list.Count + 1, role, name, b, e));
-                    if (list.Count >= 140) break;
+                    var link = page != null && role == "Hyperlink" ? Browser.Locator(e) : null;
+                    list.Add(new(0, role, name, b, e, c.HasKeyboardFocus, editable, link));
                 }
                 catch (ElementNotAvailableException) { }
             }
         }
         t.Guard(ct);
-        return new(bounds, list);
+        var items = list.OrderByDescending(i => i.Focused).ThenByDescending(i => i.Editable)
+            .ThenBy(i => i.Role == "TabItem")
+            .Take(180).Select((c, i) => c with { Id = i + 1 }).ToList();
+        return new(bounds, items);
+    }
+    // Local verification only. Never include existing field contents in the planner request.
+    public static string? ReadText(ControlRef item)
+    {
+        var e = item.Element;
+        if (!item.Editable || e.Current.IsPassword) return null;
+        string? text = null;
+        if (e.TryGetCurrentPattern(TextPattern.Pattern, out var p))
+            text = ((TextPattern)p).DocumentRange.GetText(4097);
+        else if (e.TryGetCurrentPattern(ValuePattern.Pattern, out p))
+            text = ((ValuePattern)p).Current.Value;
+        return text?.Length <= 4096 ? text.Replace("\r\n", "\n").TrimEnd('\r').Replace('\r', '\n') : null;
+    }
+    public static void CheckPixel(Target target, Pt p, CancellationToken ct)
+    {
+        target.Guard(ct);
+        var e = UI.FromPoint(new Point(p.X, p.Y));
+        if (!Hit(target.Handle, p) || e == null || e.Current.IsPassword || !Related(e, UI.FromHandle(target.Handle)))
+            throw new InvalidOperationException("无法确认落点属于目标窗口，或落点为密码框。");
+        target.Guard(ct);
     }
     static bool Related(UI child, UI ancestor)
     {
@@ -73,17 +133,55 @@ internal static class Desktop
         }
         return false;
     }
-    public static void CheckPoint(Target t, ControlRef item, Pt point, CancellationToken ct)
+    static Box CurrentBox(ControlRef item)
+    {
+        var current = item.Element.Current;
+        if (current.IsPassword) throw new InvalidOperationException("密码框不可操作。");
+        if (!current.IsEnabled || current.IsOffscreen || current.BoundingRectangle.IsEmpty)
+            throw new TargetUnavailableException("目标控件不再可用，已停止。");
+        return ToBox(current.BoundingRectangle);
+    }
+    static bool Matches(Target t, ControlRef item, Pt p)
+    {
+        if (!Hit(t.Handle, p)) return false;
+        var under = UI.FromPoint(new Point(p.X, p.Y));
+        return under != null && !under.Current.IsPassword && Related(under, item.Element);
+    }
+    static IEnumerable<Pt> Candidates(Box rect)
+    {
+        yield return rect.Center;
+        foreach (var (xf, yf) in new[] { (20, 50), (80, 50), (50, 25), (50, 75), (10, 25), (90, 25), (10, 75), (90, 75) })
+            yield return new(rect.Left + rect.Width * xf / 100, rect.Top + rect.Height * yf / 100);
+    }
+    internal static Pt Locate(Target t, ControlRef item, CancellationToken ct)
+    {
+        try
+        {
+            t.Guard(ct);
+            var rect = CurrentBox(item);
+            var frame = Bounds(t.Handle);
+            var clip = new Box(Math.Max(rect.Left, frame.Left), Math.Max(rect.Top, frame.Top),
+                Math.Min(rect.Right, frame.Right), Math.Min(rect.Bottom, frame.Bottom));
+            if (clip.Width >= 4 && clip.Height >= 4)
+            {
+                foreach (var p in Candidates(clip).Distinct())
+                {
+                    t.Guard(ct);
+                    if (Matches(t, item, p)) return p;
+                }
+            }
+            throw new TargetUnavailableException($"无法确认{(item.Editable ? "输入框" : "控件")}的可见位置，请检查弹窗或遮挡。");
+        }
+        catch (ElementNotAvailableException)
+        {
+            throw new TargetUnavailableException("页面中原来的控件已消失。");
+        }
+    }
+    static void CheckPoint(Target t, ControlRef item, Pt point, CancellationToken ct)
     {
         t.Guard(ct);
-        if (!Hit(t.Handle, point)) throw new InvalidOperationException("目标被其他窗口遮挡，已停止。");
-        var current = item.Element.Current;
-        if (current.IsPassword || !current.IsEnabled || current.IsOffscreen || current.BoundingRectangle.IsEmpty ||
-            !ToBox(current.BoundingRectangle).Contains(point))
-            throw new InvalidOperationException("目标控件发生变化，已停止。");
-        var under = UI.FromPoint(new Point(point.X, point.Y));
-        if (under == null || under.Current.IsPassword || !Related(under, item.Element))
-            throw new InvalidOperationException("落点与选定控件不符，已停止。");
+        if (!CurrentBox(item).Contains(point) || !Matches(t, item, point))
+            throw new TargetUnavailableException("移动过程中落点已改变，未执行点按。");
     }
     public static void ActAt(Target t, ControlRef item, Pt point, CancellationToken ct)
     {
@@ -113,14 +211,21 @@ internal static class Desktop
         }
         throw new InvalidOperationException("这个控件不支持独立点按。已保留主鼠标位置。");
     }
-    public static void CheckKeyboard(Target t, ControlRef? item, CancellationToken ct)
+    public static UI CheckKeyboard(Target t, ControlRef? item, CancellationToken ct, UI? verified = null)
     {
         t.Guard(ct);
         var e = UI.FocusedElement;
-        if (e == null || e.Current.IsPassword || !Related(e, UI.FromHandle(t.Handle)))
+        if (e == null || e.Current.IsPassword)
             throw new InvalidOperationException("无法确认键盘焦点或目标为密码框，已停止。");
-        if (item != null && (!item.Editable || !Related(e, item.Element)))
+        // The first character checks the entire ancestry. On subsequent characters the
+        // focused runtime ID must stay identical, even for nested browser inputs.
+        if (verified != null)
+        {
+            if (!Automation.Compare(e, verified)) throw new InvalidOperationException("输入焦点已改变，已停止。");
+        }
+        else if (!Related(e, UI.FromHandle(t.Handle)) || item != null && (!item.Editable || !Related(e, item.Element)))
             throw new InvalidOperationException("输入框没有获得焦点，已停止。");
         t.Guard(ct);
+        return e;
     }
 }

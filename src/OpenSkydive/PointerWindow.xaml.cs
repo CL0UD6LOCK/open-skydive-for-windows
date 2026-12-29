@@ -39,16 +39,18 @@ public partial class PointerWindow : Window
         await Task.Delay(45, ct);
         Place(to);
     }
-    internal async Task Click(Target target, ControlRef control, CancellationToken ct)
+    internal async Task Click(Target target, ControlRef control, CancellationToken ct, Pt? verifiedPoint = null)
     {
-        var p = control.Rect.Center;
+        var p = verifiedPoint ?? control.Rect.Center;
         target.Guard(ct);
-        if (!Hit(target.Handle, p)) throw new InvalidOperationException("落点被其他窗口遮挡，已停止。");
+        if (!Hit(target.Handle, p)) throw new TargetUnavailableException("落点被其他窗口遮挡，已停止。");
         Pulse.Visibility = Visibility.Visible;
         try
         {
             await Task.Run(() => Desktop.ActAt(target, control, p, ct), ct).WaitAsync(TimeSpan.FromSeconds(3), ct);
             await Task.Delay(120, ct);
+            if (control.Editable)
+                await Task.Run(() => Desktop.CheckKeyboard(target, control, ct), ct).WaitAsync(TimeSpan.FromSeconds(3), ct);
         }
         finally { Pulse.Visibility = Visibility.Hidden; }
     }
