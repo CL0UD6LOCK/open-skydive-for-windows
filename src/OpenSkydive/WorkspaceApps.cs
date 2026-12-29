@@ -11,7 +11,9 @@ internal static class WorkspaceApps
     {
         ["notepad"] = ["记事本", "notepad"],
         ["calculator"] = ["计算器", "calculator"],
+#if DEVTOOLS
         ["practice"] = ["练习场", "practice"],
+#endif
         ["msedge"] = ["edge", "msedge", "浏览器"],
         ["chrome"] = ["chrome", "谷歌浏览器"],
         ["winword"] = ["word", "微软文档"],
@@ -57,7 +59,7 @@ internal static class WorkspaceApps
         var before = Native.Windows().Select(t => t.Handle).ToHashSet();
         ct.ThrowIfCancellationRequested();
         var info = new ProcessStartInfo(path) { UseShellExecute = false, WorkingDirectory = Path.GetDirectoryName(path)! };
-        info.Environment.Remove("DEEPSEEK_API_KEY");
+        ApiSettings.StripKeys(info);
         using var process = Process.Start(info);
         for (int i = 0; i < 75; i++)
         {

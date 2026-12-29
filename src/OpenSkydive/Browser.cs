@@ -105,7 +105,7 @@ internal sealed class Browser(Uri origin)
         var exe = Executable(kind) ?? throw new InvalidOperationException($"未找到 {kind}，请检查安装或指定其他浏览器。");
         var name = Path.GetFileNameWithoutExtension(exe);
         var start = new ProcessStartInfo(exe) { UseShellExecute = false };
-        start.Environment.Remove("DEEPSEEK_API_KEY");
+        ApiSettings.StripKeys(start);
         if (testProfile != null)
         {
             if (fixtureTitle != null) start.ArgumentList.Add("--force-renderer-accessibility");

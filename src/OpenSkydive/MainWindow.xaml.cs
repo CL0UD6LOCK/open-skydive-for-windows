@@ -29,8 +29,7 @@ public partial class Hud : Window
 
 public partial class MainWindow : Window
 {
-    readonly string configured = Environment.GetEnvironmentVariable("DEEPSEEK_API_KEY")?.Trim() ?? "";
-    string KeyValue => Password.Password.Length > 0 ? Password.Password.Trim() : configured;
+    string? lastEndpoint;
     Target? fixtureTarget;
     nint hwnd;
     ForegroundTracker? tracker;
@@ -47,6 +46,8 @@ public partial class MainWindow : Window
     public MainWindow()
     {
         InitializeComponent();
+        InitApi();
+        InitUpdates();
         Goal.PreviewMouseLeftButtonDown += (_, _) => PauseForEdit();
         AutoVision.IsChecked = VisionPreference.Enabled;
         UpdateVisionMode();
@@ -61,6 +62,7 @@ public partial class MainWindow : Window
             hwnd = new WindowInteropHelper(this).Handle;
             EnableGlass();
             tracker = new ForegroundTracker(RememberForeground);
+            RememberForeground(Native.GetForegroundWindow());
             HwndSource.FromHwnd(hwnd).AddHook(Hotkey);
             summon = Native.RegisterHotKey(hwnd, 101, 0x4003, 32);
             if (!summon) Shortcut.Text = "快捷键已被占用，可从任务栏打开";
@@ -68,8 +70,7 @@ public partial class MainWindow : Window
         Loaded += (_, _) =>
         {
             ThreadView.MaxHeight = Math.Clamp(SystemParameters.WorkArea.Height - 360, 120, 292);
-            UpdateKey(this, new RoutedEventArgs());
-            if (KeyValue.Length == 0) Settings.Visibility = Visibility.Visible;
+            if (!Ready(out _)) Settings.Visibility = Visibility.Visible;
             Goal.Focus();
         };
         SizeChanged += (_, _) =>
@@ -142,13 +143,6 @@ public partial class MainWindow : Window
         Notice.Foreground = Brushes.RoyalBlue;
         Notice.Visibility = Visibility.Visible;
     }
-    void UpdateKey(object s, RoutedEventArgs e)
-    {
-        if (Dot == null || KeyHint == null) return;
-        Dot.Fill = KeyValue.Length > 0 ? Brushes.SeaGreen : Brushes.DarkOrange;
-        KeyHint.Text = Password.Password.Length > 0 ? "使用本次填写的密钥，退出后清除。" :
-            configured.Length > 0 ? "正在使用环境变量 DEEPSEEK_API_KEY。填写新密钥仅对本次会话生效。" : "填入 DeepSeek 密钥，仅本次会话使用。也可以设置 DEEPSEEK_API_KEY 后重启。";
-    }
     internal bool IsDragPoint(Point p)
     {
         if (p.Y > Header.TranslatePoint(new Point(0, Header.ActualHeight), this).Y + 2) return false;
@@ -167,7 +161,7 @@ public partial class MainWindow : Window
     {
         bool auto = AutoVision.IsChecked == true;
         ModeLabel.Text = auto ? "自动视觉" : "仅控件";
-        ModeLabel.ToolTip = auto ? "自动选窗口，控件不足时向 DeepSeek 发送目标窗口截图。可在设置关闭。" : "自动选窗口，仅使用控件，不发送截图。";
+        ModeLabel.ToolTip = auto ? "自动选窗口，控件不足时向当前服务 发送目标窗口截图。可在设置关闭。" : "自动选窗口，仅使用控件，不发送截图。";
     }
     void Settings_Click(object s, RoutedEventArgs e)
     {
@@ -217,6 +211,7 @@ public partial class MainWindow : Window
         Goal.IsReadOnly = busy && !live;
         Mic.IsEnabled = !busy || live;
         AutoVision.IsEnabled = !busy;
+        HideDuringControl.IsEnabled = !busy;
         UpdateSend();
     }
     // Acceptance tests supply their own synthetic target. Interactive runs always resolve it.
@@ -252,7 +247,20 @@ public partial class MainWindow : Window
         TaskStage[]? stages = null;
         var web = selected == null && tabClose == null && !TabCloseRequest.MentionsTabClosure(goal) ? Destination.FromGoal(goal) : null;
         Browser? browser = null;
-        if (tabClose == null && web?.OpenOnly != true && testPlanner == null && KeyValue.Length == 0) { Settings.Visibility = Visibility.Visible; Password.Focus(); Inform("请先填写 DeepSeek API Key。", true); return; }
+        var api = CurrentApi();
+        if (tabClose == null && web?.OpenOnly != true && testPlanner == null && !Ready(out var apiError))
+        {
+            Settings.Visibility = Visibility.Visible;
+            Inform(apiError, true);
+            return;
+        }
+        if (lastEndpoint != null && lastEndpoint != api.BaseUrl)
+        {
+            turns.Clear();
+            revisions.Clear();
+            pendingChoice = null;
+        }
+        lastEndpoint = api.BaseUrl;
         if (goal.Length == 0) { Inform("请输入要执行的任务。", true); return; }
         if (!Native.RegisterHotKey(hwnd, 102, 0x4000, 27))
         {
@@ -270,8 +278,9 @@ public partial class MainWindow : Window
             if (live) { if (!editing) Inform(message); }
             else hud.Status(Listening ? "听取中  ·  " + message : message);
         }
-        var model = new DeepSeek(KeyValue, turns, Status, revisions: revisions.ToArray())
+        var model = new DeepSeek(api.Key, turns, Status, revisions: revisions.ToArray())
         {
+            Api = api,
             Preferences = command == null ? memory.Context : [],
             RecentTarget = previous != null && Native.Pid(previous.Handle)==previous.Pid ? previous.Process : null
         };
@@ -287,7 +296,8 @@ public partial class MainWindow : Window
             return await Resolve(WorkspaceApps.Requested(change.Text, goal), goal, ct);
         }
         var agent = new Agent(testPlanner ?? model, Status, vision, Switch)
-            { Avoid = Avoid, Reveal = RevealPanel, SystemDrag = UseSystemMouse.IsChecked == true, Closures = closures };
+            { Avoid = Avoid, Reveal = RevealPanel, SystemDrag = UseSystemMouse.IsChecked == true, Closures = closures,
+              RenewTimeout = () => cts.CancelAfter(TimeSpan.FromSeconds(120)) };
         var monitor = new DispatcherTimer { Interval = TimeSpan.FromMilliseconds(50) };
         monitor.Tick += (_, _) =>
         {
@@ -344,11 +354,13 @@ public partial class MainWindow : Window
                 var fixtureDir = webFixture == null ? null : Path.GetDirectoryName(webFixture.LocalPath);
                 target = await Browser.Launch(address, cts.Token, fixtureDir == null ? null : Path.Combine(fixtureDir, "profile"),
                     web.Preferred, Path.GetFileName(fixtureDir));
+#if DEVTOOLS
                 if (webFixture != null)
                 {
                     TestBrowser = target;
                     await Acceptance.FocusTest(target, cts.Token);
                 }
+#endif
                 openOnly = web.OpenOnly;
                 if (address != null) browser = new Browser(address);
             }
@@ -361,6 +373,9 @@ public partial class MainWindow : Window
                 cts.Token.ThrowIfCancellationRequested();
                 agent.VisualFirst = decision.Mode == "operate" && decision.Visual;
                 agent.TrackMotion = decision.Mode == "operate" && decision.TrackMotion;
+                agent.TurnBased = decision.Mode == "operate" && decision.TurnBased;
+                if (agent.TurnBased && previous == null && decision.App == "last")
+                    decision = decision with { App = "current" };
                 agent.NewDocument = decision.Mode == "operate" && decision.NewDocument;
                 agent.CloseWindow = decision.Mode == "operate" && decision.CloseWindow;
                 if (DesktopImage.Requested(goal, decision))
@@ -473,6 +488,7 @@ public partial class MainWindow : Window
             if (command != null) TestImageTarget = target;
             await target.Activate(cts.Token);
             if (!live) Hide();
+            else BeginPanelControl();
             monitor.Start();
             if (!agent.TrackMotion && stages == null && tabClose == null && browser == null && target.Handle == previous?.Handle && target.Pid == previous.Pid)
                 browser = previousBrowser;
@@ -505,11 +521,11 @@ public partial class MainWindow : Window
             if (command != null) TestError = ex;
             var reason = ex switch
             {
-                OperationCanceledException => interrupted ?? (cts.IsCancellationRequested ? "任务达到 120 秒上限，已停止。" : "已停止当前操作。"),
+                OperationCanceledException => interrupted ?? (cts.IsCancellationRequested ? "连续 120 秒未核实新进展，已停止。" : "已停止当前操作。"),
                 System.Runtime.InteropServices.COMException when tableTask => "Excel 无法完成操作，请检查是否有弹窗或正在编辑的单元格。",
                 TimeoutException => "等待窗口响应超时，请检查界面，未重复派发操作。",
                 JsonException => "模型返回格式不正确，请简化指令。",
-                System.Net.Http.HttpRequestException => "无法连接 DeepSeek，请检查网络。",
+                System.Net.Http.HttpRequestException => "无法连接模型，请检查地址和网络。",
                 System.Windows.Automation.ElementNotAvailableException => "控件已改变，请重新下达指令。",
                 _ => ex.Message
             };
@@ -545,7 +561,7 @@ public partial class MainWindow : Window
                 CaptureThumb.Source = null;
                 SetConversation(true);
             }
-            RevealPanel();
+            EndPanelControl();
             voiceTurn = false;
             if (IsLoaded && !IsVisible)
             {

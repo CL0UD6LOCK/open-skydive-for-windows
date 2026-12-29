@@ -11,7 +11,7 @@
         <TextBlock FontWeight="Bold" FontSize="22" Text="长期记忆"/>
         <CheckBox x:Name="EnabledBox" Margin="0,14,0,8" Grid.Row="1" FontSize="14" Content="在对话和操作中使用记忆"/>
         <TextBlock Grid.Row="2" TextWrapping="Wrap" Foreground="#516483" LineHeight="20" Margin="0,0,0,12"
-            Text="每行一条，可直接修改或删行。保存在本机，用 Windows 账户加密。启用后，全部条目会随任务发给 DeepSeek。请勿填写敏感信息。"/>
+            Text="每行一条，可直接修改或删行。保存在本机，用 Windows 账户加密。启用后，全部条目会随任务发给当前模型。请勿填写敏感信息。"/>
         <Border Grid.Row="3" Background="White" CornerRadius="10" BorderBrush="#C4D4EE" BorderThickness="1" Padding="11">
             <Grid>
                 <TextBlock x:Name="Example" Text="例如&#x0a;我说的小蓝指的是 Microsoft Edge&#x0a;默认用中文简短回复" FontSize="14" Foreground="#8092AD" LineHeight="24"/>

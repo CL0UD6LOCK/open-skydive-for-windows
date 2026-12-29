@@ -7,10 +7,17 @@
     <UseWPF>true</UseWPF>
     <Nullable>enable</Nullable>
     <ImplicitUsings>enable</ImplicitUsings>
+    <ApplicationIcon>OpenSkydive.ico</ApplicationIcon>
     <ApplicationManifest>app.manifest</ApplicationManifest>
-    <Version>0.10.8</Version>
+    <Version>0.11.0</Version>
+    <DevTools Condition="'$(DevTools)' == '' and '$(Configuration)' == 'Debug'">true</DevTools>
+    <DefineConstants Condition="'$(DevTools)' == 'true'">$(DefineConstants);DEVTOOLS</DefineConstants>
     <Product>OpenSkydive for Windows</Product>
   </PropertyGroup>
+  <ItemGroup Condition="'$(DevTools)' != 'true'">
+    <Compile Remove="Acceptance.cs;*Checks.cs;SiteCheck.cs;Practice.xaml.cs;SnakeWindow.cs;AlignmentSurface.cs;CameraSurface.cs" />
+    <Page Remove="Practice.xaml" />
+  </ItemGroup>
   <ItemGroup>
     <PackageReference Include="System.Speech" Version="10.0.0" />
   </ItemGroup>

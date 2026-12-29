@@ -7,10 +7,13 @@ internal static class App
     [STAThread]
     static int Main(string[] args)
     {
+        var app = new Application();
+#if DEVTOOLS
         if (args is ["--measure-window", var process]) return Acceptance.MeasureWindow(process);
         if (args is ["--measure-control", var appProcess, var match]) return Acceptance.MeasureWindow(appProcess, controlName: match);
         if (args is ["--measure-button", var appName, var label]) return Acceptance.MeasureWindow(appName, label);
-        var app = new Application();
+        if (args is ["--delivery-test" or "--api-live"]) return Task.Run(()=>Acceptance.VerifyDelivery(args[0]=="--api-live")).GetAwaiter().GetResult();
+        if (args is ["--turn-test"]) return Acceptance.Run(app, args[0]);
         if (args is ["--snake"]) return app.Run(new SnakeWindow());
         if (args is ["--alignment-sample"]) return app.Run(new AlignmentSurface());
         if (args is ["--camera-sample" or "--inverse-sample"]) return app.Run(new CameraSurface(args[0]=="--inverse-sample"));
@@ -50,6 +53,7 @@ internal static class App
         if (args is ["--edge-test" or "--vision-test" or "--calc-test" or "--calc-live" or "--math-test" or "--multiline-test" or "--document-test" or "--document-live"]) return Acceptance.Run(app, args[0]);
         if (args.Length == 1 && args[0] is "--smoke" or "--esc-test" or "--focus-test" or "--preview" or "--notepad-test" or "--compose-test" or "--retry-test")
             return Acceptance.Run(app, args[0]);
+#endif
         using var single = new Mutex(true, @"Local\OpenSkydive.Win.QuickPanel.01", out bool created);
         if (!created)
         {
@@ -63,10 +67,11 @@ internal static class App
         }
         return app.Run(new MainWindow());
     }
+#if DEVTOOLS
     internal static Process OpenPractice(string mode = "--practice")
     {
         var p = new ProcessStartInfo(Environment.ProcessPath!, mode) { UseShellExecute = false };
-        p.Environment.Remove("DEEPSEEK_API_KEY");
+        ApiSettings.StripKeys(p);
         return Process.Start(p)!;
     }
     internal static async Task<Target> FindPractice(Process p, CancellationToken ct)
@@ -79,4 +84,5 @@ internal static class App
         }
         throw new InvalidOperationException("未能打开练习场。");
     }
+#endif
 }

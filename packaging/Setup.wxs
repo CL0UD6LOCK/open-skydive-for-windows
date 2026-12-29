@@ -1,0 +1,79 @@
+<Wix xmlns="http://wixtoolset.org/schemas/v4/wxs">
+  <Package Name="OpenSkydive for Windows" Manufacturer="CL0UD6LOCK" Version="$(Version)"
+           UpgradeCode="5EAA103A-28CB-4F35-A7E0-A52597F8B24B" Language="1033" Scope="perUser" InstallerVersion="500">
+    <SummaryInformation Description="OpenSkydive for Windows x64" />
+    <MajorUpgrade DowngradeErrorMessage="A newer OpenSkydive version is already installed." Schedule="afterInstallInitialize"/>
+    <MediaTemplate EmbedCab="yes" CompressionLevel="high"/>
+    <Icon Id="App.ico" SourceFile="src\OpenSkydive\OpenSkydive.ico"/>
+    <Property Id="ARPPRODUCTICON" Value="App.ico"/>
+    <Property Id="ARPURLINFOABOUT" Value="https://github.com/CL0UD6LOCK/open-skydive-for-windows"/>
+    <Property Id="ARPNOMODIFY" Value="1"/>
+    <Property Id="MSIRESTARTMANAGERCONTROL" Value="DisableShutdown"/>
+    <Property Id="DESKTOPICON" Secure="yes"/>
+    <StandardDirectory Id="LocalAppDataFolder">
+      <Directory Id="ProgramsFolder" Name="Programs">
+        <Directory Id="INSTALLFOLDER" Name="OpenSkydive for Windows">
+          <Component Id="App" Guid="4C2D04B9-10B9-4B9D-BF04-C501BA6A18D5">
+            <File Id="Client" Source="$(Binary)" Name="OpenSkydive.Win.exe"/>
+            <File Id="Notices" Source="$(Notices)" Name="LICENSES.txt"/>
+            <RegistryValue Root="HKCU" Key="Software\OpenSkydive.Win" Name="InstalledExe" Value="[#Client]" Type="string" KeyPath="yes"/>
+            <RemoveFolder Id="RemoveApp" On="uninstall"/>
+          </Component>
+        </Directory>
+      </Directory>
+    </StandardDirectory>
+    <StandardDirectory Id="ProgramMenuFolder">
+      <Component Id="StartMenu" Guid="5BEEB11F-425B-455F-943E-0B63BA5A8000">
+        <Shortcut Id="Start" Name="OpenSkydive for Windows" Target="[#Client]" WorkingDirectory="INSTALLFOLDER" Icon="App.ico"/>
+        <RegistryValue Root="HKCU" Key="Software\OpenSkydive.Win" Name="Start" Type="integer" Value="1" KeyPath="yes"/>
+      </Component>
+    </StandardDirectory>
+    <StandardDirectory Id="DesktopFolder">
+      <Component Id="Desktop" Guid="E1232CB9-7006-4158-98E1-355D25013F54" Condition="DESKTOPICON">
+        <Shortcut Id="DesktopLink" Name="OpenSkydive for Windows" Target="[#Client]" WorkingDirectory="INSTALLFOLDER" Icon="App.ico"/>
+        <RegistryValue Root="HKCU" Key="Software\OpenSkydive.Win" Name="Desktop" Type="integer" Value="1" KeyPath="yes"/>
+      </Component>
+    </StandardDirectory>
+    <Property Id="PREVSHORTCUT">
+      <RegistrySearch Id="ExistingDesktop" Root="HKCU" Key="Software\OpenSkydive.Win" Name="Desktop" Type="raw"/>
+    </Property>
+    <SetProperty Id="DESKTOPICON" Value="1" Before="CostInitialize" Sequence="both" Condition="PREVSHORTCUT AND NOT DESKTOPICON AND UILevel &lt; 5"/>
+    <Feature Id="Main" Title="OpenSkydive" Level="1">
+      <ComponentRef Id="App"/><ComponentRef Id="StartMenu"/><ComponentRef Id="Desktop"/>
+    </Feature>
+    <Binary Id="Brand" SourceFile="src\OpenSkydive\OpenSkydive.ico"/>
+    <Property Id="DefaultUIFont" Value="Regular"/>
+    <UI>
+      <TextStyle Id="Regular" FaceName="Segoe UI" Size="9"/>
+      <TextStyle Id="Title" FaceName="Segoe UI" Size="17" Bold="yes" Red="22" Green="51" Blue="105"/>
+      <TextStyle Id="Accent" FaceName="Segoe UI" Size="9" Bold="yes" Red="34" Green="89" Blue="217"/>
+      <Dialog Id="StartDlg" Width="350" Height="212" Title="OpenSkydive Setup">
+        <Control Id="Logo" Type="Icon" X="21" Y="19" Width="37" Height="37" IconSize="48" Text="Brand" FixedSize="yes"/>
+        <Control Id="Title" Type="Text" X="67" Y="15" Width="265" Height="24" Text="{\Title}OpenSkydive"/>
+        <Control Id="Version" Type="Text" X="69" Y="40" Width="260" Height="16" Text="{\Accent}WINDOWS   /   x64      v[ProductVersion]"/>
+        <Control Id="Line" Type="Line" X="0" Y="65" Width="350" Height="1"/>
+        <Control Id="Intro" Type="Text" X="23" Y="78" Width="306" Height="32" Text="Control desktop apps with text or voice. Setup adds OpenSkydive to your Start menu for this Windows account."/>
+        <Control Id="Desk" Type="CheckBox" X="23" Y="115" Width="280" Height="18" Property="DESKTOPICON" CheckBoxValue="1" Text="Create a desktop shortcut"/>
+        <Control Id="Note" Type="Text" X="23" Y="140" Width="310" Height="26" Text="Close any running copy before installing. You can turn off automatic updates in Settings."/>
+        <Control Id="Bottom" Type="Line" X="0" Y="173" Width="350" Height="1"/>
+        <Control Id="Install" Type="PushButton" X="174" Y="182" Width="76" Height="21" Text="&amp;Install" Default="yes">
+          <Publish Event="EndDialog" Value="Return"/>
+        </Control>
+        <Control Id="Cancel" Type="PushButton" X="257" Y="182" Width="76" Height="21" Text="Cancel" Cancel="yes">
+          <Publish Event="EndDialog" Value="Exit"/>
+        </Control>
+      </Dialog>
+      <Dialog Id="DoneDlg" Width="315" Height="128" Title="OpenSkydive Setup">
+        <Control Id="Heading" Type="Text" X="20" Y="16" Width="275" Height="28" Text="{\Title}OpenSkydive is ready"/>
+        <Control Id="Note" Type="Text" X="21" Y="49" Width="275" Height="32" Text="Open it from the Start menu. Press Ctrl + Alt + Space to bring up the command bar."/>
+        <Control Id="Finish" Type="PushButton" X="220" Y="92" Width="75" Height="21" Default="yes" Cancel="yes" Text="Finish">
+          <Publish Event="EndDialog" Value="Return"/>
+        </Control>
+      </Dialog>
+      <InstallUISequence>
+        <Show Dialog="StartDlg" Before="ExecuteAction" Condition="NOT Installed AND NOT REMOVE"/>
+        <Show Dialog="DoneDlg" OnExit="success" Condition="NOT REMOVE"/>
+      </InstallUISequence>
+    </UI>
+  </Package>
+</Wix>

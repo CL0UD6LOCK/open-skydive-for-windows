@@ -1,0 +1,270 @@
+using static OpenSkydive.Native;
+using Sample = OpenSkydive.FrameWatch.Sample;
+
+namespace OpenSkydive;
+
+internal sealed partial class Agent
+{
+    internal bool TurnBased { get; set; }
+    static int SceneKey(Sample? frame, Box? region = null)
+    {
+        if (frame == null) return 0;
+        var b = region ?? new Box(0, 0, frame.Width, frame.Height);
+        var hash = new HashCode();
+        for (int y = b.Top; y < b.Bottom; y += 4)
+            for (int x = b.Left; x < b.Right; x += 4)
+            {
+                int i = 3 * (y * frame.Width + x);
+                hash.Add((frame.Pixels[i] + 2 * frame.Pixels[i + 1] + frame.Pixels[i + 2]) / 96);
+            }
+        return hash.ToHashCode();
+    }
+
+    async Task PlayTurns(DeepSeek model, Target target, string goal, Browser? browser, PointerWindow pointer, CancellationToken ct)
+    {
+        var events = new List<string>();
+        var seen = new HashSet<int>();
+        var sent = new HashSet<(int Scene, int X, int Y, string Label)>();
+        var probes = new SelectionFeedback();
+        int misses = 0;
+        bool played = false;
+        bool expanded = false;
+        GridLayout? prior = null;
+        TurnDecision? axes = null;
+        (int Scene, Step Source, List<Step> Options)? selection = null;
+        Box previousBounds = default;
+        string? lockedDocument = null;
+        string CurrentDocument()
+        {
+            var ui = System.Windows.Automation.AutomationElement.FromHandle(target.Handle);
+            var documents = ui.FindAll(System.Windows.Automation.TreeScope.Descendants,
+                new System.Windows.Automation.PropertyCondition(System.Windows.Automation.AutomationElement.ControlTypeProperty,
+                    System.Windows.Automation.ControlType.Document));
+            foreach (System.Windows.Automation.AutomationElement doc in documents)
+                if (!doc.Current.IsOffscreen) return RuntimeId(doc);
+            throw new TargetUnavailableException("当前网页尚未就绪。");
+        }
+        void Check()
+        {
+            target.Guard(ct);
+        }
+        void Retry(string note)
+        {
+            if (++misses > 4) throw new InvalidOperationException(note + " 多次重新观察后仍无法确认，已停止。");
+            events.Add(note);
+            status(note);
+        }
+        async Task<Snapshot> Capture()
+        {
+            pointer.Hide();
+            Check();
+            if (lockedDocument != null && lockedDocument != await Read(CurrentDocument, ct))
+                throw new InvalidOperationException("当前页面已切换，未继续。");
+            var view = browser == null ? new Snapshot(Bounds(target.Handle), []) : await Read(() => browser.Inspect(target, ct, false, false), ct);
+            return await WithImage(target, browser, view, false, ct, misses > 0);
+        }
+        while (true)
+        {
+            var view = await Capture();
+            var frame = view.LocalFrame!;
+            if (previousBounds != view.Bounds) prior = null;
+            previousBounds = view.Bounds;
+            int scene = SceneKey(frame, prior?.Region);
+            probes.Observe(scene);
+            if (selection?.Scene != scene) selection = null;
+            var feedback = new
+            {
+                avoid = sent.Where(a => a.Scene == scene).Select(a => a.Label).Union(probes.Tried).ToArray(),
+                selected = selection?.Source.Text,
+                choices = selection?.Options.Select(p => p.Text).ToArray()
+            };
+            status(feedback.avoid.Length > 0
+                ? $"正在尝试其他位置 · 已操作 {Count} 步"
+                : $"观察回合 · 已操作 {Count} 步");
+            var start = Environment.TickCount64;
+            ModelCalls++;
+            TurnDecision plan;
+            try
+            {
+                // If free-form proposals repeatedly hit a stale position, give
+                // the model a finite set of visible alternatives for this frame.
+                if ((misses > 0 || feedback.avoid.Length > 0) && !(Count >= budget.Limit) && prior != null && axes != null &&
+                   prior.SameGeometry(GridLayout.Fit(frame, prior.Rows, prior.Columns, prior.Area(frame))))
+                {
+                    var options = (selection is { } pick
+                        ? pick.Options.Select(p => (Cell: p, Tone: "变化"))
+                        : prior.Marks(frame, axes))
+                        .Where(o => !feedback.avoid.Contains(o.Cell.Text)).Take(96)
+                        .Select((o, i) => new { index = i + 1, label = o.Cell.Text, tone = o.Tone }).ToArray();
+                    int choice = options.Length == 0 ? 0 : await model.ChooseMark(goal, view, options, selection != null, ct);
+                    if (choice > 0 && choice <= options.Length)
+                        plan = axes with { Targets = [options[choice - 1].label], StepBudget = budget.Limit, Evidence = "重新选择画面候选" };
+                    else
+                    {
+                        ModelCalls++;
+                        plan = await model.DecideTurn(goal, view, budget.Context(Count), events, prior, feedback, ct);
+                    }
+                }
+                else plan = await model.DecideTurn(goal, view, budget.Context(Count), events, prior, feedback, ct);
+            }
+            catch (System.Text.Json.JsonException)
+            {
+                Retry("格式有误，未执行。带标号时只能用 targets 字符串数组和两组完整行列标号，不输出 cells。无标号时 cells 只能含数字对。");
+                continue;
+            }
+            ModelMs += Environment.TickCount64 - start;
+            Check();
+            if (Bounds(target.Handle) != view.Bounds) { Retry("布局已变化，重新观察。"); continue; }
+            var evidence = plan.Evidence?.Trim() ?? "";
+            if (evidence.Length > 128) evidence = evidence[..128];
+            if (plan.State == "wait")
+            {
+                selection = null;
+                status("正在等下一回合 · Esc 停止");
+                await FrameWatch.WaitForPaint(target, view, Environment.TickCount64 + 5500, ct);
+                if (prior != null && Bounds(target.Handle) == view.Bounds)
+                {
+                    var updated = await FrameWatch.ReadLocal(target, view.Bounds, ct);
+                    if (updated.Width == frame.Width && updated.Height == frame.Height &&
+                        SceneKey(updated, prior.Region) != scene)
+                        sent.Clear();
+                }
+                continue;
+            }
+            if (plan.State == "done" && played && evidence.Length > 0)
+            {
+                Outcome = "模型根据画面判断已结束 · " + evidence;
+                return;
+            }
+            Step[] steps;
+            GridLayout? grid = null;
+            if (plan.State == "setup" && !played && plan.Point is [var x, var y] && x is > 0 and < 1000 && y is > 0 and < 1000)
+                steps = [new Step("point", Text: "对局设置", X: x, Y: y)];
+            else if (plan.State == "play" && (plan.Targets is { Length: > 0 } ? plan.Targets.Length <= 2 : plan.Cells is { Length: 1 or 2 }))
+            {
+                grid = prior != null && prior.Rows == plan.Rows && prior.Columns == plan.Columns
+                    ? prior.Refit(frame) : null;
+                grid ??= GridLayout.Fit(frame, plan.Rows, plan.Columns, plan.Area);
+                if (grid == null) { Retry("未找到稳定的格线，请按整图重新核对网格边界和行列数。"); continue; }
+                prior = grid;
+                if (TabCloseRequest.BrowserWindow(target)) lockedDocument ??= await Read(CurrentDocument, ct);
+                try { steps = grid.Positions(frame, plan).ToArray(); }
+                catch (ArgumentOutOfRangeException) { Retry("格子超出范围，请核对行列。"); continue; }
+                axes = plan.Targets is { Length: > 0 } ? plan : null;
+                if (steps.Length == 2 && steps[0] == steps[1]) { Retry("起点和终点重合，未点击。"); continue; }
+            }
+            else
+            {
+                if (plan.State == "blocked") throw new InvalidOperationException("无法继续对局 · " + evidence);
+                Retry("尚未核实有效操作，请对照当前画面重新判断。");
+                continue;
+            }
+            int key = SceneKey(frame, grid?.Region);
+            if (selection is { } active && active.Scene == key && grid != null)
+            {
+                if (steps.Length == 2 && steps[0].Text == active.Source.Text) steps = [steps[1]];
+                if (steps.Length != 1 || !active.Options.Any(p => SelectionFeedback.SameCell(p, steps[0])))
+                {
+                    Retry($"已选 {active.Source.Text}。只返回一个候选落点：{string.Join("、", active.Options.Select(p => p.Text).Take(32))}。");
+                    continue;
+                }
+            }
+            else selection = null;
+            bool fresh = seen.Add(key);
+            budget.Observe(Count, fresh && seen.Count > 1, RenewTimeout);
+            if (budget.NeedsRevision(Count, steps.Length, plan.StepBudget))
+            {
+                events.Add($"已执行 {Count} 步，目标状态有新进展。若未完成且需继续，请重新估算包含已执行步骤的 stepBudget 总上限。此次还未点击。");
+                continue;
+            }
+            budget.Reserve(Count, steps.Length, plan.StepBudget);
+            bool completed = true;
+            try
+            {
+                // Expose the entire short gesture once. Re-showing between its
+                // source and destination can cover the newly selected object.
+                foreach (var step in steps) Avoid?.Invoke(WindowImage.PointFor(view.Bounds, step));
+                for (int i = 0; i < steps.Length; i++)
+                {
+                    var s = steps[i];
+                    int state = SceneKey(view.LocalFrame!, grid?.Region);
+                    if (sent.Any(a => a.Scene == state && Math.Abs(a.X - s.X) < 9 && Math.Abs(a.Y - s.Y) < 9))
+                    {
+                        Retry($"当前状态已试过 {s.Text}，未产生新进展。请改选另一个对象，不要再次返回这个位置。");
+                        completed = false; break;
+                    }
+                    try
+                    {
+                        Check();
+                        var pt = WindowImage.PointFor(view.Bounds, s);
+                        Avoid?.Invoke(pt);
+                        if (!Hit(target.Handle, pt)) await Task.Delay(60, ct);
+                        if (!Hit(target.Handle, pt)) throw new ObscuredTargetException();
+                        if (TabCloseRequest.BrowserWindow(target) && !await Read(() => InBrowserDocument(target, null, pt, false), ct))
+                            throw new TargetUnavailableException("所选位置不在网页内容区。");
+                        if (lockedDocument != null && lockedDocument != await Read(CurrentDocument, ct))
+                            throw new InvalidOperationException("标签页已切换，未点击。");
+                        if (browser != null) await Read(() => { browser.Check(target, view, null); return true; }, ct);
+                        var current = await FrameWatch.ReadLocal(target, view.Bounds, ct);
+                        if (steps.Any(p => view.LocalFrame!.Differs(current, p, true)))
+                            throw new MovedPointException();
+                        Validate(new Plan([s], false), view, events);
+                        Check();
+                        await Dispatch(target, goal, browser, view, s, events, pointer, null, ct);
+                        if (grid != null) played = true;
+                        sent.Add((state, s.X, s.Y, s.Text));
+                    }
+                    catch (TargetUnavailableException e) when (Progress == "")
+                    {
+                        if (e is ObscuredTargetException && !expanded && await ExpandIfPossible(target, view.Bounds, ct))
+                        {
+                            expanded = true;
+                            Retry("落点受阻，已最大化，重新识别布局。");
+                        }
+                        else Retry(e.Message);
+                        completed = false; break;
+                    }
+                    finally { pointer.Hide(); }
+                    await Task.Delay(180, ct);
+                    if (grid != null && i == 0 && selection == null)
+                    {
+                        var after = await Capture();
+                        if (view.Bounds != after.Bounds || view.Location != after.Location ||
+                            !grid.SameGeometry(GridLayout.Fit(after.LocalFrame!, grid.Rows, grid.Columns, grid.Area(frame))))
+                        {
+                            events.Add("点击后布局变化，重新观察。");
+                            completed = false; break;
+                        }
+                        var candidates = grid.Feedback(frame, after.LocalFrame!, s, plan);
+                        int afterScene = SceneKey(after.LocalFrame!, grid.Region);
+                        bool sourceChanged = grid.Changed(frame, after.LocalFrame!, s);
+                        probes.Filter(afterScene, s, candidates, sourceChanged);
+                        if (!sourceChanged)
+                        {
+                            events.Add($"没有看到 {s.Text} 本身变化，未继续点击。请核实是否需要换个对象。");
+                            completed = false;
+                            break;
+                        }
+                        if (candidates.Count > 0 && candidates.Count < grid.Rows * grid.Columns / 2 &&
+                            (steps.Length == 1 || !candidates.Any(c => c.Text == steps[1].Text)))
+                        {
+                            selection = (afterScene, s, candidates);
+                            events.Add($"已点 {s.Text}，出现变化的候选位置有 {string.Join("、", candidates.Select(p => p.Text).Take(32))}。若已选中，只返回一个落点。");
+                            if (fresh) misses = 0;
+                            completed = false; break;
+                        }
+                        view = after;
+                    }
+                }
+            }
+            finally { Reveal?.Invoke(); }
+            if (completed)
+            {
+                selection = null;
+                if (fresh) misses = 0;
+                events.Add("已派发上述点击，效果以新图为准。");
+                await Task.Delay(260, ct);
+            }
+        }
+    }
+}

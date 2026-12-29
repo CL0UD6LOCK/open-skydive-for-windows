@@ -9,7 +9,7 @@ public partial class MainWindow
     readonly List<Revision> revisions = [];
     string? queued;
     bool editing, live, finished;
-    bool yieldingPanel;
+    bool yieldingPanel, hiddenDuringControl;
 
     void ClearRevisions()
     {
@@ -55,19 +55,45 @@ public partial class MainWindow
     // Expose the target for hit testing without changing the user's placement.
     void Avoid(Native.Pt point)
     {
-        if (!live || !IsVisible || IsActive || WindowState != WindowState.Normal ||
-            !Native.Bounds(hwnd).Contains(point)) return;
+        if (!live || !IsVisible || Native.GetForegroundWindow() == hwnd || WindowState == WindowState.Minimized) return;
+        var root = Native.GetAncestor(Native.WindowFromPoint(point), 2);
+        var box = Native.Bounds(hwnd);
+        // Include the pointer's visible tip and the small height change caused
+        // by a progress line. Never reposition a user-placed window.
+        int margin = (int)Math.Ceiling(12 * System.Windows.Media.VisualTreeHelper.GetDpi(this).DpiScaleX);
+        var near = new Native.Box(box.Left - margin, box.Top - margin, box.Right + margin, box.Bottom + margin);
+        if (!near.Contains(point) && root != hwnd && root != layer?.Handle) return;
+        YieldPanel();
+    }
+
+    void BeginPanelControl()
+    {
+        if (HideDuringControl.IsChecked != true || !live || !IsVisible ||
+            Listening || startingVoice || Native.GetForegroundWindow() == hwnd) return;
+        hiddenDuringControl = true;
+        YieldPanel();
+    }
+
+    void EndPanelControl()
+    {
+        hiddenDuringControl = false;
+        RevealPanel();
+    }
+
+    void YieldPanel()
+    {
         yieldingPanel = true;
         Hide();
+        ClipGlass();
     }
 
     void RevealPanel()
     {
-        if (!yieldingPanel) return;
+        if (!yieldingPanel || hiddenDuringControl) return;
         yieldingPanel = false;
         if (IsVisible || !IsLoaded) return;
         var activate = ShowActivated;
-        try { ShowActivated = false; Show(); }
+        try { ShowActivated = false; Show(); ClipGlass(); }
         finally { ShowActivated = activate; }
     }
 

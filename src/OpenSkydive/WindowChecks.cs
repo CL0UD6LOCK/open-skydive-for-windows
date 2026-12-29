@@ -342,7 +342,7 @@ internal static partial class Acceptance
             "--no-first-run","--no-default-browser-check","--disable-sync","--disable-extensions",
             "--disable-background-networking","--window-size=930,660"})
             info.ArgumentList.Add(arg);
-        info.Environment.Remove("DEEPSEEK_API_KEY");
+        ApiSettings.StripKeys(info);
         using var proc = Process.Start(info)!;
         using var timeout = new CancellationTokenSource(45000);
         var ct = timeout.Token;

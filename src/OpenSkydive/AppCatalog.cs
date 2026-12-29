@@ -89,6 +89,7 @@ internal static class AppCatalog
     internal static List<AppOption> Discover(string goal, CancellationToken ct)
     {
         var options = new List<AppOption>();
+#if DEVTOOLS
         if (Mentions(goal, "贪吃蛇") || Mentions(goal, "Neon Snake"))
         {
             var running = Native.Windows().FirstOrDefault(w => w.Process == "OpenSkydive.Win" && w.Title == SnakeWindow.Caption);
@@ -101,6 +102,7 @@ internal static class AppCatalog
                 return await App.FindPractice(game, token);
             }));
         }
+#endif
         foreach (var group in Native.Windows().Where(w => Mentions(goal, w.Process))
             .GroupBy(w => w.Process, StringComparer.OrdinalIgnoreCase))
         {
@@ -181,7 +183,7 @@ internal static class AppCatalog
         var start = new ProcessStartInfo(exe) { UseShellExecute = false, WorkingDirectory = Path.GetDirectoryName(exe)! };
         start.ArgumentList.Add("-applaunch");
         start.ArgumentList.Add(id.ToString(System.Globalization.CultureInfo.InvariantCulture));
-        start.Environment.Remove("DEEPSEEK_API_KEY");
+        ApiSettings.StripKeys(start);
         ct.ThrowIfCancellationRequested();
         using var client = Process.Start(start);
         Target? last = null;

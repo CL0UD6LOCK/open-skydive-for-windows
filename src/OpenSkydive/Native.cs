@@ -222,7 +222,9 @@ internal static class Native
         }
         Send([new Input { type = 0, payload = new Payload { mouse = m } }]);
     }
+#if DEVTOOLS
     internal static void TestEscape() => Send([K(27, 0, 0), K(27, 0, 2)]);
+#endif
     internal static void Wheel(int delta) => Send([
         new Input { type = 0, payload = new Payload { mouse = new Mouse { flags = 0x800, data = unchecked((uint)delta) } } }
     ]);

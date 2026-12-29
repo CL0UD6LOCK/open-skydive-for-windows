@@ -118,7 +118,7 @@ internal static class Calculator
     {
         var before = Native.Windows().Select(t => t.Handle).ToHashSet();
         var info = new ProcessStartInfo(Path.Combine(Environment.SystemDirectory, "calc.exe")) { UseShellExecute = false };
-        info.Environment.Remove("DEEPSEEK_API_KEY");
+        ApiSettings.StripKeys(info);
         using var proc = Process.Start(info);
         for (int i = 0; i < 50; i++)
         {
@@ -202,9 +202,11 @@ internal static class Calculator
         }
         throw new InvalidOperationException("计算器未返回已完成的算式，请检查是否除以零。未写入。");
     }
+#if DEVTOOLS
     internal static void CloseTestWindow(Target t)
     {
         if (IsCalculator(t) && UI.FromHandle(t.Handle).TryGetCurrentPattern(WindowPattern.Pattern, out var p))
             ((WindowPattern)p).Close();
     }
+#endif
 }

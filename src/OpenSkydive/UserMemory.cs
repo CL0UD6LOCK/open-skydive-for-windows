@@ -72,7 +72,7 @@ internal sealed class UserMemory(string? file = null)
         string note = match.Groups[1].Value.Trim();
         if (note.Length == 0 || note is "：" or ":") throw new InvalidOperationException("请在“记住”后面写下偏好或别称。");
         Save(Data.Enabled, [.. Data.Notes, note]);
-        return Data.Enabled ? "已记住。新对话也会随请求发给 DeepSeek。输入“管理记忆”可修改或停用。" : "已保存。记忆目前已停用。";
+        return Data.Enabled ? "已记住。新对话也会随请求发给当前模型。输入“管理记忆”可修改或停用。" : "已保存。记忆目前已停用。";
     }
 }
 

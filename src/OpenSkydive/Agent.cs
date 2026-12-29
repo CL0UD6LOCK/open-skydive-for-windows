@@ -19,6 +19,8 @@ internal sealed partial class Agent(IPlanner planner, Action<string> status, boo
     internal bool VisualFirst { get; set; }
     internal int VisualRounds { get; private set; }
     internal int ModelCalls { get; private set; }
+    internal Action? RenewTimeout { get; init; }
+    readonly ActionBudget budget = new();
     internal long ObserveMs { get; private set; }
     internal long CaptureMs { get; private set; }
     internal long ModelMs { get; private set; }
@@ -27,7 +29,7 @@ internal sealed partial class Agent(IPlanner planner, Action<string> status, boo
     {
         var start = Environment.TickCount64;
         ModelCalls++;
-        try { return await planner.Next(goal, target, view, history, ct); }
+        try { return await planner.Next(goal, target, view with { Budget = budget.Context(Count) }, history, ct); }
         finally { ModelMs += Environment.TickCount64 - start; }
     }
     readonly PopupTracker popups = new();
@@ -288,7 +290,15 @@ internal sealed partial class Agent(IPlanner planner, Action<string> status, boo
         if (visualTarget)
         {
             Avoid?.Invoke(point);
-            if (!Hit(target.Handle, point)) throw new ObscuredTargetException();
+            if (!Hit(target.Handle, point))
+            {
+                // The top-level WPF window and its compositor backdrop can
+                // leave hit testing on different message-loop iterations.
+                await Task.Delay(55, ct);
+                target.Guard(ct);
+                Avoid?.Invoke(point);
+                if (!Hit(target.Handle, point)) throw new ObscuredTargetException();
+            }
             await pointer.Move(point, view.Bounds, ct);
             try { button = await Read(() => Desktop.CheckPixel(target, point, ct), ct); }
             catch (TimeoutException) { throw new InvalidOperationException("检查画面落点归属超时，未发送点击。"); }
@@ -524,6 +534,12 @@ internal sealed partial class Agent(IPlanner planner, Action<string> status, boo
         long retryAfter = 0;
         try
         {
+            if (TurnBased && stages == null && planner is DeepSeek player && message == null &&
+                !IsSensitive(goal) && !CloseWindow && !NewDocument && Image == null && tabClose == null)
+            {
+                await PlayTurns(player, target, goal, browser, pointer, ct);
+                return;
+            }
             if (TrackMotion && stages == null && browser == null && planner is DeepSeek model &&
                 message == null && !IsSensitive(goal) &&
                 !CloseWindow && !NewDocument && Image == null && autoVision)
@@ -579,8 +595,9 @@ internal sealed partial class Agent(IPlanner planner, Action<string> status, boo
                 return;
             }
             if (browser != null) history.Add("已打开用户指定的网站，浏览器在前台。");
-            int roundLimit = 12;
-            for (int round = 0; round < roundLimit; round++)
+            int stagnant = 0;
+            var observed = new HashSet<int>();
+            for (int round = 0; ; round++)
             {
                 pointer.Hide();
                 status($"第 {round + 1} 轮 · 观察 {target.Process}");
@@ -640,7 +657,7 @@ internal sealed partial class Agent(IPlanner planner, Action<string> status, boo
                     plan = new Plan([], false, NeedVision: true);
                 else
                 {
-                    status($"第 {round + 1} 轮 · DeepSeek 规划下一步");
+                    status($"第 {round + 1} 轮 · 模型规划下一步");
                     plan = await PlanNext(goal, target, view, history, ct);
                 }
                 needImage = false;
@@ -693,7 +710,7 @@ internal sealed partial class Agent(IPlanner planner, Action<string> status, boo
                         status("画面未变化，正在检查其他操作方式");
                     }
                     beforeGesture = null;
-                    status($"第 {round + 1} 轮 · DeepSeek 正在识别画面");
+                    status($"第 {round + 1} 轮 · 模型正在识别画面");
                     var planned = PlanNext(goal, target, view with { Baseline = baseline }, history, ct);
                     var changed = await FrameWatch.Monitor(target, view, planned, ct);
                     plan = await planned;
@@ -755,8 +772,6 @@ internal sealed partial class Agent(IPlanner planner, Action<string> status, boo
                         keys.All(k => k?.Op == "key" && k.Key is "left" or "right" or "up" or "down"))
                     {
                         // A visible change may satisfy the goal after just one key.
-                        // Leave room to verify the last move within the 32-step cap.
-                        roundLimit = 33;
                         plan = plan with { Actions = [keys[0]], Finish = false };
                     }
                     needImage = true;
@@ -834,7 +849,20 @@ internal sealed partial class Agent(IPlanner planner, Action<string> status, boo
                     status("正在寻找其他操作方式");
                     continue;
                 }
-                if (Count + plan.Actions.Length > 32) throw new InvalidOperationException("达到 32 步上限，已停止。");
+                var scene = HashCode.Combine(target.Handle, view.Location, Signature(view), SceneKey(view.LocalFrame));
+                bool advanced = observed.Add(scene);
+                if (advanced) stagnant = 0;
+                else if (++stagnant > 8 && plan.Actions is not [] && plan.Actions is not [{ Op: "wait" }])
+                    throw new InvalidOperationException("多轮观察没有新进展，已停止重复操作。");
+                budget.Observe(Count, advanced && observed.Count > 1, RenewTimeout);
+                var cost = plan.Actions is [{ Op: "wait" }] ? 0 : plan.Actions is [{ Op: "timed" }] ? 2 : plan.Actions.Length;
+                if (budget.NeedsRevision(Count, cost, plan.StepBudget))
+                {
+                    history.Add($"已执行 {Count} 步，当前动作尚未派发。若目标还没达到，请根据新进展修订 stepBudget 总上限。");
+                    needImage = view.Image != null;
+                    continue;
+                }
+                budget.Reserve(Count, cost, plan.StepBudget);
                 // Replan only if nothing has been dispatched yet. An exception after
                 // a click or keystroke cannot safely imply that the action failed.
                 try
@@ -956,7 +984,7 @@ internal sealed partial class Agent(IPlanner planner, Action<string> status, boo
                     if (action.Op == "timed")
                     {
                         var button = view.Get(action.Id);
-                        if (browser != null || message != null || Count > 30 ||
+                        if (browser != null || message != null ||
                             TimedControl.Seconds(goal) is not int seconds ||
                             Sensitive.IsMatch(button.Name) || SendIntent.IsMatch(goal) ||
                             Regex.IsMatch(button.Name, "直播|推流|广播|stream|broadcast", RegexOptions.IgnoreCase))
@@ -1163,7 +1191,6 @@ internal sealed partial class Agent(IPlanner planner, Action<string> status, boo
                 if (browser != null && last != null) await Task.Delay(expectChange ? 520 : 200, ct);
                 else if (last != null && !expectChange) await Task.Delay(90, ct);
             }
-            throw new InvalidOperationException($"达到 {roundLimit} 轮上限，已停止。");
         }
         finally { pointer.Close(); Reveal?.Invoke(); }
     }

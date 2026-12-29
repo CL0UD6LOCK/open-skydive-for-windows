@@ -105,7 +105,7 @@ public partial class MainWindow
         var before = Native.Windows().Select(t => t.Handle).ToHashSet();
         var info = new ProcessStartInfo(Path.Combine(Environment.SystemDirectory, "notepad.exe")) { UseShellExecute = false };
         if (fixture != null) info.ArgumentList.Add(fixture);
-        info.Environment.Remove("DEEPSEEK_API_KEY");
+        ApiSettings.StripKeys(info);
         using var proc = Process.Start(info);
         for (int i = 0; i < 55; i++)
         {
@@ -148,6 +148,7 @@ public partial class MainWindow
             await Task.Delay(300, ct);
             return calc;
         }
+#if DEVTOOLS
         if (key is "practice" or "练习场")
         {
             var practices = windows.Where(w => w.Process == "OpenSkydive.Win" && w.Title.Contains("练习场")).ToList();
@@ -155,6 +156,7 @@ public partial class MainWindow
             using var child = App.OpenPractice();
             return await App.FindPractice(child, ct);
         }
+#endif
         bool notepad = key is "notepad" or "记事本" or "notepad.exe";
         if (key is "edge" or "msedge.exe" or "microsoft edge") key = "msedge";
         if (key is "google chrome" or "chrome.exe" or "谷歌浏览器") key = "chrome";
