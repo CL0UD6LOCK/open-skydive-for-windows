@@ -14,6 +14,9 @@ internal static class App
         if (args is ["--intent-test"]) return Acceptance.IntentTest(app);
         if (args is ["--query-test"]) return Acceptance.QueryTest(app);
         if (args is ["--activation-test" or "--activation-live"]) return Acceptance.ActivationTest(app, args[0] == "--activation-live");
+        if (args is ["--menu-test" or "--menu-live"]) return Acceptance.MenuTest(app, args[0] == "--menu-live");
+        if (args is ["--mouse-test" or "--mouse-live" or "--recovery-live"])
+            return Acceptance.MenuTest(app, args[0] != "--mouse-test", true, args[0] == "--recovery-live");
         if (args is ["--names-test" or "--name-launch-test"]) return Acceptance.Names(app, args[0]);
         if (args is ["--capability-test"]) return Acceptance.Capabilities(app);
         if (args is ["--routing-test"]) return Acceptance.RoutingTest();

@@ -226,24 +226,38 @@ internal static class WindowImage
     [DllImport("user32.dll")] static extern uint GetDoubleClickTime();
     [DllImport("user32.dll")] static extern uint GetClassLongW(nint h, int index);
 
-    // One dispatch gate covers both presses. Recheck the original item
-    // after selection, before sending the second press.
-    internal static void DoubleClick(Target t, ControlRef item, Box bounds, Pt p, bool system,
+    // One dispatch gate per gesture. Recheck ownership after hover and
+    // between presses. Wheel coordinates are in screen space, unlike clicks.
+    internal static void PointerGesture(Target t, ControlRef? item, Snapshot view, Step step, Pt p, bool system,
         Action commit, Action attempted, CancellationToken ct)
     {
+        var bounds = view.Bounds;
+        bool twice = step.Op == "doubleClick", right = step.Op == "rightClick";
+        if (!twice && !right && step.Op != "scroll") throw new ArgumentException("未知鼠标动作");
         var h = WindowFromPoint(p);
         var original = Pointer();
         var local = ClientPoint(h, p);
         var packed = (nint)((local.Y << 16) | (local.X & 65535));
         var interval = GetDoubleClickTime();
         bool special = (GetClassLongW(h, -26) & 8) != 0; // CS_DBLCLKS
+        void Verify()
+        {
+            if (twice) Desktop.CheckActivation(t, item!, p, ct);
+            else if (item != null) Desktop.CheckPointerTarget(t, item, p, ct);
+            else
+            {
+                Desktop.CheckPixel(t, p, ct);
+                if (FrameWatch.Changed(t, view, step, ct))
+                    throw new TargetUnavailableException("目标区域已变化，需重新定位。");
+            }
+        }
         void Check(bool second)
         {
             t.Guard(ct);
             if (Bounds(t.Handle) != bounds || GetAncestor(h, 2) != t.Handle || WindowFromPoint(p) != h ||
                 ClientPoint(h, p) != local || system && Pointer() != p)
-                throw new InvalidOperationException("双击期间窗口或鼠标已移动，已停止。");
-            try { Desktop.CheckActivation(t, item, p, ct); }
+                throw new InvalidOperationException("操作期间窗口或鼠标已移动，已停止。");
+            try { Verify(); }
             catch (Exception e) when (second && e is TargetUnavailableException or System.Windows.Automation.ElementNotAvailableException)
             {
                 throw new InvalidOperationException("第一次点击后项目已变化，未发送第二次点击。");
@@ -251,16 +265,19 @@ internal static class WindowImage
         }
         void Press(bool second)
         {
-            if (system) { LeftClick(); return; }
-            if (!PostMessageW(h, second && special ? 0x203u : 0x201u, 1, packed) ||
-                !PostMessageW(h, 0x202, 0, packed))
-                throw new InvalidOperationException("目标未接受完整的双击消息。");
+            if (system) { MouseClick(right); return; }
+            uint down = right ? 0x204u : second && special ? 0x203u : 0x201u;
+            if (!PostMessageW(h, down, right ? 2 : 1, packed) ||
+                !PostMessageW(h, right ? 0x205u : 0x202u, 0, packed))
+                throw new InvalidOperationException("目标未接受完整的鼠标消息。");
         }
         t.Guard(ct);
         if (GetAncestor(h, 2) != t.Handle || Bounds(t.Handle) != bounds)
             throw new TargetUnavailableException("项目已被遮挡。");
-        if (!system) CheckMouseSource(h);
-        Desktop.CheckActivation(t, item, p, ct);
+        if (!system && IsWpf(h) && WindowFromPoint(original) != h)
+            throw new TargetUnavailableException("该窗口不接受独立鼠标消息，可尝试相应键盘操作。");
+        Verify();
+        if (system && Pointer() != original) throw new InvalidOperationException("检测到手动移动鼠标，已停止。");
         commit();
         try
         {
@@ -269,8 +286,18 @@ internal static class WindowImage
             if (ct.WaitHandle.WaitOne(65)) ct.ThrowIfCancellationRequested();
             Check(false);
             attempted();
+            if (step.Op == "scroll")
+            {
+                int delta = (step.Direction == "up" ? 120 : -120) * step.Notches;
+                var screen = (nint)(((p.Y & 65535) << 16) | (p.X & 65535));
+                if (system) Wheel(delta);
+                else if (!PostMessageW(h, 0x20A, (nint)(delta << 16), screen))
+                    throw new InvalidOperationException("目标拒绝滚轮消息。");
+                return;
+            }
             var started = Environment.TickCount64;
             Press(false);
+            if (!twice) return;
             if (ct.WaitHandle.WaitOne((int)Math.Clamp(interval / 5, 25u, 65u))) ct.ThrowIfCancellationRequested();
             Check(true);
             if (Environment.TickCount64 - started >= interval)

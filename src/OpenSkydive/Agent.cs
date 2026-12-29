@@ -53,12 +53,21 @@ internal sealed partial class Agent(IPlanner planner, Action<string> status, boo
         if (!string.IsNullOrWhiteSpace(plan.Problem)) throw new InvalidOperationException("无法继续 · " + plan.Problem[..Math.Min(plan.Problem.Length, 140)]);
         if (plan.Actions is null || plan.Actions.Length > 10 ||
            (plan.Actions.Length == 0 && (history.Count == 0 || !plan.Finish))) throw new InvalidOperationException("没有可安全执行的动作。");
+        if (screen.InMenu && plan.Actions.Length != 0 && plan.Actions is not [{ Op: "click" or "wait" }])
+            throw new InvalidPlanException();
         foreach (var s in plan.Actions)
         {
             if (s == null) throw new InvalidOperationException("模型动作为空。");
             switch (s.Op)
             {
                 case "click": screen.Get(s.Id); break;
+                case "rightClick" or "scroll" when plan.Actions.Length == 1 && !s.Retry &&
+                    (s.Op == "rightClick" ? screen.Page == null :
+                        s.Direction is "up" or "down" && s.Notches is >= 1 and <= 5) &&
+                    (s.Id > 0 ? screen.Items.Any(i => i.Id == s.Id && i.Menu == null) :
+                        s.Id == 0 && screen.Image != null && screen.Page == null &&
+                        s.X is >= 0 and <= 1000 && s.Y is >= 0 and <= 1000 &&
+                        s.Text is { Length: > 0 and <= 100 } && !s.Text.Any(char.IsControl)): break;
                 case "doubleClick" when screen.Page == null && plan.Actions.Length == 1 &&
                     screen.Get(s.Id).CanActivate && !s.Retry && s.Purpose is null or "open" or "play": break;
                 case "drag" when screen.Image != null && screen.Page == null && plan.Actions.Length == 1 &&
@@ -231,7 +240,8 @@ internal sealed partial class Agent(IPlanner planner, Action<string> status, boo
         var s = search ? action with { Op = "type", Append = false } : action;
         target.Guard(ct);
         if (Bounds(target.Handle) != view.Bounds) throw new InvalidOperationException("窗口位置已改变，请重新下达指令。");
-        var control = s.Op is "key" or "point" ? null : view.Get(s.Id);
+        bool visualTarget = s.Op == "point" || s.Id == 0 && s.Op is "rightClick" or "scroll";
+        var control = s.Op == "key" || visualTarget ? null : view.Get(s.Id);
         var id = s.Op == "type" ? target.Handle + ":" + Identity(control!) : "";
         bool replaceQuery = search || s.Op == "type" && control!.SearchField && !s.Append;
         if (s.Op == "type")
@@ -249,7 +259,7 @@ internal sealed partial class Agent(IPlanner planner, Action<string> status, boo
             (browser != null || s.Text.Split(' ', StringSplitOptions.RemoveEmptyEntries) is not { Length: >= 1 and <= 6 } parts ||
                 parts.Any(part => !goal.Contains(part, StringComparison.OrdinalIgnoreCase))))
             throw new InvalidOperationException("搜索词与原指令不一致，未提交。");
-        var label = control == null ? s.Key : string.IsNullOrEmpty(control.Name) ? control.Role : control.Name;
+        var label = control == null ? (visualTarget ? s.Text : s.Key) : string.IsNullOrEmpty(control.Name) ? control.Role : control.Name;
         if (s.Op == "click" && Regex.IsMatch(label, @"^(确认(输入)?|确定|提交|发送|OK|Confirm|Submit|Send)$", RegexOptions.IgnoreCase)
             && !Regex.IsMatch(goal, @"确认|确定|提交|发送|\b(ok|confirm|submit|send)\b", RegexOptions.IgnoreCase)
             && !(s.Chat == "send" && DirectMessage.Parse(goal)?.Matches(s) == true && DirectMessage.IsSendLabel(label)))
@@ -258,15 +268,17 @@ internal sealed partial class Agent(IPlanner planner, Action<string> status, boo
         {
             "click" => "点按 " + label,
             "doubleClick" => "双击 " + label,
+            "rightClick" => "右键点按 " + label,
+            "scroll" => $"在「{label}」向{(s.Direction == "up" ? "上" : "下")}滚动 {s.Notches} 格",
             "type" when search => $"在{label}中搜索「{s.Text}」并按 Enter",
             "type" => "输入到 " + label,
             "point" => $"点按蓝色光标处 {s.Text}（横向 {s.X / 10.0:0.#}% · 纵向 {s.Y / 10.0:0.#}%）",
             _ => "按键 " + label
         };
-        var point = s.Op == "point" ? WindowImage.PointFor(view.Bounds, s) : default;
+        var point = visualTarget ? WindowImage.PointFor(view.Bounds, s) : default;
         bool hasFocus = s.Op == "type" && control is { Focused: true, Editable: true };
         string? button = null;
-        if (s.Op == "point")
+        if (visualTarget)
         {
             Avoid?.Invoke(point);
             if (!Hit(target.Handle, point)) throw new ObscuredTargetException();
@@ -300,10 +312,11 @@ internal sealed partial class Agent(IPlanner planner, Action<string> status, boo
                 WindowImage.Click(target, view.Bounds, point, ct, button, commit, Attempted);
             }, TimeSpan.FromSeconds(5), ct);
         }
-        else if (s.Op == "doubleClick" && control != null)
+        else if (s.Op is "doubleClick" or "rightClick" or "scroll")
         {
+            if (browser != null) await Read(() => { browser.Check(target, view, control); return true; }, ct);
             await PointerWindow.DispatchOnce(target, commit =>
-                WindowImage.DoubleClick(target, control, view.Bounds, point, SystemDrag, commit, Attempted, ct),
+                WindowImage.PointerGesture(target, control, view, s, point, SystemDrag, commit, Attempted, ct),
                 TimeSpan.FromSeconds(3), ct);
         }
         else if (control != null)
@@ -369,6 +382,9 @@ internal sealed partial class Agent(IPlanner planner, Action<string> status, boo
             t.Guard(ct);
             try
             {
+                var surface = popups.NewOwnedSurface;
+                if (browser == null && surface != 0 && IsWindowVisible(surface) &&
+                    await Read(() => Desktop.OwnedMenu(t, surface, ct), ct) is { } menu) return menu;
                 current = browser == null ? await Controls.Observe(t, autoVision, status, ct) :
                     await Read(() => browser.Inspect(t, ct, false, media), ct);
                 if (current.Loading || Controls.UsesImages(t)) break;
@@ -461,6 +477,7 @@ internal sealed partial class Agent(IPlanner planner, Action<string> status, boo
         bool triedAlternative = false;
         string? previousAction = null;
         Interaction? pendingInteraction = null;
+        var trials = new InputTrials();
         HashSet<(nint Window, string Role, string Name, string? Owner, Box Area)> activated = [];
         MadeProgress();
         bool starting = browser == null && (opened is { Source: not "运行中" } || JustStarted(target));
@@ -497,6 +514,7 @@ internal sealed partial class Agent(IPlanner planner, Action<string> status, boo
                 if (popups.InPopup) view = view with { InPopup = true, PopupRecipient = popups.Recipient };
                 if (pendingInteraction != null)
                     view = view with { Interaction = pendingInteraction.Compare(view) };
+                trials.Observe(target, view, Signature(view), history);
                 target.Guard(ct);
                 if (last != null && expectChange)
                 {
@@ -510,7 +528,17 @@ internal sealed partial class Agent(IPlanner planner, Action<string> status, boo
                         history.Add(changed ? "重新观察到界面已变化，请使用新的控件编号。" : "仍未看到控件变化。不要重复已提交的操作。");
                 }
                 expectChange = false;
-                var controlsOnly = deferredImage == target.Handle;
+                if (view.InMenu)
+                {
+                    // The parent capture can omit the popup. Discard pending
+                    // coordinates from the previous view and use menu commands.
+                    detail = needImage = false;
+                    attempts = null;
+                    lastPoint = null;
+                    failed.Clear();
+                    if (last?.InMenu != true) history.Add("已展开菜单，请在当前菜单中查找符合原目标的命令。");
+                }
+                var controlsOnly = view.InMenu || deferredImage == target.Handle;
                 if (controlsOnly)
                 {
                     view = view.WithoutFailed(failed) with { ControlsOnly = true };
@@ -528,7 +556,14 @@ internal sealed partial class Agent(IPlanner planner, Action<string> status, boo
                 else plan = await PlanNext(goal, target, view, history, ct);
                 needImage = false;
                 target.Guard(ct);
-                if (plan.NeedVision || plan.Actions is [{ Op: "point" or "drag" }] || plan.Actions is [var hotkey] && Keypad(hotkey) ||
+                if (view.InMenu && (plan.NeedVision || plan.Actions is [{ Op: not ("click" or "wait") }]))
+                {
+                    if (repairing) throw new InvalidOperationException("未能确定菜单命令，已保留菜单。");
+                    repairing = true;
+                    history.Add("菜单在独立窗口中，只能从本轮菜单项里按名称选 click，不要使用主窗口坐标。");
+                    continue;
+                }
+                if (plan.NeedVision || plan.Actions is [{ Op: "point" or "drag" } or { Op: "scroll" or "rightClick", Id: 0 }] || plan.Actions is [var hotkey] && Keypad(hotkey) ||
                     (autoVision && !controlsOnly && waitCount >= 2 && plan.Actions is [{ Op: "wait" }]))
                 {
                     if (controlsOnly) throw new InvalidOperationException("截图检查超时，仅靠控件暂时无法定位。");
@@ -585,7 +620,7 @@ internal sealed partial class Agent(IPlanner planner, Action<string> status, boo
                         detail = needImage = true;
                         continue;
                     }
-                    if (changed && (plan.Actions is [{ Op: "point" or "drag" or "wait" }] || plan.Actions is []))
+                    if (changed && (plan.Actions is [{ Op: "point" or "drag" or "wait" or "scroll" or "rightClick" }] || plan.Actions is []))
                     {
                         await WaitForUi(target, browser, view, ct);
                         history.Add("窗口画面发生变化，本轮动作未执行，请重新判断。");
@@ -628,6 +663,8 @@ internal sealed partial class Agent(IPlanner planner, Action<string> status, boo
                         actions.Any(a => a?.Op is "click" or "doubleClick" or "type" or "search" && !view.Items.Any(i => i.Id == a.Id)))
                         throw new InvalidPlanException();
                     Validate(plan, view, history);
+                    if (plan.Actions is [{ Op: "rightClick" or "scroll" }] && message != null)
+                        throw new InvalidPlanException();
                     if (plan.Actions is [{ Op: "doubleClick" }] &&
                         (message != null || browser != null || PointAttempts.SingleAttempt(goal) || SendIntent.IsMatch(goal)))
                         throw new InvalidPlanException();
@@ -659,6 +696,13 @@ internal sealed partial class Agent(IPlanner planner, Action<string> status, boo
                     continue;
                 }
                 repairing = detail = false;
+                if (plan.Actions is [var nextInput] && trials.Blocked(nextInput, view))
+                {
+                    history.Add("该位置和输入方式已尝试但没有确认效果，本轮未重做。请换滚动区域、焦点明确的键盘操作或其他入口。");
+                    needImage = autoVision && !controlsOnly;
+                    status("正在寻找其他操作方式");
+                    continue;
+                }
                 if (Count + plan.Actions.Length > 32) throw new InvalidOperationException("达到 32 步上限，已停止。");
                 // Replan only if nothing has been dispatched yet. An exception after
                 // a click or keystroke cannot safely imply that the action failed.
@@ -841,15 +885,16 @@ internal sealed partial class Agent(IPlanner planner, Action<string> status, boo
                     try
                     {
                         bool verifyPoint = allowReaim && PointAttempts.Eligible(action);
-                        if (verifyPoint || inspect) plan = plan with { Finish = false };
+                        if (verifyPoint || inspect || action.Op is "scroll" or "rightClick") plan = plan with { Finish = false };
                         var follow = (!plan.Finish || popups.InPopup) && browser == null &&
-                            (action.Op is "click" or "point" or "doubleClick" || MenuKey(action));
+                            (action.Op is "click" or "point" or "doubleClick" or "rightClick" || MenuKey(action));
                         if (follow)
                         {
                             popups.BeforeClick(target);
                             Switching = true;
                         }
                         var button = await Dispatch(target, goal, browser, view, action, history, pointer, attempts, ct);
+                        trials.Sent(target, view, Signature(view), action);
                         if (action.Op == "doubleClick" && item != null)
                             activated.Add((target.Handle, item.Role, item.Name, item.Owner, item.Rect));
                         pendingInteraction = inspect ? new Interaction(action, item!, view) : null;
@@ -889,7 +934,15 @@ internal sealed partial class Agent(IPlanner planner, Action<string> status, boo
                     catch (TargetUnavailableException ex) when (++stalls <= 2)
                     {
                         Progress = "";
-                        if (ex is ObscuredTargetException && !popups.InPopup && expansionAttempts.Add(target.Handle) &&
+                        if (ex is ObscuredTargetException && !view.InMenu && browser == null &&
+                            await Read(() => Desktop.ActiveMenu(target, ct), ct) != null)
+                        {
+                            history.Add("目标上方已出现操作菜单，原动作没有执行。先处理菜单。");
+                            needImage = false;
+                            expectChange = true;
+                            break;
+                        }
+                        if (ex is ObscuredTargetException && !view.InMenu && !popups.InPopup && expansionAttempts.Add(target.Handle) &&
                             await ExpandIfPossible(target, view.Bounds, ct))
                         {
                             status("目标被遮挡，已最大化并重新定位");
@@ -904,7 +957,14 @@ internal sealed partial class Agent(IPlanner planner, Action<string> status, boo
                             throw new InvalidOperationException("网页目标仍被遮挡，未点击遮挡层。");
                         if (ex is BeforeClickTimeout && !autoVision)
                             throw new InvalidOperationException(ex.Message + "自动视觉已关闭，未发送截图。");
-                        if (autoVision && action.Op is "click" or "doubleClick" or "type" or "search")
+                        if (view.InMenu)
+                        {
+                            history.Add("菜单已变化，尚未点按，重新观察后选择可用命令。");
+                            needImage = false;
+                            expectChange = true;
+                            break;
+                        }
+                        if (autoVision && action.Id > 0 && action.Op is "click" or "doubleClick" or "rightClick" or "scroll" or "type" or "search")
                         {
                             var bad = view.Get(action.Id);
                             failed.Add(bad);
@@ -921,6 +981,13 @@ internal sealed partial class Agent(IPlanner planner, Action<string> status, boo
                     lastPoint = action.Op == "point" ? action : null;
                     failed.Clear();
                     stalls = 0;
+                    if (action.Op is "scroll" or "rightClick")
+                    {
+                        expectChange = true;
+                        needImage = action.Op == "scroll" && view.Image != null;
+                        if (action.Op == "scroll") await Task.Delay(180, ct);
+                        break;
+                    }
                     if (browser != null || action.Op is not ("point" or "click")) await Task.Delay(110, ct);
                     if (Keypad(action))
                     {

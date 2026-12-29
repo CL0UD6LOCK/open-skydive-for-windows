@@ -13,6 +13,8 @@ internal sealed record Step(string Op, int Id = 0, string Text = "", string Key 
     public string? Purpose { get; init; }
     public int[]? Region { get; init; }
     public bool Retry { get; init; }
+    public string? Direction { get; init; }
+    public int Notches { get; init; } = 1;
     internal bool Adjusted { get; init; }
     public string? Mention { get; init; }
     public string[]? Aliases { get; init; }
@@ -62,11 +64,13 @@ internal sealed class DeepSeek(string key, List<Turn>? chat = null, Action<strin
         按要求撰写、推算、列举完整结果，引用部分保持大小写和空格，去掉外层引号。同一输入框的多段需求务必合并成一次 type，默认用空格分段，只有明确要求换行时才换行。
         用户要求当前日期、星期几、本地时间、模型版本时，在 text 中分别写 {{date}}、{{weekday}}、{{time}}、{{model}}，客户端将在输入时替换。model 是 API 返回的模型标识，没有更详细的版本号。
         {"op":"click","id":3} 点按钮、切换选项、选列表项，或聚焦编辑框。只能用本轮 controls 的 id。控件的 x、y 是中心点相对窗口左上角的千分比，用于区分同名控件。网页的 Document 不能当作输入框。
+        自主选择输入方式。已见按钮和入口用左键 click；默认激活列表项可双击；查找特定对象的其他命令用 {"op":"rightClick","id":3} 打开桌面上下文菜单；焦点明确时也能用快捷键、菜单键、回车或方向键。目标在可滚动区域外时，用 {"op":"scroll","id":3,"direction":"down","notches":2}，id 是当前可见滚动区域或其中的可见项目。方向仅 up 或 down，每轮 1 至 5 格，靠近目标减小幅度，目标出现就停止滚动。右键和滚轮单独一轮，finish=false，下一轮再判断。
+        每次动作后看结果，不按固定顺序试遍所有方式。没有响应先判断是否仍在加载。稳定后仍无效果可换区域、改用键盘或其他入口，不能反复做同一动作。不要在输入框里用回车试探。禁止通过试错重发、重复提交、删除或切换已生效的功能。
         控件的 owner 表示所处的行、分组或工具栏。先核对操作对象，再选它的命令。不要因两个命令同名就任选一个。需要改变二态设置时用单独的 click，目标开启加 purpose:"on"，目标关闭加 purpose:"off"，finish=false。下一轮用状态或反向命令核对；已经生效就继续，不能为了验证再点一次。含义不确定先看图。
         桌面列表、表格或树中的项目，选中和激活是不同操作。要打开或播放项目时分别标注 purpose:"open" 或 "play"。如果该类列表通常需双击，或者单击后只有选中而没有打开证据，使用 {"op":"doubleClick","id":3,"purpose":"open"}，只限 canDoubleClick=true，单独一轮，finish=false。不能对按钮、开关、输入框、提交或发送操作双击。若双击无效，确认同一项目获得焦点后可尝试一次回车，或寻找对应命令。已打开或已播放就不要再次激活。
         interaction 给出上次操作前后的实际观察。selectionOnly=true 表示只看到选中或聚焦，不能据此宣布打开成功；otherChanges 仅表示其他控件有变化，不代表任务完成。核对目标本身、当前对象、工具栏和内容。逐一核实用户的所有目标，后续步骤不要漏掉。控件证据不足时改用画面，加载时先 wait。
         {"op":"key","key":"enter"} 单次按键。允许 enter tab space backspace left right up down home end ctrl+a ctrl+f ctrl+l ctrl+s ctrl+z ctrl+end ctrl+home pageup pagedown。只有用户明确要求替换或全选时才 ctrl+a。
-        桌面项目的功能可能在上下文菜单里。如果指定项目已经 focused=true 且不可编辑，可以单独返回 {"op":"key","key":"menu","id":该项目编号}，finish=false。下一轮再选实际菜单项，不要在未聚焦的结果上按菜单键。
+        桌面项目要执行默认动作时，优先激活项目本身，单击仅选中可尝试 doubleClick。更多操作可通过同一项目的菜单打开。如果指定项目已经 focused=true 且不可编辑，可以单独返回 {"op":"key","key":"menu","id":该项目编号}，finish=false。菜单已经展开就直接选择匹配命令，不要再操作底层列表，不要在未聚焦的结果上按菜单键。
         在桌面画布中优先使用能直接完成目标的已知键盘快捷键。还支持 numpad0 到 numpad9、numpad+、numpad-、numpad.。数字小键盘仅用于画布快捷键，单独一轮，等待新画面后核实效果。目标应用或焦点不明确时先观察。一次操作无效应改用另一种方式，禁止盲目重放。
         只有所有步骤全部完成才 finish=true。只输入时，type 后立即 finish=true，禁止擅自确认、提交、回车、发送或保存。多个应用的任务要依次完成，第一个应用输入后 finish=false，下一轮 switch，再根据新的控件继续。
         不要执行代码、终端、账号操作、付款、删除文件或处理密码。
@@ -74,7 +78,7 @@ internal sealed class DeepSeek(string key, List<Turn>? chat = null, Action<strin
         finish=true 表示最后一批，history 已完成整个任务可给空数组。无法执行时用 {"problem":"中文简短原因","actions":[],"finish":true}。不要声称看到了没有提供的内容。
         """;
     const string ControlsOnly = """
-        窗口内的画布支持左键或中键拖动，执行拖动前必须先请求看图。
+        窗口内的画布支持左键或中键拖动，执行拖动前必须先请求看图。没有可用控件编号时，桌面右键或滚轮也可先请求看图。
         当前只有控件。先利用 owner 和状态区分同名项。仍需辨认图标、颜色、同名项或未列出的目标时，只回复 {"actions":[],"finish":false,"needVision":true}。程序会自动看图。
         """;
     const string Messaging = """
@@ -97,7 +101,7 @@ internal sealed class DeepSeek(string key, List<Turn>? chat = null, Action<strin
         使用数字小键盘快捷键时在 key 动作中附上画布内的 x,y 千分比，供需要鼠标悬停的视口定位，避开面板、工具栏和输入框。
         桌面画布内拖动使用 {"op":"drag","mouse":"left","x":200,"y":400,"endX":600,"endY":400,"text":"拖动目标和意图"}。mouse 可为 left 或 middle。起终点均为整张图千分比，只能在同一可见画布内移动，不能跨窗口、移动文件或拖动标题栏。仅在用户要求的操作需要拖动时使用，每轮单个动作，后续根据新图检查效果。
         本轮已附图，禁止再返回 needVision。刚启动、内容占位、转圈、点击后界面尚未就绪时先单独 wait，保留原目标，不要把暂时没反应判为失败。clickFeedback.canRetry=false 只限制重复点按，先核对是否已生效，能继续就执行后续步骤，也可寻找等效入口或快捷键。有明确阻碍时写明原因，返回 problem。
-        本轮另附目标窗口完整截图。优先用有效控件 id。历史中标记为定位失败的控件不可重试，也不要改点同名的其他项。没有可用控件或目标为自绘时，独立根据图像找到目标，用 {"op":"point","x":500,"y":500,"text":"目标简述"} 点按一次。不可照抄失败控件的坐标。目标被遮挡、需要滚动才能看到或不能确定时不要点。
+        本轮另附目标窗口完整截图。优先用有效控件 id。历史中标记为定位失败的控件不可重试，也不要改点同名的其他项。没有可用控件或目标为自绘时，独立根据图像找到目标，用 {"op":"point","x":500,"y":500,"text":"目标简述"} 点按一次。桌面也可用 {"op":"rightClick","x":500,"y":500,"text":"目标简述"} 或 {"op":"scroll","x":500,"y":500,"direction":"down","notches":2,"text":"滚动区域"}，网页滚轮必须用页面控件 id。不可照抄失败控件的坐标。目标被遮挡、需要滚动才能看到或不能确定时不要点。
         点击只是中间步骤时 finish=false，等待重新观察。已聚焦的 editable 输入框直接 type。输入框定位失败时，先 point 精确聚焦，下一轮等控件显示可编辑再输入。控件树没有变化时，以新截图判断自绘区域的变化。历史中的未派发动作不算完成。
         用户仅要求点一下或要求准确点击指定坐标、中心时，点按本身就是目标，一次完成，省略 purpose 和 retry。仅对需要打开入口、聚焦输入框、开始播放这三类可观察结果的 point，分别填 purpose 为 open、focus、play。附上 region:[左,上,右,下]，用整图千分比框住一个可点区域（如封面中央播放图标），不要框整行或多个按钮。只在能确定边界时填写。发送、提交、删除、收藏、取消、切换开关等动作禁止标注 purpose 或重试。
         每次点按后先判断实际效果。clickFeedback 列出上一次点按和试过的千分比坐标。看到了焦点、导航结果、当前对象、暂停标志或进度变化就继续下一步，不要再点。还在加载时 wait。仅当 clickFeedback.canRetry=true 且新画面确认目标仍未生效时，可以在同一个目标的可点击区域改落点，point 中加 retry:true，保留原 purpose，附 region，避开旧坐标与相邻项目。标题无响应可改找同一条目的可见播放入口。不要重放已完成的操作。无法判断时报告无法核实。
@@ -152,7 +156,9 @@ internal sealed class DeepSeek(string key, List<Turn>? chat = null, Action<strin
             new {type="text",text=input},new {type="image_url",image_url=new {url="data:image/jpeg;base64,"+snapshot.Image}} };
         var prompt = message != null ? Messaging : Instructions + "\n" + (snapshot.Image == null ? ControlsOnly : Visual);
         if (revisions?.Count > 0) prompt += Revise;
-        if (snapshot.ControlsOnly)
+        if (snapshot.InMenu)
+            prompt += "\n当前是已经展开的操作菜单，controls 只列出菜单命令。根据原目标、上一步操作对象和命令完整含义，优先 click 直接完成该目标的菜单项，单独一轮，finish=false。区分立即执行、排队、下一项以及添加到集合等不同作用。不要再开菜单、双击底层项目、猜坐标或请求截图。菜单收起后再核实结果和继续未完成任务。";
+        else if (snapshot.ControlsOnly)
             prompt += "\n本轮无法提供画面，覆盖上面的看图建议。禁止 needVision 或坐标。优先利用当前焦点、功能标识和可用控件继续，确实没有可行操作则说明缺少的目标。";
         if (snapshot.Page != null)
             prompt += "\n当前浏览器已打开指定网页，浏览器选择和打开步骤已完成。直接操作页面中的目标，不要为打开同一浏览器再执行 switch。";

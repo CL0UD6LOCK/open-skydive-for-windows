@@ -55,18 +55,20 @@ internal sealed class ControlReader
             }
         }
         target.Guard(ct);
-        ControlRef? editor = null;
         try
         {
-            editor = await Task.Run(() => Desktop.FocusedEditor(target, ct), ct)
+            var focused = await Task.Run(() => Desktop.ActiveMenu(target, ct) ??
+                    new Snapshot(Bounds(target.Handle), Desktop.FocusedEditor(target, ct) is { } field ? [field] : []), ct)
                 .WaitAsync(TimeSpan.FromMilliseconds(200), ct);
+            target.Guard(ct);
+            return focused;
         }
         catch (Exception ex) when (ex is TimeoutException or System.Windows.Automation.ElementNotAvailableException)
         {
             // Only a positively identified editor can be used for typing.
         }
         target.Guard(ct);
-        return new Snapshot(Bounds(target.Handle), editor == null ? [] : [editor]);
+        return new Snapshot(Bounds(target.Handle), []);
     }
 
     internal static async Task<Pt> Locate(Target target, ControlRef item, CancellationToken ct)

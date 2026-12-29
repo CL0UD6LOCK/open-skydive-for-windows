@@ -9,6 +9,7 @@ internal sealed class PopupTracker
     const int Owner = 4; // GW_OWNER
     readonly Stack<(Target Parent, string? Recipient)> parents = new();
     readonly HashSet<nint> visible = [];
+    internal nint NewOwnedSurface { get; private set; }
     internal bool InPopup => parents.Count > 0;
     internal string? Recipient => parents.TryPeek(out var entry) ? entry.Recipient : null;
 
@@ -17,6 +18,7 @@ internal sealed class PopupTracker
 
     internal void BeforeClick(Target current)
     {
+        NewOwnedSurface = 0;
         visible.Clear();
         EnumWindows((h, _) =>
         {
@@ -26,7 +28,7 @@ internal sealed class PopupTracker
     }
 
     // Some toolkits insert a hidden host between the active panel and its owner.
-    static bool OwnedBy(nint child, Target parent)
+    internal static bool OwnedBy(nint child, Target parent)
     {
         for (int i = 0; i < 4; i++)
         {
@@ -81,6 +83,18 @@ internal sealed class PopupTracker
                     next.Guard(ct);
                     if (back) parents.Pop();
                     if (forward) parents.Push((current, recipient));
+                    if (same)
+                    {
+                        // Some flyouts never receive keyboard focus and are
+                        // not descendants of the parent's accessibility tree.
+                        EnumWindows((candidate, _) =>
+                        {
+                            if (candidate == current.Handle || visible.Contains(candidate) || !IsWindowVisible(candidate) ||
+                                Pid(candidate) != current.Pid || !Shown(candidate) || !OwnedBy(candidate, current)) return true;
+                            NewOwnedSurface = candidate;
+                            return false;
+                        }, 0);
+                    }
                     CheckParents(next);
                     return same ? null : next;
                 }

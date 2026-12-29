@@ -45,7 +45,8 @@ public partial class PointerWindow : Window
     {
         var p = verifiedPoint ?? control.Rect.Center;
         target.Guard(ct);
-        if (!Hit(target.Handle, p)) throw new TargetUnavailableException("落点被其他窗口遮挡，已停止。");
+        if (!(control.Menu?.Hit(target, p) ?? Hit(target.Handle, p)))
+            throw new TargetUnavailableException("落点被其他窗口遮挡，已停止。");
         Pulse.Visibility = Visibility.Visible;
         try
         {

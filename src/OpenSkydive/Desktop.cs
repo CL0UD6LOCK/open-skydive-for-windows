@@ -12,6 +12,7 @@ internal record ControlRef(int Id, string Role, string Name, Box Rect, UI Elemen
     internal bool EmbeddedAction { get; init; }
     internal string? HostedLabel { get; init; }
     internal string? Owner { get; init; }
+    internal MenuSurface? Menu { get; init; }
     internal bool CanActivate => !Editable && (Role is "ListItem" or "TreeItem" or "DataItem") &&
         State is not ("On" or "Off" or "Indeterminate") && !string.IsNullOrWhiteSpace(Name) && !Agent.IsSensitive(Name);
     internal string? ProviderId { get; init; }
@@ -37,6 +38,7 @@ internal record Snapshot(Box Bounds, List<ControlRef> Items, string? Image = nul
 {
     internal FrameWatch.Sample? LocalFrame { get; init; }
     internal bool InPopup { get; init; }
+    internal bool InMenu => Items.Count > 0 && Items[0].Menu != null;
     internal bool ControlsOnly { get; init; }
     internal bool Loading { get; init; }
     internal ClickFeedback? Feedback { get; init; }
@@ -62,7 +64,7 @@ internal record Snapshot(Box Bounds, List<ControlRef> Items, string? Image = nul
 internal class TargetUnavailableException(string message) : InvalidOperationException(message);
 internal sealed class ObscuredTargetException() : TargetUnavailableException("目标被遮挡或裁切，尚未点击。");
 internal sealed class BeforeClickTimeout(string message) : TargetUnavailableException(message);
-internal static class Desktop
+internal static partial class Desktop
 {
     static readonly ControlType[] Roles = [ControlType.Button,ControlType.Edit,ControlType.Document,
         ControlType.CheckBox,ControlType.ComboBox,ControlType.ListItem,ControlType.RadioButton,ControlType.Hyperlink,
@@ -121,6 +123,7 @@ internal static class Desktop
     public static Snapshot Inspect(Target t, CancellationToken ct, bool vision = false)
     {
         var browser = t.Process.ToLowerInvariant() is "msedge" or "chrome" or "firefox" or "brave";
+        if (!browser && !vision && ActiveMenu(t, ct) is { } menu) return menu;
         var view = Scan(t, ct, vision, browser);
         // Chromium may start exposing its renderer tree only after the first UIA call.
         if (browser && !view.Items.Any(c => c.Role == "Document"))
@@ -248,6 +251,8 @@ internal static class Desktop
             .Take(180).Select((c, i) => c with { Id = i + 1 }).ToList();
         if (!browser && page == null)
         {
+            if (!vision && list.Any(i => i.Role == "MenuItem") &&
+                MenuFromItems(t, list, ct) is { } menu) return menu;
             var duplicates = items.Where(i => (i.Role is "Button" or "CheckBox" or "MenuItem") && i.Name.Length > 0)
                 .GroupBy(i => i.Name).Where(g => g.Count() > 1).SelectMany(g => g).Take(16).ToArray();
             foreach (var item in duplicates)
@@ -343,6 +348,11 @@ internal static class Desktop
     static bool Matches(Target t, ControlRef item, Pt p, out bool covered, out bool invokeOnly)
     {
         invokeOnly = false;
+        if (item.Menu is { } menu)
+        {
+            covered = !menu.Hit(t, p);
+            return !covered && CheckMenuItem(t, menu, item, p);
+        }
         covered = !Hit(t.Handle, p);
         if (covered) return false;
         var under = UI.FromPoint(new Point(p.X, p.Y));
@@ -385,7 +395,7 @@ internal static class Desktop
         {
             t.Guard(ct);
             var rect = CurrentBox(item);
-            var frame = Bounds(t.Handle);
+            var frame = Bounds(item.Menu?.Handle ?? t.Handle);
             var clip = new Box(Math.Max(rect.Left, frame.Left), Math.Max(rect.Top, frame.Top),
                 Math.Min(rect.Right, frame.Right), Math.Min(rect.Bottom, frame.Bottom));
             if (clip.Width >= 4 && clip.Height >= 4)
@@ -397,9 +407,10 @@ internal static class Desktop
                     if (Matches(t, item, p, out var covered, out _)) return p;
                     blocked &= covered;
                 }
-                if (blocked && CurrentBox(item) == rect && Bounds(t.Handle) == frame)
+                if (blocked && item.Menu == null && CurrentBox(item) == rect && Bounds(t.Handle) == frame)
                     throw new ObscuredTargetException();
             }
+            if (item.Menu != null) throw new TargetUnavailableException("菜单或命令位置已变化，未执行。");
             throw new TargetUnavailableException($"无法确认{(item.Editable ? "输入框" : "控件")}的可见位置，请检查弹窗或遮挡。");
         }
         catch (ElementNotAvailableException)
@@ -413,6 +424,14 @@ internal static class Desktop
         if (!CurrentBox(item).Contains(point) || !Matches(t, item, point, out _, out var invokeOnly))
             throw new TargetUnavailableException("移动过程中落点已改变，未执行点按。");
         return invokeOnly;
+    }
+    internal static void CheckPointerTarget(Target t, ControlRef item, Pt point, CancellationToken ct)
+    {
+        CheckPoint(t, item, point, ct);
+        if (item.HostedLabel != null && item.Element.Current.Name != item.HostedLabel ||
+            item.Owner != null && OwnerOf(item.Element, ct) != item.Owner)
+            throw new TargetUnavailableException("目标项目已变化，未操作。");
+        t.Guard(ct);
     }
     internal static void CheckActivation(Target t, ControlRef item, Pt point, CancellationToken ct)
     {
