@@ -210,7 +210,7 @@ internal sealed partial class Agent
         await PointerWindow.DispatchOnce(target, commit =>
         {
             var now = ReadStrip(target, ct);
-            if (!before.Same(now) || now.Current != before.Current || !before.Names.SequenceEqual(now.Names) ||
+            if (!before.Same(now) || now.Current != before.Current || before.Tabs[index].Name != now.Tabs[index].Name ||
                 now.Tabs.Count(t => t.Selected) != 1)
                 throw new InvalidOperationException("标签栏已变化，未切换。");
             var item = now.Tabs[index].Element;
@@ -225,7 +225,7 @@ internal sealed partial class Agent
             Strip after;
             try { after = await Read(() => ReadStrip(target, ct), ct); }
             catch (Exception ex) when (ex is ElementNotAvailableException or UnstableStripException) { continue; }
-            if (!before.Same(after) || !before.Names.SequenceEqual(after.Names))
+            if (!before.Same(after) || before.Tabs[index].Name != after.Tabs[index].Name)
                 throw new InvalidOperationException("切换后标签已变化，已停止。");
             if (after.Current == index && after.Tabs.Count(t => t.Selected) == 1) return after;
             if (after.Current >= 0 && after.Current != before.Current) break;

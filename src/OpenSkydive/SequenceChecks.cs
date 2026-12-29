@@ -55,7 +55,29 @@ internal static partial class Acceptance
                 throw new Exception("复核未通过仍返回可执行计划");
             }
             catch (InvalidOperationException ex) when (ex.Message.Contains("操作范围")) { }
-            File.WriteAllText(log, "ok=True repairedOnce=True changedPayloadBlocked=True unreviewedBlocked=True refusalRespected=True");
+            const string request = "关闭浏览器的第一个周报标签页，然后最大化，进入最后一个周报标签页，去问问助手今天星期几";
+            var normal = new Decision("browserSteps", "current", Stages: [
+                new("close", Part:1), new("maximize", Part:2), new("select", Part:3), new(" ASK ", Question:"“今天 星期几？”", Part:4)]);
+            Decision Run(PlanReplies mock)
+            {
+                using var api = new HttpClient(mock);
+                return new DeepSeek("test", transport:api).Decide(request, default).GetAwaiter().GetResult();
+            }
+            var direct = new PlanReplies(normal);
+            if (Run(direct).Stages![3].Question != "今天星期几" || direct.Calls != 1)
+                throw new Exception("多余标点未直接还原");
+            foreach (var name in new[] { "ask", "chat", "page" })
+            {
+                var bad = normal with { Stages = [.. normal.Stages![..3], new(name, Part:4)] };
+                var response = new PlanReplies(bad, new { effects = new[] { new { op = "ask", question = "今天星期几?" } } });
+                var fixedPlan = BrowserStage.Validate(request, Run(response));
+                if (fixedPlan is not [{ Op:"close" }, { Op:"maximize" }, { Op:"select" }, { Op:"ask", Question:"今天星期几" }] || response.Calls != 2)
+                    throw new Exception("未能独立恢复最后一步");
+            }
+            if (BrowserStage.SourceQuestion("请教助手Hello WORLD？", "helloworld?") != "Hello WORLD？" ||
+                BrowserStage.SourceQuestion("请教助手明天几号", "今天几号") != null)
+                throw new Exception("问题原文被改写");
+            File.WriteAllText(log, "ok=True repairedOnce=True changedPayloadBlocked=True unreviewedBlocked=True refusalRespected=True punctuationNoRetry=True recoveredTail=True");
             return 0;
         }
         catch (Exception ex) { File.WriteAllText(log, ex.ToString()); return 1; }
@@ -78,6 +100,7 @@ internal static partial class Acceptance
                 var ct = timeout.Token;
                 var goal = mode switch
                 {
+                    "casual-live" => "关掉chrome的第一个Gemini标签页，然后最大化，进入最后一个Gemini标签页，去问问Gemini今天星期几",
                     "maximize-live" => "关掉chrome的第一个Gemini标签页，然后最大化，进入最后一个Gemini标签页，问Gemini今天星期几",
                     "semantic-live" => "把谷歌浏览器里最左边的Gemni那页叉掉，把窗口撑满桌面但保留任务栏，去最右边的Gemni那页，让Gemini回答今天星期几",
                     _ => "关闭chrome的第二个Gemini标签页，然后打开第一个Gemini标签页，接着全屏，问Gemini今天星期几"

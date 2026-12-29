@@ -15,7 +15,7 @@ internal static class App
         if (args is ["--tab-live" or "--tab-name-test"]) return Acceptance.TabNames(app, args[0] == "--tab-live");
         if (args is ["--choice-live"]) return Acceptance.ChoiceTest(app);
         if (args is ["--plan-test"]) return Acceptance.PlanTest();
-        if (args is ["--sequence-live" or "--maximize-live" or "--semantic-live"]) return Acceptance.SequenceTest(app, args[0][2..]);
+        if (args is ["--sequence-live" or "--maximize-live" or "--semantic-live" or "--casual-live"]) return Acceptance.SequenceTest(app, args[0][2..]);
         if (args is ["--rank-live" or "--rank-test"]) return Acceptance.TabNames(app, args[0] == "--rank-live", ranked: true);
         if (args is ["--narrow-live" or "--narrow-test"]) return Acceptance.TabNames(app, args[0] == "--narrow-live", ranked: true, narrow: true);
         if (args is ["--covered-tab-test"]) return Acceptance.TabNames(app, false, ranked: true, narrow: true, covered: true);
