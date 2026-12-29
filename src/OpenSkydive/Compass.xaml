@@ -1,0 +1,23 @@
+<ResourceDictionary xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation" xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml">
+  <!-- Draw the vertical edge directly so it stays straight at small desktop sizes. -->
+  <PathGeometry x:Key="ArrowShape" Figures="M 9.2,5.7
+    C 9.2,4.65 10.18,4.26 10.96,5.04
+    L 31.54,25.49
+    C 32.32,26.26 31.93,27.28 30.84,27.28
+    L 19.13,27.28
+    Q 18.15,27.28 17.45,27.99
+    L 10.96,34.62
+    C 10.2,35.4 9.2,35.01 9.2,33.93 Z"/>
+  <Canvas x:Key="Compass" x:Shared="False" Width="40" Height="40">
+    <Path Data="{StaticResource ArrowShape}" Stroke="#FCFDFF" StrokeThickness="2.4" StrokeLineJoin="Round">
+      <Path.Effect><DropShadowEffect Color="#122D62" Direction="270" BlurRadius="4" ShadowDepth="1.35" Opacity=".46"/></Path.Effect>
+      <Path.Fill>
+        <LinearGradientBrush StartPoint=".28,0" EndPoint=".54,1">
+          <GradientStop Color="#329DFF" Offset="0"/>
+          <GradientStop Color="#1672FC" Offset=".44"/>
+          <GradientStop Color="#154CE0" Offset="1"/>
+        </LinearGradientBrush>
+      </Path.Fill>
+    </Path>
+  </Canvas>
+</ResourceDictionary>

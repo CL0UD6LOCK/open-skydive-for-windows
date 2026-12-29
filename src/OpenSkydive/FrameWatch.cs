@@ -1,0 +1,64 @@
+using System.IO;
+using System.Windows.Media;
+using System.Windows.Media.Imaging;
+
+namespace OpenSkydive;
+
+// Only the original, password-checked observation is submitted to the planner.
+// Compare downsampled frames locally while the planner is working, without a queue.
+internal static class FrameWatch
+{
+    const int Size = 128;
+    sealed record Sample(int Width, int Height, byte[] Pixels)
+    {
+        public static Sample From(BitmapSource src)
+        {
+            if (src.Format != PixelFormats.Bgr24) src = new FormatConvertedBitmap(src,PixelFormats.Bgr24,null,0);
+            var scale = (double)Size / Math.Max(src.PixelWidth,src.PixelHeight);
+            if (scale < 1) src = new TransformedBitmap(src,new ScaleTransform(scale,scale));
+            var data = new byte[src.PixelWidth * src.PixelHeight * 3];
+            src.CopyPixels(data, src.PixelWidth * 3, 0);
+            return new(src.PixelWidth,src.PixelHeight,data);
+        }
+        public bool Differs(Sample other, Step? point)
+        {
+            if (Width != other.Width || Height != other.Height) return true;
+            int x = (Width-1)*(point?.X ?? 0)/1000, y = (Height-1)*(point?.Y ?? 0)/1000;
+            int delta = 0, count = 0;
+            int r = point == null ? Size : 5;
+            for (int row = Math.Max(0,y-r); row <= Math.Min(Height-1,y+r); row++)
+            for (int col = Math.Max(0,x-r); col <= Math.Min(Width-1,x+r); col++)
+            {
+                int i = (row*Width+col)*3;
+                int diff = Math.Abs(Pixels[i]-other.Pixels[i])+Math.Abs(Pixels[i+1]-other.Pixels[i+1])+Math.Abs(Pixels[i+2]-other.Pixels[i+2]);
+                if (diff > 98) delta++;
+                count++;
+            }
+            return delta > count * (point == null ? .16 : .12);
+        }
+    }
+    static Sample Reference(Snapshot view)
+    {
+        using var stream = new MemoryStream(Convert.FromBase64String(view.Image!));
+        return Sample.From(BitmapFrame.Create(stream,BitmapCreateOptions.None,BitmapCacheOption.OnLoad));
+    }
+    internal static bool Changed(Target t, Snapshot view, Step point, CancellationToken ct) =>
+        Reference(view).Differs(Sample.From(WindowImage.Frame(t,view.Bounds,Size,ct)),point);
+
+    internal static async Task<bool> Monitor(Target t, Snapshot view, Task<Plan> pending, CancellationToken ct)
+    {
+        Sample? first = null;
+        while (!pending.IsCompleted)
+        {
+            if (await Task.WhenAny(pending,Task.Delay(300,ct)) == pending) break;
+            ct.ThrowIfCancellationRequested();
+            var changed = await Task.Run(() =>
+            {
+                first ??= Reference(view);
+                return first.Differs(Sample.From(WindowImage.Frame(t,view.Bounds,Size,ct)),null);
+            },ct).WaitAsync(TimeSpan.FromSeconds(3),ct);
+            if (changed) return true;
+        }
+        return false;
+    }
+}

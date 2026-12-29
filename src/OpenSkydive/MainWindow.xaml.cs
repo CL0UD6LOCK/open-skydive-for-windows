@@ -55,7 +55,7 @@ public partial class MainWindow : Window
         };
         Loaded += (_, _) =>
         {
-            ThreadView.Height = Math.Clamp(SystemParameters.WorkArea.Height - 455, 108, 220);
+            ThreadView.MaxHeight = Math.Clamp(SystemParameters.WorkArea.Height - 360, 120, 292);
             UpdateKey(this, new RoutedEventArgs());
             if (KeyValue.Length == 0) Settings.Visibility = Visibility.Visible;
             Goal.Focus();
@@ -67,9 +67,12 @@ public partial class MainWindow : Window
             if (Top >= area.Top && Top < area.Bottom && Top + ActualHeight > area.Bottom)
                 Top = Math.Max(area.Top, area.Bottom - ActualHeight);
         };
+        StateChanged += (_, _) => { if (WindowState == WindowState.Minimized && !Busy) { EndVoice(); StopSpeech(); } };
+        Deactivated += (_, _) => { if (!Busy && !Choices.IsOpen && (Listening || startingVoice)) EndVoice(); };
         Closed += (_, _) =>
         {
             run?.Cancel();
+            EndVoice(); StopSpeech();
             Native.UnregisterHotKey(hwnd, 101);
             Native.UnregisterHotKey(hwnd, 102);
         };
@@ -109,9 +112,9 @@ public partial class MainWindow : Window
     }
     internal bool IsDragPoint(Point p)
     {
-        if (p.Y > Header.TranslatePoint(new Point(0, Header.ActualHeight), this).Y + 10) return false;
+        if (p.Y > Header.TranslatePoint(new Point(0, Header.ActualHeight), this).Y + 2) return false;
         for (DependencyObject? node = InputHitTest(p) as DependencyObject; node is Visual; node = VisualTreeHelper.GetParent(node))
-            if (node is System.Windows.Controls.Primitives.ButtonBase or TextBox or PasswordBox) return false;
+            if (node is System.Windows.Controls.Primitives.ButtonBase or TextBox or PasswordBox or ScrollViewer) return false;
         return true;
     }
     void DragPanel(object sender, MouseButtonEventArgs e)
@@ -124,24 +127,36 @@ public partial class MainWindow : Window
     {
         if (Privacy == null) return;
         bool on = Vision.IsChecked == true;
-        Privacy.Foreground = on ? Brushes.SaddleBrown : Brushes.SlateGray;
-        Privacy.Text = on ? "本次执行会把所选窗口截图和控件信息发给 DeepSeek，可能包含隐私信息。" : "DeepSeek 会收到近期对话，操作时还会收到控件信息。默认不发截图。";
+        Privacy.Visibility = on ? Visibility.Visible : Visibility.Collapsed;
+        Privacy.Text = "本次任务会在本机观察目标窗口，并将关键帧和控件信息发给 DeepSeek。";
     }
     void Settings_Click(object s, RoutedEventArgs e)
     {
         if (Busy) return;
+        EndVoice(); StopSpeech();
+        SetConversation(false);
         Settings.Visibility = Settings.IsVisible ? Visibility.Collapsed : Visibility.Visible;
-        if (Settings.IsVisible) Password.Focus();
+        if (Settings.IsVisible) Password.Focus(); else Goal.Focus();
     }
     void Minimize_Click(object s, RoutedEventArgs e) => WindowState = WindowState.Minimized;
     void Close_Click(object s, RoutedEventArgs e) { if (Busy) Stop(); else Close(); }
     void OnKeys(object sender, KeyEventArgs e)
     {
+        if (Keyboard.Modifiers == ModifierKeys.Control && e.Key is Key.M or Key.H)
+        {
+            e.Handled = true;
+            if (e.Key == Key.M) Voice_Click(sender, e); else Chat_Click(sender, e);
+            return;
+        }
         if (e.Key == Key.Escape)
         {
             e.Handled = true;
             if (Busy) Stop();
+            else if (speaker != null) StopSpeech();
+            else if (Listening || startingVoice) EndVoice();
             else if (Choices.IsOpen) Choices.IsOpen = false;
+            else if (Settings.IsVisible) Settings_Click(sender, e);
+            else if (Conversation.IsVisible) SetConversation(false);
             else WindowState = WindowState.Minimized;
         }
         if (e.Key == Key.Enter && Keyboard.Modifiers == ModifierKeys.None && Goal.IsKeyboardFocused)
@@ -150,9 +165,20 @@ public partial class MainWindow : Window
             Run_Click(sender, e);
         }
     }
-    void GoalChanged(object sender, TextChangedEventArgs e) { if (Hint != null) Hint.Visibility = Goal.Text.Length == 0 ? Visibility.Visible : Visibility.Hidden; }
-    void Highlight(object s, KeyboardFocusChangedEventArgs e) => InputBox.BorderBrush = Brushes.RoyalBlue;
-    void Unhighlight(object s, KeyboardFocusChangedEventArgs e) => InputBox.BorderBrush = Brushes.LightSteelBlue;
+    void GoalChanged(object sender, TextChangedEventArgs e)
+    {
+        if (Hint != null) Hint.Visibility = Goal.Text.Length == 0 ? Visibility.Visible : Visibility.Hidden;
+        if (Goal.Text.Length == 0) spokenDraft = false;
+    }
+    void Running(bool busy)
+    {
+        Goal.IsReadOnly = busy;
+        Mic.IsEnabled = Options.IsEnabled = !busy;
+        Up.Visibility = busy ? Visibility.Collapsed : Visibility.Visible;
+        StopMark.Visibility = busy ? Visibility.Visible : Visibility.Collapsed;
+        Send.ToolTip = busy ? "停止  ·  Esc" : "发送  ·  Enter    换行  ·  Shift + Enter";
+        System.Windows.Automation.AutomationProperties.SetName(Send, busy ? "停止" : "发送");
+    }
     void Pick_Click(object sender, RoutedEventArgs e)
     {
         WindowList.ItemsSource = Native.Windows(); WindowList.SelectedIndex = -1; Choices.IsOpen = true;
@@ -195,7 +221,7 @@ public partial class MainWindow : Window
         {
             var calc = (string)((Button)s).Tag == "calc";
             SelectTarget(calc ? await Calculator.Launch(CancellationToken.None) : await LaunchNotepad(CancellationToken.None));
-            Hint.Text = calc ? "例如，计算根号 30，保留 3 位小数" : "例如，用计算器算根号 30，保留 3 位小数写入记事本";
+            Hint.Text = calc ? "想计算什么？" : "想写点什么？";
             Summon();
         }
         catch (Exception ex) { Inform(ex.Message, true); }
@@ -211,7 +237,8 @@ public partial class MainWindow : Window
     async void Run_Click(object s, RoutedEventArgs e) { if (Busy) Stop(); else await Start(); }
     internal async Task Start(string? command = null, IPlanner? testPlanner = null, Uri? webFixture = null)
     {
-        if (Busy || changing) return;
+        if (Busy || changing || startingVoice) return;
+        StopSpeech();
         if (command != null) Goal.Text = command;
         var goal = Goal.Text.Trim();
         var web = selected == null ? Destination.FromGoal(goal) : null;
@@ -225,7 +252,10 @@ public partial class MainWindow : Window
         using var cts = new CancellationTokenSource(TimeSpan.FromSeconds(120));
         run = cts; interrupted = null; Completed = 0;
         var watch = Stopwatch.StartNew();
-        var hud = new Hud();
+        voiceTurn = Listening || spokenDraft;
+        correction = null;
+        var hud = activeHud = new Hud();
+        void Status(string message) => hud.Status(Listening ? "听取中  ·  " + message : message);
         var model = new DeepSeek(KeyValue, turns, s => { if (IsVisible) Inform(s); else hud.Status(s); });
         var target = selected;
         bool vision = Vision.IsChecked == true;
@@ -236,7 +266,7 @@ public partial class MainWindow : Window
             currentTask = next;
             return next;
         }
-        var agent = new Agent(testPlanner ?? model, hud.Status, Approve, vision, Switch);
+        var agent = new Agent(testPlanner ?? model, Status, Approve, vision, Switch);
         Vision.IsChecked = false;
         var monitor = new DispatcherTimer { Interval = TimeSpan.FromMilliseconds(50) };
         monitor.Tick += (_, _) =>
@@ -247,7 +277,7 @@ public partial class MainWindow : Window
             }
         };
         Settings.Visibility = Visibility.Collapsed;
-        Goal.IsReadOnly = true; Options.IsEnabled = false; SendLabel.Text = "停止";
+        Running(true);
         Message(goal, true);
         try
         {
@@ -351,8 +381,25 @@ public partial class MainWindow : Window
             Completed = agent.Count;
             if (command != null && agent.NewCalculator != null) TestCalculator = agent.NewCalculator;
             monitor.Stop(); Native.UnregisterHotKey(hwnd, 102);
-            hud.Close(); run = null; currentTask = null;
-            Goal.IsReadOnly = false; Options.IsEnabled = true; SendLabel.Text = "发送";
+            hud.Close(); activeHud = null; run = null; currentTask = null;
+            Running(false);
+            if (Listening) EndVoice();
+            if (correction != null)
+            {
+                previous = agent.ActiveTarget ?? target ?? previous;
+                Automatic();
+                turns.Add(new Turn(goal, $"任务被语音打断，已执行 {agent.Count} 步。原计划已取消，不要重放。后续根据补充要求及当前界面判断。"));
+                if (turns.Count > 6) turns.RemoveAt(0);
+                Message($"已打断 · 已执行 {agent.Count} 步", false);
+                SetConversation(true);
+                Inform("补充要求已放入输入框，确认后发送。");
+                Goal.Text = correction;
+                Goal.CaretIndex = Goal.Text.Length;
+                spokenDraft = true;
+                correction = null;
+                Summon();
+            }
+            voiceTurn = false;
             if (IsLoaded && !IsVisible)
             {
                 if (Native.GetForegroundWindow() == target?.Handle) Summon();
@@ -361,11 +408,12 @@ public partial class MainWindow : Window
             if (IsActive) Goal.Focus();
         }
     }
-    internal void RenderTo(string path)
+    internal void RenderTo(string path) => RenderWindow(this, path, 1);
+    internal static void RenderWindow(Window w, string path, double scale)
     {
-        UpdateLayout();
-        var img = new RenderTargetBitmap((int)ActualWidth, (int)ActualHeight, 96, 96, PixelFormats.Pbgra32);
-        img.Render(this);
+        w.UpdateLayout();
+        var img = new RenderTargetBitmap((int)Math.Ceiling(w.ActualWidth*scale), (int)Math.Ceiling(w.ActualHeight*scale), 96*scale, 96*scale, PixelFormats.Pbgra32);
+        img.Render(w);
         var enc = new PngBitmapEncoder();
         enc.Frames.Add(BitmapFrame.Create(img));
         using var output = File.Create(path); enc.Save(output);

@@ -38,6 +38,16 @@ internal static class WindowImage
     // Never fall back to copying the screen: other windows may overlap the target.
     internal static string Capture(Target t, Box b, CancellationToken ct)
     {
+        var src = Frame(t, b, 1280, ct);
+        var encoder = new JpegBitmapEncoder { QualityLevel = 86 };
+        encoder.Frames.Add(BitmapFrame.Create(src));
+        using var stream = new MemoryStream();
+        encoder.Save(stream);
+        t.Guard(ct);
+        return Convert.ToBase64String(stream.GetBuffer(), 0, (int)stream.Length);
+    }
+    internal static BitmapSource Frame(Target t, Box b, int size, CancellationToken ct)
+    {
         t.Guard(ct);
         if (b.Width < 16 || b.Height < 16 || (long)b.Width * b.Height > 20000000 || Bounds(t.Handle) != b)
             throw new InvalidOperationException("窗口尺寸不适合截图。");
@@ -55,18 +65,14 @@ internal static class WindowImage
             t.Guard(ct);
             BitmapSource src = Imaging.CreateBitmapSourceFromHBitmap(bmp, 0, Int32Rect.Empty, BitmapSizeOptions.FromEmptyOptions());
             src = new FormatConvertedBitmap(src, PixelFormats.Bgr24, null, 0);
-            double scale = 1280d / Math.Max(b.Width, b.Height);
+            double scale = (double)size / Math.Max(b.Width, b.Height);
             if (scale < 1) src = new TransformedBitmap(src, new ScaleTransform(scale, scale));
             var data = new byte[src.PixelWidth * src.PixelHeight * 3];
             src.CopyPixels(data, src.PixelWidth * 3, 0);
             if (data.AsSpan(3).SequenceEqual(data.AsSpan(0, data.Length - 3)))
                 throw new InvalidOperationException("目标窗口只返回了空白图像，已停止。");
-            var encoder = new JpegBitmapEncoder { QualityLevel = 86 };
-            encoder.Frames.Add(BitmapFrame.Create(src));
-            using var stream = new MemoryStream();
-            encoder.Save(stream);
             t.Guard(ct);
-            return Convert.ToBase64String(stream.GetBuffer(), 0, (int)stream.Length);
+            return src;
         }
         finally
         {

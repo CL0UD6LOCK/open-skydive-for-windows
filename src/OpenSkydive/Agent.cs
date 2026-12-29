@@ -201,6 +201,8 @@ internal sealed class Agent(IPlanner planner, Action<string> status, Func<string
         status($"{Count + 1}  ·  {msg}");
         if (s.Op == "point")
         {
+            if (await Read(() => FrameWatch.Changed(target, view, s, ct), ct))
+                throw new TargetUnavailableException("落点附近画面已变化，未执行点击。");
             await Task.Run(() => WindowImage.Click(target, view.Bounds, point, ct), ct);
         }
         else if (control != null)
@@ -307,6 +309,20 @@ internal sealed class Agent(IPlanner planner, Action<string> status, Func<string
                 Plan plan;
                 if (calculation is { Tail.Length: 0 } && result != null && !DidWrite && view.Items.Count(i => i.Editable) == 1)
                     plan = new Plan([new Step("type", view.Items.Single(i => i.Editable).Id, result, Append: calculation.Append)], true);
+                else if (vision)
+                {
+                    var planned = planner.Next(goal, target, view, history, ct);
+                    var changed = await FrameWatch.Monitor(target, view, planned, ct);
+                    plan = await planned;
+                    if (changed && (plan.Actions is [{ Op: "point" or "wait" }] || plan.Actions is []))
+                    {
+                        if (++stalls > 3) throw new InvalidOperationException("窗口持续变化，无法确认落点。");
+                        status("画面已变化，正在重新观察");
+                        history.Add("窗口画面发生变化，本轮动作未执行，请重新判断。");
+                        last = view;
+                        continue;
+                    }
+                }
                 else plan = await planner.Next(goal, target, view, history, ct);
                 target.Guard(ct);
                 Validate(plan, view, history);

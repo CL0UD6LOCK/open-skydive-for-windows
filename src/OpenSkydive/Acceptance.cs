@@ -26,6 +26,7 @@ internal static partial class Acceptance
                 if (mode == "--notepad-test") { main.Hide(); await Notepad(); }
                 else if (mode == "--transfer-test") { main.Hide(); await Transfer(main, child!); }
                 else if (mode == "--transport-test") { main.Hide(); await Transport(main, child!); }
+                else if (mode == "--stream-test") { main.Hide(); await StreamTest(main, child!); }
                 else if (mode is "--web-test" or "--chrome-test") { await BrowserCheck(main, mode == "--chrome-test"); }
                 else if (mode is "--site-check" or "--edge-site-check") { main.Hide(); await SiteCheck(mode == "--edge-site-check"); }
                 else if (mode == "--math-test") { main.Hide(); await MathTest(); }
@@ -35,10 +36,26 @@ internal static partial class Acceptance
                 else if (mode == "--vision-test") { main.Hide(); await Vision(child!); }
                 else if (child == null)
                 {
-                    main.RenderTo("panel.png");
+                    main.Settings.Visibility = Visibility.Collapsed;
+                    await Task.Delay(100);
+                    MainWindow.RenderWindow(main, "panel.png", 2);
                     if (!main.IsDragPoint(new(300, 19)) || !main.IsDragPoint(new(55, 50)) ||
-                       main.IsDragPoint(new(550, 52)) || main.IsDragPoint(new(300, 270)))
+                       main.IsDragPoint(new(450, 52)) || main.IsDragPoint(new(200, 50)) || main.IsDragPoint(new(300, 270)))
                         throw new InvalidOperationException("标题栏拖动范围错误");
+                    var pointer = new PointerWindow();
+                    pointer.Show();
+                    MainWindow.RenderWindow(pointer, "pointer.png", 4);
+                    pointer.Place(new Pt(400, 300));
+                    await Task.Delay(80);
+                    var tip = pointer.ArrowTip();
+                    var actual = pointer.PointToScreen(tip);
+                    if (tip.X >= 30 || tip.Y >= 26 || Math.Abs(actual.X-400)>1 || Math.Abs(actual.Y-300)>1)
+                        throw new InvalidOperationException("指针尖端偏移 " + actual);
+                    pointer.Close();
+                    main.ChatButton.RaiseEvent(new RoutedEventArgs(System.Windows.Controls.Button.ClickEvent));
+                    if (!main.Conversation.IsVisible) throw new InvalidOperationException("对话展开失败");
+                    main.ChatButton.RaiseEvent(new RoutedEventArgs(System.Windows.Controls.Button.ClickEvent));
+                    if (main.Conversation.IsVisible) throw new InvalidOperationException("对话收起失败");
                     File.WriteAllText("preview.txt", "ok=True topEdge=True logo=True buttonsExcluded=True");
                 }
                 else

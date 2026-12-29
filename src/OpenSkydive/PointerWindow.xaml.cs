@@ -19,10 +19,12 @@ public partial class PointerWindow : Window
     {
         if (!IsVisible) { Opacity = 0; Show(); }
         var dpi = VisualTreeHelper.GetDpi(this);
-        SetWindowPos(handle, -1, p.X - (int)Math.Round(24 * dpi.DpiScaleX), p.Y - (int)Math.Round(24 * dpi.DpiScaleY), 0, 0, 0x11);
+        var tip = ArrowTip();
+        SetWindowPos(handle, -1, p.X - (int)Math.Round(tip.X * dpi.DpiScaleX), p.Y - (int)Math.Round(tip.Y * dpi.DpiScaleY), 0, 0, 0x11);
         Opacity = 1;
         last = p;
     }
+    internal Point ArrowTip() => ((FrameworkElement)Arrow.Content).TranslatePoint(new Point(9.2, 4.6), this);
     internal async Task Move(Pt to, Box bounds, CancellationToken ct)
     {
         var start = last ?? new Pt(bounds.Left + Math.Min(70, bounds.Width / 4), bounds.Top + 60);

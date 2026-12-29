@@ -15,31 +15,38 @@ public partial class MainWindow
     void Automatic()
     {
         selected = null; Choices.IsOpen = false; Vision.IsChecked = false;
-        TargetTitle.Text = "自动选择窗口";
-        Hint.Text = "问个问题，或描述想完成的操作…";
+        TargetTitle.Text = "自动";
+        Hint.Text = "想让我做什么？";
     }
     void ResetChat(object sender, RoutedEventArgs e)
     {
         if (Busy) return;
+        EndVoice(); StopSpeech();
         Automatic();
         turns.Clear();
         previous = foreground = null;
         Messages.Children.Clear();
         ThreadView.Visibility = Visibility.Collapsed;
-        Welcome.Visibility = Visibility.Visible;
+        Empty.Visibility = Visibility.Visible;
+        SetConversation(false);
         Notice.Visibility = Visibility.Collapsed;
         Goal.Clear(); Goal.Focus();
     }
-    void Example_Click(object sender, RoutedEventArgs e)
+    void Chat_Click(object sender, RoutedEventArgs e)
     {
-        if (Busy) return;
-        Automatic();
-        Goal.Text = (string)((Button)sender).Content;
-        Goal.CaretIndex = Goal.Text.Length; Goal.Focus();
+        SetConversation(Conversation.Visibility != Visibility.Visible);
+        Goal.Focus();
+    }
+    void SetConversation(bool show)
+    {
+        if (show) Settings.Visibility = Visibility.Collapsed;
+        Conversation.Visibility = show ? Visibility.Visible : Visibility.Collapsed;
+        ChatText.Text = show ? "收起" : "对话";
+        if (show) ThreadView.ScrollToEnd();
     }
     void Message(string value, bool user)
     {
-        Welcome.Visibility = Visibility.Collapsed;
+        Empty.Visibility = Visibility.Collapsed;
         ThreadView.Visibility = Visibility.Visible;
         var text = new TextBox
         {
@@ -60,9 +67,9 @@ public partial class MainWindow
             Padding = new Thickness(10, 8, 10, 8),
             CornerRadius = new CornerRadius(12),
             Margin = new Thickness(0, 4, 8, 4),
-            MaxWidth = 446,
+            MaxWidth = 376,
             HorizontalAlignment = user ? HorizontalAlignment.Right : HorizontalAlignment.Left,
-            Background = new SolidColorBrush(user ? Color.FromRgb(32, 92, 236) : Color.FromRgb(233, 239, 251))
+            Background = new SolidColorBrush(user ? Color.FromRgb(40, 100, 235) : Color.FromArgb(215, 255, 255, 255))
         });
         if (Messages.Children.Count > 40) Messages.Children.RemoveAt(0);
         ThreadView.ScrollToEnd();
@@ -72,6 +79,8 @@ public partial class MainWindow
         Notice.Visibility = Visibility.Collapsed;
         Notice.Text = answer;
         Message(answer, false);
+        SetConversation(true);
+        ReadReply(answer);
         turns.Add(new Turn(goal, answer));
         if (turns.Count > 6) turns.RemoveAt(0);
         Goal.Clear();

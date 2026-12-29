@@ -1,13 +1,9 @@
 <Window x:Class="OpenSkydive.PointerWindow" xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation" xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
-    Width="108" Height="90" Topmost="True" AllowsTransparency="True" WindowStyle="None" ResizeMode="NoResize"
+    Width="72" Height="72" Topmost="True" AllowsTransparency="True" WindowStyle="None" ResizeMode="NoResize"
     ShowInTaskbar="False" ShowActivated="False" Focusable="False" Background="Transparent" IsHitTestVisible="False">
+  <Window.Resources><ResourceDictionary Source="Compass.xaml"/></Window.Resources>
   <Canvas>
-    <Ellipse x:Name="Pulse" Width="48" Height="48" Stroke="#3E85FF" Fill="#343E85FF" StrokeThickness="2" Visibility="Hidden"/>
-    <Path Data="M24,24 L30,51 L36,44 L42,55 L48,52 L42,41 L52,40 Z" Fill="#236AFF" Stroke="White" StrokeThickness="2.2" StrokeLineJoin="Round">
-      <Path.Effect><DropShadowEffect BlurRadius="6" ShadowDepth="1.5" Opacity="0.5"/></Path.Effect>
-    </Path>
-    <Border Canvas.Left="47" Canvas.Top="47" CornerRadius="10" Background="#195CE6" BorderThickness="1.2" BorderBrush="White" Padding="8,2">
-      <TextBlock x:Name="Badge" Text="AI  2" FontFamily="Segoe UI" FontSize="12" FontWeight="Bold" Foreground="White"/>
-    </Border>
+    <ContentControl x:Name="Arrow" Canvas.Left="16" Canvas.Top="16" Content="{StaticResource Compass}"/>
+    <Path x:Name="Pulse" Canvas.Left="16" Canvas.Top="16" Data="{StaticResource ArrowShape}" Fill="#40103196" Visibility="Hidden"/>
   </Canvas>
 </Window>
