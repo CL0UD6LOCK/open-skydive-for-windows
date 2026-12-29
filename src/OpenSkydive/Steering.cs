@@ -9,7 +9,7 @@ public partial class MainWindow
     readonly List<Revision> revisions = [];
     string? queued;
     bool editing, live, finished;
-    Point? home;
+    bool yieldingPanel;
 
     void ClearRevisions()
     {
@@ -50,32 +50,23 @@ public partial class MainWindow
         Hint.Text = Busy ? "随时补充要求…" : revisions.Count > 0 ? "补充要求，或输入“继续”…" : "想让我做什么？";
     }
 
-    void DockInput()
-    {
-        home ??= new Point(Left, Top);
-        SetConversation(false);
-        UpdateLayout();
-        var area = SystemParameters.WorkArea;
-        Left = Math.Max(area.Left, area.Right - Width - 18);
-        Top = area.Top + 18;
-    }
-
-    // Keep the foreground panel usable without covering the next action.
+    // Expose the target for hit testing without changing the user's placement.
     void Avoid(Native.Pt point)
     {
-        if (!live || !IsVisible || !Native.Bounds(hwnd).Contains(point)) return;
-        var area = SystemParameters.WorkArea;
-        Top = Top < area.Top + area.Height / 2
-            ? Math.Max(area.Top, area.Bottom - ActualHeight - 24) : area.Top + 18;
-        UpdateLayout();
+        if (!live || !IsVisible || IsActive || WindowState != WindowState.Normal ||
+            !Native.Bounds(hwnd).Contains(point)) return;
+        yieldingPanel = true;
+        Hide();
     }
 
-    void RestorePosition()
+    void RevealPanel()
     {
-        if (home is not { } p) return;
-        home = null;
-        Left = p.X;
-        Top = Math.Max(SystemParameters.WorkArea.Top, Math.Min(p.Y, SystemParameters.WorkArea.Bottom - ActualHeight));
+        if (!yieldingPanel) return;
+        yieldingPanel = false;
+        if (IsVisible || !IsLoaded) return;
+        var activate = ShowActivated;
+        try { ShowActivated = false; Show(); }
+        finally { ShowActivated = activate; }
     }
 
     void SaveRevision(string goal, Agent agent, Target? target, Browser? browser)

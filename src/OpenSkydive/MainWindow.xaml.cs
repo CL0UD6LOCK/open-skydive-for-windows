@@ -71,7 +71,8 @@ public partial class MainWindow : Window
         };
         SizeChanged += (_, _) =>
         {
-            if (!IsLoaded) return;
+            if (!IsLoaded || Busy || Conversation.Visibility != Visibility.Visible && Settings.Visibility != Visibility.Visible &&
+                Tools.Visibility != Visibility.Visible) return;
             var area = SystemParameters.WorkArea;
             if (Top >= area.Top && Top < area.Bottom && Top + ActualHeight > area.Bottom)
                 Top = Math.Max(area.Top, area.Bottom - ActualHeight);
@@ -111,7 +112,7 @@ public partial class MainWindow : Window
         ClearRevisions();
         interrupted = "已停止。已执行的操作不会自动撤回。";
         run?.Cancel();
-        if (!Busy) { RestorePosition(); Inform(interrupted); UpdateSend(); EndVoice(); }
+        if (!Busy) { Inform(interrupted); UpdateSend(); EndVoice(); }
     }
     void Inform(string text, bool fail = false)
     {
@@ -137,6 +138,7 @@ public partial class MainWindow : Window
     {
         if (e.LeftButton != MouseButtonState.Pressed || !IsDragPoint(e.GetPosition(this))) return;
         e.Handled = true;
+        PauseForEdit();
         DragMove();
     }
     void UpdateVisionMode()
@@ -238,7 +240,7 @@ public partial class MainWindow : Window
         var hud = activeHud = new Hud();
         void Status(string message)
         {
-            if (live && IsVisible) { if (!editing) Inform(message); }
+            if (live) { if (!editing) Inform(message); }
             else hud.Status(Listening ? "听取中  ·  " + message : message);
         }
         var model = new DeepSeek(KeyValue, turns, Status, revisions: revisions.ToArray());
@@ -252,7 +254,7 @@ public partial class MainWindow : Window
             return await Resolve(app, goal, ct);
         }
         var agent = new Agent(testPlanner ?? model, Status, vision, Switch)
-            { Avoid = Avoid, SystemDrag = UseSystemMouse.IsChecked == true };
+            { Avoid = Avoid, Reveal = RevealPanel, SystemDrag = UseSystemMouse.IsChecked == true };
         var monitor = new DispatcherTimer { Interval = TimeSpan.FromMilliseconds(50) };
         monitor.Tick += (_, _) =>
         {
@@ -266,7 +268,7 @@ public partial class MainWindow : Window
         Tools.Visibility = Visibility.Collapsed;
         Running(true);
         Message(goal, true);
-        if (live) DockInput();
+        if (live) SetConversation(false);
         try
         {
             bool automatic = target == null;
@@ -280,6 +282,7 @@ public partial class MainWindow : Window
                 if (webFixture != null)
                 {
                     TestBrowser = target;
+                    if (!target.Active) await Task.Delay(500, cts.Token);
                     if (!target.Active)
                         await Task.Run(() => System.Windows.Automation.AutomationElement.FromHandle(target.Handle).SetFocus(), cts.Token);
                 }
@@ -316,7 +319,7 @@ public partial class MainWindow : Window
                     Reply(goal, grid.Report);
                     hud.Status("Excel 已核对 · 未保存");
                     await Task.Delay(700);
-                    if (target.Active)
+                    if (!live && target.Active)
                     {
                         ShowActivated = false; WindowState = WindowState.Minimized; Show(); ShowActivated = true;
                     }
@@ -411,10 +414,10 @@ public partial class MainWindow : Window
             else
             {
                 revisions.Clear();
-                RestorePosition();
                 if (Listening) EndVoice();
             }
             Running(false);
+            RevealPanel();
             voiceTurn = false;
             if (IsLoaded && !IsVisible)
             {

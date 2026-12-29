@@ -25,7 +25,6 @@ public partial class MainWindow
         EndVoice(); StopSpeech();
         turns.Clear();
         ClearRevisions();
-        RestorePosition();
         UpdateSend();
         previous = null; previousBrowser = null;
         Messages.Children.Clear();

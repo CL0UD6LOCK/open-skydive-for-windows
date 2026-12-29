@@ -21,7 +21,13 @@ internal static partial class Acceptance
             if (words == "追加B")
             {
                 var edit = view.Items.Single(c => c.Editable);
-                if (history.Count == 0) return new Plan([new Step("type", edit.Id, "A")], false);
+                if (history.Count == 0)
+                {
+                    if (Math.Abs(main.Left - 67) > 1 || Math.Abs(main.Top - 71) > 1) throw new Exception("执行时自动停靠");
+                    main.Left = 94;
+                    main.Top = 87;
+                    return new Plan([new Step("type", edit.Id, "A")], false);
+                }
                 if (!main.IsVisible || main.Goal.IsReadOnly || main.Goal.Text != "") throw new Exception("输入框不可用");
                 main.Goal.Text = words;
                 main.Send.RaiseEvent(new RoutedEventArgs(System.Windows.Controls.Button.ClickEvent));
@@ -57,11 +63,17 @@ internal static partial class Acceptance
         main.Show();
         await FocusTest(t,ct);
         main.SelectTarget(t);
+        main.Left = 67;
+        main.Top = 71;
+        var original = Native.Bounds(new WindowInteropHelper(main).Handle);
         await main.Start("测试停止",new InterruptPlan(main,"停止"), interactive: true);
+        var after = Native.Bounds(new WindowInteropHelper(main).Handle);
+        if (original.Left != after.Left || original.Top != after.Top) throw new Exception("发送后输入框移动");
         if (main.Completed != 0 || !main.LastNotice.Contains("已停止")) throw new InvalidOperationException(main.LastNotice);
         var typed = new InterruptPlan(main,"追加B");
         await main.Start("测试键盘修改", typed, interactive: true);
         if (typed.Received == null || main.Completed != 1) throw new InvalidOperationException("文字补充失败 " + main.LastNotice);
+        if (Math.Abs(main.Left - 94) > 1 || Math.Abs(main.Top - 87) > 1) throw new Exception("执行后覆盖了用户位置");
         var spoken = new InterruptPlan(main,"打开记事本");
         await main.Start("测试补充", spoken, interactive: true);
         if (spoken.Received == null || main.Completed != 1) throw new InvalidOperationException("语音补充失败 " + main.LastNotice);
@@ -88,6 +100,6 @@ internal static partial class Acceptance
                 throw new InvalidOperationException("未发现画面变化");
         }
         finally { win.Close(); }
-        File.WriteAllText("stream-test.txt","ok=True stop=True typed=True correction=True noReplay=True sceneChange=True stalePoint=True syntheticSpeech=" + spoken.Received);
+        File.WriteAllText("stream-test.txt","ok=True position=True stop=True typed=True correction=True noReplay=True sceneChange=True stalePoint=True syntheticSpeech=" + spoken.Received);
     }
 }

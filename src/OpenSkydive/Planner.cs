@@ -128,6 +128,8 @@ internal sealed class DeepSeek(string key, List<Turn>? chat = null, Action<strin
             new {type="text",text=input},new {type="image_url",image_url=new {url="data:image/jpeg;base64,"+snapshot.Image}} };
         var prompt = message != null ? Messaging : Instructions + "\n" + (snapshot.Image == null ? ControlsOnly : Visual);
         if (revisions?.Count > 0) prompt += Revise;
+        if (snapshot.Page != null)
+            prompt += "\n当前浏览器已打开指定网页，浏览器选择和打开步骤已完成。直接操作页面中的目标，不要为打开同一浏览器再执行 switch。";
         if (snapshot.InPopup)
             prompt += "\n当前是刚打开的独立弹窗，画面仅包含弹窗。根据未完成的目标选取弹窗内实际项目，坐标相对整张新图，不沿用主窗口坐标。";
         if (snapshot.PopupRecipient != null && message != null)

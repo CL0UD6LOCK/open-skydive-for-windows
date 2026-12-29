@@ -42,6 +42,7 @@ internal record Snapshot(Box Bounds, List<ControlRef> Items, string? Image = nul
 }
 // Thrown before any UIA action or keystroke has been dispatched.
 internal class TargetUnavailableException(string message) : InvalidOperationException(message);
+internal sealed class ObscuredTargetException() : TargetUnavailableException("目标被遮挡或裁切，尚未点击。");
 internal sealed class BeforeClickTimeout(string message) : TargetUnavailableException(message);
 internal static class Desktop
 {
@@ -127,7 +128,9 @@ internal static class Desktop
                     if (vision && c.IsPassword) throw new InvalidOperationException("检测到密码框，未发送截图。");
                     if (!c.IsEnabled || c.IsPassword) continue;
                     var b = ToBox(c.BoundingRectangle);
-                    if (b.Width < 4 || b.Height < 4 || !bounds.Contains(b.Center)) continue;
+                    if (b.Width < 4 || b.Height < 4 || !bounds.Contains(b.Center) &&
+                        (Math.Min(bounds.Right, b.Right) - Math.Max(bounds.Left, b.Left) < 4 ||
+                         Math.Min(bounds.Bottom, b.Bottom) - Math.Max(bounds.Top, b.Top) < 4)) continue;
                     var role = c.ControlType.ProgrammaticName.Split('.').Last();
                     var name = Short(c.Name);
                     if (page != null && role == "Edit" && name.Length == 0) name = Short(c.HelpText);
@@ -192,11 +195,16 @@ internal static class Desktop
             throw new TargetUnavailableException("目标控件不再可用，已停止。");
         return ToBox(current.BoundingRectangle);
     }
-    static bool Matches(Target t, ControlRef item, Pt p)
+    static bool Matches(Target t, ControlRef item, Pt p, out bool covered)
     {
-        if (!Hit(t.Handle, p)) return false;
+        covered = !Hit(t.Handle, p);
+        if (covered) return false;
         var under = UI.FromPoint(new Point(p.X, p.Y));
-        return under != null && !under.Current.IsPassword && Related(under, item.Element);
+        if (under == null || under.Current.IsPassword) return false;
+        if (Related(under, item.Element)) return true;
+        // A provider returning only its container is inconclusive, not proof of an overlay.
+        covered = !Related(item.Element, under);
+        return false;
     }
     static IEnumerable<Pt> Candidates(Box rect)
     {
@@ -215,11 +223,15 @@ internal static class Desktop
                 Math.Min(rect.Right, frame.Right), Math.Min(rect.Bottom, frame.Bottom));
             if (clip.Width >= 4 && clip.Height >= 4)
             {
+                var blocked = true;
                 foreach (var p in Candidates(clip).Distinct())
                 {
                     t.Guard(ct);
-                    if (Matches(t, item, p)) return p;
+                    if (Matches(t, item, p, out var covered)) return p;
+                    blocked &= covered;
                 }
+                if (blocked && CurrentBox(item) == rect && Bounds(t.Handle) == frame)
+                    throw new ObscuredTargetException();
             }
             throw new TargetUnavailableException($"无法确认{(item.Editable ? "输入框" : "控件")}的可见位置，请检查弹窗或遮挡。");
         }
@@ -231,7 +243,7 @@ internal static class Desktop
     static void CheckPoint(Target t, ControlRef item, Pt point, CancellationToken ct)
     {
         t.Guard(ct);
-        if (!CurrentBox(item).Contains(point) || !Matches(t, item, point))
+        if (!CurrentBox(item).Contains(point) || !Matches(t, item, point, out _))
             throw new TargetUnavailableException("移动过程中落点已改变，未执行点按。");
     }
     public static void ActAt(Target t, ControlRef item, Pt point, Action commit, CancellationToken ct)

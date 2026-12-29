@@ -13,6 +13,7 @@ internal sealed class Agent(IPlanner planner, Action<string> status, bool autoVi
     public int Count { get; private set; }
     internal List<string> Dispatched { get; } = [];
     internal Action<Pt>? Avoid { get; init; }
+    internal Action? Reveal { get; init; }
     internal bool SystemDrag { get; init; }
     internal bool VisualFirst { get; set; }
     internal int VisualRounds { get; private set; }
@@ -221,6 +222,7 @@ internal sealed class Agent(IPlanner planner, Action<string> status, bool autoVi
         if (s.Op == "point")
         {
             Avoid?.Invoke(point);
+            if (!Hit(target.Handle, point)) throw new ObscuredTargetException();
             await pointer.Move(point, view.Bounds, ct);
             try { button = await Read(() => Desktop.CheckPixel(target, point, ct), ct); }
             catch (TimeoutException) { throw new InvalidOperationException("检查画面落点归属超时，未发送点击。"); }
@@ -291,11 +293,14 @@ internal sealed class Agent(IPlanner planner, Action<string> status, bool autoVi
     }
 
     static string Signature(Snapshot view) => string.Join("|", view.Items.Select(x => $"{x.Role}:{x.Name}:{x.Link}:{x.Rect.Center}:{x.Focused}"));
-    async Task<Snapshot> Observe(Target t, Browser? browser, bool media, Snapshot? last, bool expectChange, CancellationToken ct)
+    async Task<Snapshot> Observe(Target t, Browser? browser, bool media, Snapshot? last, bool expectChange, CancellationToken ct,
+        bool afterSearch = false)
     {
         // The desktop already waited for the click and any popup handoff.
         // Don't poll an unchanged accessibility tree for seconds on a painted UI.
         var fastDesktop = browser == null && autoVision;
+        var linksUntil = afterSearch && browser != null && last?.Items.Any(i => i.Role == "Hyperlink") == true
+            ? Environment.TickCount64 + 650 : 0;
         var until = Environment.TickCount64 + (expectChange ? fastDesktop ? 280 : 3500 : 1800);
         Snapshot? current = null;
         while (true)
@@ -308,7 +313,9 @@ internal sealed class Agent(IPlanner planner, Action<string> status, bool autoVi
                 if (Controls.UsesImages(t)) break;
                 if (autoVision && browser == null && (!expectChange || last == null) && current.Items.Count == 0) break;
                 if (last is { Image: not null } && !expectChange) break;
-                if (current.Items.Count > 0 && (!expectChange || last == null || current.Location != last.Location ||
+                // A transient empty result list is common during client-side navigation.
+                bool loading = Environment.TickCount64 < linksUntil && !current.Items.Any(i => i.Role == "Hyperlink");
+                if (!loading && current.Items.Count > 0 && (!expectChange || last == null || current.Location != last.Location ||
                     Signature(current) != Signature(last))) break;
             }
             catch (System.Windows.Automation.ElementNotAvailableException) { current = null; }
@@ -342,8 +349,31 @@ internal sealed class Agent(IPlanner planner, Action<string> status, bool autoVi
         return snapshot;
     }
 
+    static async Task<bool> ExpandIfPossible(Target t, Box original, CancellationToken ct)
+    {
+        t.Guard(ct);
+        const int WS_MAXIMIZEBOX = 0x10000, WS_CHILD = 0x40000000, SW_MAXIMIZE = 3;
+        var h = t.Handle;
+        if (Bounds(h) != original || IsZoomed(h) || GetWindow(h, 4) != 0 ||
+            (GetWindowLongW(h, -16) & (WS_MAXIMIZEBOX | WS_CHILD)) != WS_MAXIMIZEBOX ||
+            !ShowWindowAsync(h, SW_MAXIMIZE)) return false;
+        Box previous = original;
+        int stable = 0;
+        for (int i = 0; i < 24; i++)
+        {
+            await Task.Delay(50, ct);
+            t.Guard(ct);
+            var box = Bounds(h);
+            stable = IsZoomed(h) && box != original && box == previous ? stable + 1 : 0;
+            if (stable >= 3) return true;
+            previous = box;
+        }
+        throw new InvalidOperationException("窗口未完成最大化，已丢弃原落点。");
+    }
+
     public async Task Run(Target target, string goal, CancellationToken ct, Browser? browser = null, AppOption? opened = null)
     {
+        HashSet<nint> expansionAttempts = [];
         List<string> history = [];
         if (opened != null)
             history.Add($"已定位并激活目标应用「{opened.Name}」，来源「{opened.Source}」，对应当前进程 {target.Process}。启动已完成，不要重复打开或切回启动器。");
@@ -383,7 +413,8 @@ internal sealed class Agent(IPlanner planner, Action<string> status, bool autoVi
                 status($"第 {round + 1} 轮 · 观察 {target.Process}");
                 popups.CheckParents(target);
                 var observedAt = Environment.TickCount64;
-                var view = await Observe(target, browser, media, last, expectChange && !needImage && lastPoint == null, ct);
+                var view = await Observe(target, browser, media, last, expectChange && !needImage && lastPoint == null, ct,
+                    expectChange && previousAction?.StartsWith("search:") == true);
                 ObserveMs += Environment.TickCount64 - observedAt;
                 if (popups.InPopup) view = view with { InPopup = true, PopupRecipient = popups.Recipient };
                 target.Guard(ct);
@@ -568,6 +599,7 @@ internal sealed class Agent(IPlanner planner, Action<string> status, bool autoVi
                         popups.CheckParents(target);
                         Progress = " 已尝试拖动，请核实当前画面。";
                         await WindowImage.Drag(target, view.Bounds, start, end, action.Mouse == "middle", pointer, ct, SystemDrag);
+                        Reveal?.Invoke();
                         Count++;
                         Dispatched.Add(note);
                         history.Add(note);
@@ -593,6 +625,7 @@ internal sealed class Agent(IPlanner planner, Action<string> status, bool autoVi
                         Avoid?.Invoke(button.Rect.Center);
                         Progress = $" 已尝试「{button.Name}」，请核实状态，不要重复启动。";
                         await TimedControl.Run(target, button, seconds, pointer, status, () => Count++, ct);
+                        Reveal?.Invoke();
                         Progress = "";
                         timedCompleted = true;
                         history.Add($"已完成定时操作 · {button.Name}，{seconds} 秒后停止，按钮已复原。");
@@ -655,6 +688,19 @@ internal sealed class Agent(IPlanner planner, Action<string> status, bool autoVi
                     catch (TargetUnavailableException ex) when (++stalls <= 2)
                     {
                         Progress = "";
+                        if (ex is ObscuredTargetException && !popups.InPopup && expansionAttempts.Add(target.Handle) &&
+                            await ExpandIfPossible(target, view.Bounds, ct))
+                        {
+                            status("目标被遮挡，已最大化并重新定位");
+                            history.Add("上一步目标被遮挡，未执行。窗口已最大化，忽略旧编号和坐标，按新布局继续，勿重复已完成的动作。");
+                            last = null;
+                            failed.Clear();
+                            needImage = action.Op == "point";
+                            expectChange = true;
+                            break;
+                        }
+                        if (ex is ObscuredTargetException && browser != null)
+                            throw new InvalidOperationException("网页目标仍被遮挡，未点击遮挡层。");
                         if (ex is BeforeClickTimeout && !autoVision)
                             throw new InvalidOperationException(ex.Message + "自动视觉已关闭，未发送截图。");
                         if (autoVision && action.Op is "click" or "type" or "search")
@@ -669,7 +715,7 @@ internal sealed class Agent(IPlanner planner, Action<string> status, bool autoVi
                         expectChange = true;
                         break;
                     }
-                    finally { Switching = false; }
+                    finally { Switching = false; Reveal?.Invoke(); }
                     previousAction = fingerprint;
                     lastPoint = action.Op == "point" ? action : null;
                     failed.Clear();
@@ -703,7 +749,7 @@ internal sealed class Agent(IPlanner planner, Action<string> status, bool autoVi
             }
             throw new InvalidOperationException("达到 12 轮上限，已停止。");
         }
-        finally { pointer.Close(); }
+        finally { pointer.Close(); Reveal?.Invoke(); }
     }
 
     // The accessibility tree may be identical throughout a painted interaction.

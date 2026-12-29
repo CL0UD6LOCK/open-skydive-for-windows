@@ -15,7 +15,7 @@ internal static class App
         if (args is ["--message-test"]) return Acceptance.MessageTest(app);
         if (args is ["--aim-test"]) return Acceptance.AimTest(app);
         if (args.Contains("--practice")) return app.Run(new Practice());
-        if (args is ["--web-test" or "--chrome-test" or "--site-check" or "--edge-site-check"]) return Acceptance.Run(app, args[0]);
+        if (args is ["--web-test" or "--chrome-test" or "--reflow-test" or "--site-check" or "--edge-site-check"]) return Acceptance.Run(app, args[0]);
         if (args is ["--transfer-test" or "--transport-test" or "--stream-test" or "--auto-test" or "--excel-test"]) return Acceptance.Run(app, args[0]);
         if (args is ["--canvas" or "--hybrid"]) return app.Run(new Surface(args[0] == "--hybrid"));
         if (args is ["--fallback-test"]) return Acceptance.Run(app, args[0]);

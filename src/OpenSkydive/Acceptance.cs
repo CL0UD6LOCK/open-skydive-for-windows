@@ -59,7 +59,7 @@ internal static partial class Acceptance
 {
     internal static int Run(Application app, string mode)
     {
-        using var child = mode is "--preview" or "--excel-test" or "--notepad-test" or "--edge-test" or "--calc-test" or "--calc-live" or "--math-test" or "--multiline-test" or "--web-test" or "--chrome-test" or "--site-check" or "--edge-site-check" ? null :
+        using var child = mode is "--preview" or "--excel-test" or "--notepad-test" or "--edge-test" or "--calc-test" or "--calc-live" or "--math-test" or "--multiline-test" or "--reflow-test" or "--web-test" or "--chrome-test" or "--site-check" or "--edge-site-check" ? null :
             App.OpenPractice(mode == "--vision-test" ? "--canvas" : mode == "--fallback-test" ? "--hybrid" : "--practice");
         var main = new MainWindow();
         app.ShutdownMode = ShutdownMode.OnExplicitShutdown;
@@ -77,6 +77,7 @@ internal static partial class Acceptance
                 else if (mode == "--transport-test") { main.Hide(); await Transport(main, child!); }
                 else if (mode == "--stream-test") { main.Hide(); await StreamTest(main, child!); }
                 else if (mode is "--web-test" or "--chrome-test") { await BrowserCheck(main, mode == "--chrome-test"); }
+                else if (mode == "--reflow-test") { main.Hide(); await ReflowTest(); }
                 else if (mode is "--site-check" or "--edge-site-check") { main.Hide(); await SiteCheck(mode == "--edge-site-check"); }
                 else if (mode == "--math-test") { main.Hide(); await MathTest(); }
                 else if (mode == "--multiline-test") { main.Hide(); await Notepad(null, mode); }

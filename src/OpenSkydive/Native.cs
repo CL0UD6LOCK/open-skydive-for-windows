@@ -45,6 +45,7 @@ internal static class Native
     [DllImport("user32.dll")] internal static extern bool EnumWindows(WindowFilter cb, nint p);
     [DllImport("user32.dll")] internal static extern bool IsWindowVisible(nint h);
     [DllImport("user32.dll")] internal static extern bool IsIconic(nint h);
+    [DllImport("user32.dll")] internal static extern bool IsZoomed(nint h);
     [DllImport("user32.dll")] internal static extern bool ShowWindowAsync(nint h, int cmd);
     [DllImport("user32.dll")] internal static extern bool SetForegroundWindow(nint h);
     [DllImport("user32.dll")] internal static extern nint GetForegroundWindow();

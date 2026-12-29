@@ -60,6 +60,78 @@ internal sealed class Surface : Window
 
 internal static partial class Acceptance
 {
+    sealed class ReflowPlan(string name) : IPlanner
+    {
+        public Task<Plan> Next(string goal, Target target, Snapshot view, List<string> history, CancellationToken ct)
+        {
+            if (Title(target.Handle).Contains(name + "1")) return Task.FromResult(new Plan([], true));
+            var item = view.Items.Single(i => i.Name == name);
+            return Task.FromResult(new Plan([new Step("click", item.Id)], true));
+        }
+    }
+    static async Task CheckReflow(Target target, Browser browser)
+    {
+        using var timeout = new CancellationTokenSource(18000);
+        var ct = timeout.Token;
+        var h = target.Handle;
+        if (IsZoomed(h)) { ShowWindowAsync(h, 9); await Task.Delay(450, ct); }
+        SetWindowPos(h, 0, 30, 30, 720, 630, 0x14);
+        await Task.Delay(500, ct);
+        var small = Bounds(h);
+        foreach (var name in new[] { "直接定位", "扩大定位" })
+        {
+            var agent = new Agent(new ReflowPlan(name), _ => { });
+            await agent.Run(target, "点击" + name, ct, browser);
+            bool expand = name == "扩大定位";
+            if (IsZoomed(h) != expand || !expand && Bounds(h) != small || agent.Count != 1 ||
+                !Title(h).Contains(name + "1") || agent.ModelCalls != (expand ? 3 : 2))
+                throw new InvalidOperationException($"{name} 检查失败 zoom={IsZoomed(h)} steps={agent.Count} plans={agent.ModelCalls}");
+        }
+    }
+    static async Task ReflowTest()
+    {
+        var id = "Layout-" + Guid.NewGuid().ToString("N");
+        var page = Path.GetFullPath(id + ".html");
+        await File.WriteAllTextAsync(page, $$"""
+            <!doctype html><meta charset="utf-8"><title>{{id}}</title>
+            <style>button{font:22px sans-serif;padding:12px}</style>
+            <div style="position:fixed;top:10px;left:12px">
+              <button id="clear">直接定位</button>
+              <span style="position:relative;display:inline-block"><button id="narrow">扩大定位</button>
+                <span id="mask" role="img" aria-label="窄屏遮挡" style="position:absolute;inset:0;background:silver"></span></span>
+            </div>
+            <script>
+              const resize=()=>document.getElementById('mask').hidden=innerWidth>screen.availWidth*0.85;
+              addEventListener('resize',resize);resize();
+              for (const btn of document.querySelectorAll('#clear,#narrow')){
+                let hits=0;
+                btn.onclick=()=>{btn.disabled=true; document.title='{{id}} OK '+btn.innerText+(++hits)};
+              }
+            </script>
+            """);
+        var url = new Uri(page);
+        foreach (var kind in new[] { BrowserKind.Edge, BrowserKind.Chrome })
+        {
+            using var timeout = new CancellationTokenSource(25000);
+            var t = await Browser.Launch(url, timeout.Token, Path.GetFullPath(id + kind), kind);
+            try
+            {
+                await FocusTest(t, timeout.Token);
+                var browser = new Browser(url);
+                await browser.WaitReady(t, timeout.Token);
+                await CheckReflow(t, browser);
+                File.AppendAllText("reflow-test.txt", $"ok=True browser={kind} visibleUnchanged=True reflow=True singleClick=True\n");
+            }
+            finally
+            {
+                if (Pid(t.Handle) == t.Pid && Title(t.Handle).Contains(id))
+                {
+                    using var proc = Process.GetProcessById(t.Pid);
+                    if (proc.MainWindowHandle == t.Handle) proc.CloseMainWindow();
+                }
+            }
+        }
+    }
     static async Task BrowserCheck(MainWindow main, bool chrome)
     {
         var goal = (chrome ? "用 Chrome " : "") + "打开b站，搜索“抽象带篮子”然后点击第一个视频播放";
