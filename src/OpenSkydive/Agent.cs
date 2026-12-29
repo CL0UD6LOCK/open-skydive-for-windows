@@ -323,7 +323,7 @@ internal sealed partial class Agent(IPlanner planner, Action<string> status, boo
             {
                 current = browser == null ? await Controls.Observe(t, autoVision, status, ct) :
                     await Read(() => browser.Inspect(t, ct, false, media), ct);
-                if (Controls.UsesImages(t)) break;
+                if (current.Loading || Controls.UsesImages(t)) break;
                 if (autoVision && browser == null && (!expectChange || last == null) && current.Items.Count == 0) break;
                 if (last is { Image: not null } && !expectChange) break;
                 // A transient empty result list is common during client-side navigation.
@@ -390,7 +390,7 @@ internal sealed partial class Agent(IPlanner planner, Action<string> status, boo
         nint deferredImage = 0;
         List<string> history = [];
         if (opened != null)
-            history.Add($"已定位并激活目标应用「{opened.Name}」，来源「{opened.Source}」，对应当前进程 {target.Process}。启动已完成，不要重复打开或切回启动器。");
+            history.Add($"已定位并激活目标应用「{opened.Name}」，来源「{opened.Source}」，对应当前进程 {target.Process}。窗口可能还在加载，不要重复打开或切回启动器。");
         var message = DirectMessage.Parse(goal);
         bool detail = false;
         var pointer = new PointerWindow();
@@ -412,6 +412,10 @@ internal sealed partial class Agent(IPlanner planner, Action<string> status, boo
         Step? gesture = null;
         bool triedAlternative = false;
         string? previousAction = null;
+        MadeProgress();
+        bool starting = browser == null && (opened is { Source: not "运行中" } || JustStarted(target));
+        long startupUntil = starting ? Environment.TickCount64 + 10000 : 0;
+        long retryAfter = 0;
         try
         {
             var selected = Calculator.Candidate(target) && await Read(() => Calculator.IsCalculator(target), ct);
@@ -433,6 +437,13 @@ internal sealed partial class Agent(IPlanner planner, Action<string> status, boo
                 var view = await Observe(target, browser, media, last, expectChange && !needImage && lastPoint == null, ct,
                     expectChange && previousAction?.StartsWith("search:") == true);
                 ObserveMs += Environment.TickCount64 - observedAt;
+                if (starting || view.Loading)
+                {
+                    await WaitForUi(target, browser, view, ct, startup: starting && !view.Loading);
+                    starting = false;
+                    round--;
+                    continue;
+                }
                 if (popups.InPopup) view = view with { InPopup = true, PopupRecipient = popups.Recipient };
                 target.Guard(ct);
                 if (last != null && expectChange)
@@ -466,7 +477,7 @@ internal sealed partial class Agent(IPlanner planner, Action<string> status, boo
                 needImage = false;
                 target.Guard(ct);
                 if (plan.NeedVision || plan.Actions is [{ Op: "point" or "drag" }] || plan.Actions is [var hotkey] && Keypad(hotkey) ||
-                    (autoVision && !controlsOnly && stalls >= 2 && plan.Actions is [{ Op: "wait" }]))
+                    (autoVision && !controlsOnly && waitCount >= 2 && plan.Actions is [{ Op: "wait" }]))
                 {
                     if (controlsOnly) throw new InvalidOperationException("截图检查超时，仅靠控件暂时无法定位。");
                     if (plan.NeedVision && plan.Actions is { Length: > 0 })
@@ -485,6 +496,13 @@ internal sealed partial class Agent(IPlanner planner, Action<string> status, boo
                         continue;
                     }
                     CaptureMs += Environment.TickCount64 - captureAt;
+                    if (last.Loading)
+                    {
+                        await WaitForUi(target, browser, last, ct);
+                        needImage = true;
+                        round--;
+                        continue;
+                    }
                     view = last.WithoutFailed(failed);
                     if (attempts != null)
                         view = view with { Feedback = attempts.Observe(target, last, Signature(last)) };
@@ -517,15 +535,19 @@ internal sealed partial class Agent(IPlanner planner, Action<string> status, boo
                     }
                     if (changed && (plan.Actions is [{ Op: "point" or "drag" or "wait" }] || plan.Actions is []))
                     {
-                        if (++stalls > 3) throw new InvalidOperationException("窗口持续变化，无法确认落点。");
-                        status("画面已变化，正在重新观察");
+                        await WaitForUi(target, browser, view, ct);
                         history.Add("窗口画面发生变化，本轮动作未执行，请重新判断。");
                         needImage = true;
+                        round--;
                         continue;
                     }
                 }
                 else last = view;
                 target.Guard(ct);
+                if (plan.Actions is [] && !plan.Finish && plan.Problem is { } problem &&
+                    (Regex.IsMatch(problem, @"正在加载|加载中|未就绪|仍在加载|等待加载|\bloading\b", RegexOptions.IgnoreCase) ||
+                     attempts is { Exhausted: false } && Regex.IsMatch(problem, "未响应|没反应|无响应|未生效|无法确认.{0,12}点击")))
+                    plan = new Plan([new Step("wait")], false);
                 if (attempts != null && !requestedCorrection && view.Feedback?.CanRetry == true &&
                     plan.Actions is [{ Op: "point", Retry: false } again] && attempts.Repeats(again))
                 {
@@ -587,10 +609,10 @@ internal sealed partial class Agent(IPlanner planner, Action<string> status, boo
                 }
                 if (plan.Actions is [{ Op: "wait" }])
                 {
-                    if (++stalls > 3) throw new InvalidOperationException("连续等待后界面仍未就绪，请检查前台窗口。");
-                    history.Add("已等待加载。");
+                    var updated = await WaitForUi(target, browser, view, ct);
+                    history.Add(updated ? "等待期间界面有变化，按最新状态继续未完成的步骤。" : "暂未观察到变化，若仍在加载可继续 wait，勿重放已完成动作。");
                     needImage = failed.Count > 0 || lastPoint != null || view.Image != null;
-                    await Task.Delay(browser != null ? 950 : Math.Min(900, 260 * stalls), ct);
+                    round--;
                     continue;
                 }
                 if (plan.Actions is [{ Op: "switch" } change])
@@ -608,6 +630,9 @@ internal sealed partial class Agent(IPlanner planner, Action<string> status, boo
                     }
                     finally { Switching = false; }
                     Count++;
+                    MadeProgress();
+                    starting = browser == null && JustStarted(target);
+                    startupUntil = starting ? Environment.TickCount64 + 10000 : 0;
                     history.Add("已切换到 " + target.Process);
                     Dispatched.Add(history[^1]);
                     last = null;
@@ -649,6 +674,7 @@ internal sealed partial class Agent(IPlanner planner, Action<string> status, boo
                         await WindowImage.Drag(target, view.Bounds, start, end, action.Mouse == "middle", pointer, ct, SystemDrag);
                         Reveal?.Invoke();
                         Count++;
+                        MadeProgress();
                         Dispatched.Add(note);
                         history.Add(note);
                         beforeGesture = view.Image;
@@ -677,6 +703,7 @@ internal sealed partial class Agent(IPlanner planner, Action<string> status, boo
                         Reveal?.Invoke();
                         Progress = "";
                         timedCompleted = true;
+                        MadeProgress();
                         history.Add($"已完成定时操作 · {button.Name}，{seconds} 秒后停止，按钮已复原。");
                         Dispatched.Add(history[^1]);
                         if (plan.Finish) { Outcome = history[^1]; return; }
@@ -698,8 +725,27 @@ internal sealed partial class Agent(IPlanner planner, Action<string> status, boo
                         action = raw with { Text = content };
                     }
                     var fingerprint = $"{action.Op}:{action.Id}:{action.Key}:{action.Text}:{view.Location}:{Signature(view)}";
-                    if (attempts?.Repeats(action) == true)
+                    bool repeatPoint = attempts?.Repeats(action) == true;
+                    if (repeatPoint && attempts is { Exhausted: false } && !attempts.CanAdjust(view, action) ||
+                        action.Op == "click" && fingerprint == previousAction)
                     {
+                        await WaitForUi(target, browser, view, ct);
+                        history.Add("本轮未重复点击。核对最新界面，目标已响应就继续下一步，仍在加载就 wait。也可寻找等效入口或快捷键。");
+                        needImage = autoVision && !controlsOnly;
+                        expectChange = true;
+                        round--;
+                        break;
+                    }
+                    if (repeatPoint && attempts != null)
+                    {
+                        int remaining = (int)(retryAfter - Environment.TickCount64);
+                        if (!attempts.Exhausted && remaining > 0 && await WaitForUi(target, browser, view, ct, graceMs: remaining))
+                        {
+                            history.Add("点击后界面延迟响应，未再次点击。请核对最新状态再继续。");
+                            needImage = expectChange = true;
+                            round--;
+                            break;
+                        }
                         action = attempts.Adjust(view, action);
                         status($"目标未响应，正在尝试第 {view.Feedback!.Tried.Length + 1} 个落点");
                     }
@@ -720,6 +766,9 @@ internal sealed partial class Agent(IPlanner planner, Action<string> status, boo
                             Switching = true;
                         }
                         var button = await Dispatch(target, goal, browser, view, action, history, pointer, attempts, ct);
+                        MadeProgress();
+                        var now = Environment.TickCount64;
+                        retryAfter = now + (now < startupUntil ? 4800 : action.Adjusted ? 2200 : 1600);
                         if (action.Adjusted) attempts!.Record(action);
                         else attempts = verifyPoint ? new PointAttempts(target, view, action, button, Signature(last ?? view)) : null;
                         requestedCorrection = false;

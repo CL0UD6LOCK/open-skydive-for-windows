@@ -9,10 +9,12 @@ internal sealed partial class Agent
     internal int WaitBudgetMs { get; init; } = 30000;
     long waitStarted;
     int waitCount;
+    int quietWaits;
     void MadeProgress()
     {
         waitStarted = 0;
         waitCount = 0;
+        quietWaits = 0;
     }
 
     static bool JustStarted(Target target)
@@ -43,7 +45,8 @@ internal sealed partial class Agent
             if (now - waitStarted >= WaitBudgetMs || waitCount > 14)
                 throw new InvalidOperationException("等待应用响应超时，已保留当前进度，未重复操作。");
         }
-        var duration = startup ? 2500 : graceMs > 0 ? graceMs : Math.Min(6000, 900 << Math.Min(3, waitCount - 1));
+        var duration = startup ? 2500 : graceMs > 0 ? graceMs : start.Loading ? 6000 :
+            Math.Min(6000, 900 << Math.Min(3, quietWaits));
         var deadline = now + duration;
         if (waitCount > 0) deadline = Math.Min(deadline, waitStarted + WaitBudgetMs);
         var previous = start;
@@ -56,7 +59,7 @@ internal sealed partial class Agent
         {
             await Task.Delay((int)Math.Clamp(deadline - Environment.TickCount64, 1, Math.Min(500, 145 + polls++ * 55)), ct);
             t.Guard(ct);
-            if (Bounds(t.Handle) != start.Bounds) return true;
+            if (Bounds(t.Handle) != start.Bounds) { quietWaits = 0; return true; }
             Snapshot current;
             try
             {
@@ -64,12 +67,13 @@ internal sealed partial class Agent
                     await Read(() => browser.Inspect(t, ct, false, false), ct);
             }
             catch (ElementNotAvailableException) { changed = true; stableSince = Environment.TickCount64; continue; }
-            if (current.Bounds != start.Bounds || current.Location != start.Location) return true;
+            if (current.Bounds != start.Bounds || current.Location != start.Location) { quietWaits = 0; return true; }
             bool evolving = current.Loading != previous.Loading || Signature(current) != Signature(previous);
             if (frame != null && !current.Loading)
             {
                 var next = await FrameWatch.ReadLocal(t, current.Bounds, ct);
-                evolving |= frame.Differs(next, null, true);
+                evolving |= frame.Differs(next, null, true) || start.Feedback?.Tried.Any(p =>
+                    frame.Differs(next, new Step("point", X: p[0], Y: p[1]), true)) == true;
                 frame = next;
             }
             t.Guard(ct);
@@ -82,6 +86,8 @@ internal sealed partial class Agent
             }
             else if ((startup || changed) && now - stableSince >= (startup ? 450 : 180)) break;
         }
+        if (changed) quietWaits = 0;
+        else if (!startup && graceMs == 0) quietWaits++;
         return changed;
     }
 }

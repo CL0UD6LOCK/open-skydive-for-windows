@@ -85,14 +85,33 @@ internal static partial class Acceptance
             return Task.FromResult(new Plan([point with { Retry = true }], true));
         }
     }
+    sealed class DelayedProbe(Step step, nint canvas) : IPlanner
+    {
+        public Task<Plan> Next(string goal, Target t, Snapshot view, List<string> history, CancellationToken ct)
+        {
+            if (view.Image == null) return Task.FromResult(new Plan([], false, NeedVision: true));
+            if (Title(canvas) == "Ready") return Task.FromResult(new Plan([], true));
+            // Simulate a planner that keeps requesting the exact original
+            // point while the application has not finished opening the panel.
+            return Task.FromResult(new Plan([step], false));
+        }
+    }
     static async Task CheckMisses(Target target, CancellationToken ct)
     {
         var canvas = CreateWindowExW(0, "STATIC", "Preview", 0x50000100, 16, 15, 124, 48, target.Handle, 304, 0, 0);
         List<Pt> hits = [];
         bool acceptLeft = false;
+        Task? delayed = null;
+        bool simulateDelay = false;
+        async Task RespondLater()
+        {
+            await Task.Delay(3700, ct);
+            if (Pid(canvas) == Environment.ProcessId) SetWindowTextW(canvas, "Ready");
+        }
         nint Record(nint h, uint msg, nint wp, nint lp, nuint id, nuint data)
         {
             if (msg == 0x201) hits.Add(new((int)lp & 65535, (int)(lp >> 16) & 65535));
+            if (msg == 0x202 && simulateDelay) delayed ??= RespondLater();
             if (msg == 0x202 && acceptLeft && hits[^1].X < 48) SetWindowTextW(h, "Preview Opened");
             if (msg is 0x201 or 0x202) return 0;
             return DefSubclassProc(h, msg, wp, lp);
@@ -129,6 +148,21 @@ internal static partial class Acceptance
             if (trial.Observe(target, snap with { LocalFrame = changed }, "same").CanRetry ||
                 trial.Observe(target, snap, "same").CanRetry)
                 throw new Exception("目标变化后不应再试");
+            var other = new PointAttempts(target, snap, first, "", "same");
+            var refreshed = frame with { Pixels = frame.Pixels.ToArray() };
+            for (int i = refreshed.Pixels.Length * 9 / 10; i < refreshed.Pixels.Length; i++)
+                refreshed.Pixels[i] = (byte)(255 - refreshed.Pixels[i]);
+            var recent = snap with { LocalFrame = refreshed };
+            if (other.Observe(target, recent, "updated").CanRetry || !other.Observe(target, recent, "updated").CanRetry)
+                throw new Exception("背景刷新后没有等待目标稳定");
+            hits.Clear();
+            acceptLeft = false;
+            simulateDelay = true;
+            SetWindowTextW(canvas, "Preview");
+            var slow = new Agent(new DelayedProbe(first, canvas), _ => { }, true) { VisualFirst = true };
+            await slow.Run(target, "打开预览", ct);
+            if (delayed?.IsCompletedSuccessfully != true || slow.Count != 1 || hits.Count != 1 || slow.ModelCalls < 3)
+                throw new Exception("延迟响应时提前停止或重复点击");
         }
         finally { RemoveWindowSubclass(canvas, proc, 1); }
     }
@@ -159,7 +193,7 @@ internal static partial class Acceptance
             int result = 1;
             try
             {
-                using var timeout = new CancellationTokenSource(25000);
+                using var timeout = new CancellationTokenSource(40000);
                 var ct = timeout.Token;
                 var h = new WindowInteropHelper(window).Handle;
                 var target = new Target(h, Environment.ProcessId, "TestToolbar", window.Title);
@@ -205,10 +239,10 @@ internal static partial class Acceptance
                 await CheckDrag(target, pointer, ct);
                 pointer.Hide();
                 await CheckMisses(target, ct);
-                File.WriteAllText("aim-test.txt", $"ok=True centerError=0 tipErrorMax=1 hits=1 adjacentHits=0 visualFirst=True staleBlocked=True drag=True releaseOnCancel=True distinctAttempts=3 thirdSucceeded=True fourthBlocked=True changedBlocked=True primaryUnchanged={primary == Pointer()}");
+                File.WriteAllText("aim-test.txt", $"ok=True centerError=0 tipErrorMax=1 hits=1 adjacentHits=0 visualFirst=True staleBlocked=True drag=True releaseOnCancel=True distinctAttempts=3 thirdSucceeded=True fourthBlocked=True changedBlocked=True backgroundRecovered=True delayed3700msHits=1 primaryUnchanged={primary == Pointer()}");
                 result = 0;
             }
-            catch (Exception ex) { File.WriteAllText("aim-test.txt", ex.Message); }
+            catch (Exception ex) { File.WriteAllText("aim-test.txt", ex.ToString()); }
             finally { pointer.Close(); app.Shutdown(result); }
         };
         return app.Run(window);

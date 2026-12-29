@@ -17,6 +17,10 @@ internal sealed class PointAttempts
     readonly Uri? location;
     readonly string signature;
     readonly FrameWatch.Sample? frame;
+    readonly string context;
+    FrameWatch.Sample? recentFrame;
+    string recentControls;
+    internal bool Exhausted => tried.Count >= Limit;
     readonly string? buttonName;
     readonly Box? area;
     readonly bool fixedControl;
@@ -39,10 +43,11 @@ internal sealed class PointAttempts
         handle = target.Handle;
         bounds = view.Bounds;
         location = view.Location;
-        signature = controls;
-        frame = view.LocalFrame;
+        signature = recentControls = controls;
+        frame = recentFrame = view.LocalFrame;
         buttonName = button;
         var pt = WindowImage.PointFor(bounds, action);
+        context = Context(view, pt);
         area = action.Button?.Rect ?? view.Items.Where(i => i.Rect.Contains(pt) &&
             (i.Role is "Button" or "Hyperlink" || i.Editable) && i.Rect.Width <= 420 && i.Rect.Height <= 180)
             .OrderBy(i => i.Rect.Width * i.Rect.Height).FirstOrDefault()?.Rect;
@@ -62,14 +67,29 @@ internal sealed class PointAttempts
         return box.Contains(WindowImage.PointFor(bounds, action)) ? box : null;
     }
 
+    static string Context(Snapshot view, Pt pt) => string.Join("|", view.Items
+        .Where(i => i.Focused || i.Rect.Contains(pt))
+        .Select(i => $"{i.Role}:{i.Name}:{i.Function}:{i.State}:{i.Link}:{i.Rect}:{i.Focused}"));
+
     internal ClickFeedback Observe(Target target, Snapshot view, string controls)
     {
+        // A delayed sidebar or banner needs a fresh stable observation. A
+        // changed target or focus invalidates the whole series permanently.
+        bool evolving = recentControls != controls || recentFrame == null || view.LocalFrame == null ||
+            recentFrame.Differs(view.LocalFrame, null, true);
+        recentControls = controls;
+        recentFrame = view.LocalFrame;
         changed |= target.Handle != handle || bounds != view.Bounds || location != view.Location ||
-            signature != controls || view.Page?.Playing == true || frame == null || view.LocalFrame == null ||
-            frame.Differs(view.LocalFrame, null, true) || tried.Any(p => frame.Differs(view.LocalFrame, p, true));
+            view.Page?.Playing == true || frame == null || view.LocalFrame == null ||
+            context != Context(view, WindowImage.PointFor(bounds, tried[0])) ||
+            tried[0].Purpose == "play" && (signature != controls || frame.Differs(view.LocalFrame, null, true)) ||
+            tried.Any(p => frame.Differs(view.LocalFrame, p, true) || !SafeAt(view, WindowImage.PointFor(bounds, p)));
         return new(tried[0].Purpose!, tried[0].Text, tried.Select(p => new[] {p.X, p.Y}).ToArray(),
-            !changed && tried.Count < Limit);
+            !changed && !evolving && !Exhausted);
     }
+    internal bool CanAdjust(Snapshot view, Step proposed) => !changed && view.Feedback?.CanRetry == true &&
+        proposed.Retry && Eligible(proposed) && proposed.Purpose == tried[0].Purpose && view.Bounds == bounds &&
+        (area != null || Region(proposed) != null);
     internal bool Repeats(Step s) => s.Op == "point" && (s.Retry || tried.Any(p => Agent.SamePoint(p, s)) ||
         s.Purpose == tried[0].Purpose && (area?.Contains(WindowImage.PointFor(bounds, s)) == true ||
             string.Equals(s.Text, tried[0].Text, StringComparison.OrdinalIgnoreCase)));
@@ -81,9 +101,8 @@ internal sealed class PointAttempts
     }
     internal Step Adjust(Snapshot view, Step proposed)
     {
-        if (tried.Count >= Limit) throw new InvalidOperationException("已尝试三个不同落点，未确认效果，已停止。");
-        if (changed || view.Feedback?.CanRetry != true || !proposed.Retry || !Eligible(proposed) ||
-            proposed.Purpose != tried[0].Purpose || view.Bounds != bounds)
+        if (Exhausted) throw new InvalidOperationException("已尝试三个不同落点，未确认效果，已停止。");
+        if (!CanAdjust(view, proposed))
             throw new InvalidOperationException("无法确认上次点击是否生效，未重复点击。");
 
         var first = WindowImage.PointFor(bounds, tried[0]);

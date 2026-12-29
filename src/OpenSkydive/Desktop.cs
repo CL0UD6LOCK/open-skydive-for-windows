@@ -160,7 +160,7 @@ internal static class Desktop
                     {
                         // Playback timelines and volume meters are not loading indicators.
                         if (System.Text.RegularExpressions.Regex.IsMatch($"{c.Name} {c.AutomationId} {c.ClassName}",
-                            @"(?i)加载中|正在加载|正在启动|载入中|正在载入|載入中|loading|please wait|progressring|busyindicator"))
+                            @"(?i)加载中|正在加载|正在启动|载入中|正在载入|載入中|(?<!down|up)loading|please wait|progressring|busyindicator"))
                             loading = true;
                         continue;
                     }
