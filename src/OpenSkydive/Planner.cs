@@ -23,7 +23,7 @@ internal sealed record Plan(Step[] Actions, bool Finish, string? Problem = null,
 internal sealed record Turn(string User, string Assistant);
 internal sealed record Decision(string Mode, string App = "", string Answer = "", bool OpenOnly = false, int Candidate = 0,
     bool Visual = false, string? Mention = null, string[]? Aliases = null, string[]? Objectives = null, string? Title = null,
-    int? MatchCount = null);
+    int? MatchCount = null, BrowserStage[]? Stages = null);
 internal interface IPlanner
 {
     Task<Plan> Next(string goal, Target target, Snapshot snapshot, List<string> history, CancellationToken ct);
@@ -55,6 +55,7 @@ internal sealed partial class DeepSeek(string key, List<Turn>? chat = null, Acti
         state 是当前状态。开关已达到目标就不要再点，注意按钮可能写的是反向操作。需要确认效果时设 finish=false 看下一轮变化。用户要求完成任务即包含必要的普通导航点击，除非明确只输入、查看或禁止操作。缺少证据不得虚构成功。
         只回复 JSON 对象 {"actions":[...],"finish":true}，最多 10 个动作。不要解释。history 记录的操作已经派发。收到新观察结果后只能用新的控件 id。
         {"op":"switch","text":"官方产品名","mention":"指令中应用名原文","aliases":["同一产品的别名"]} 启动或切换到用户在本条指令里明确提到的其他应用，单独一轮，随后观察新界面。结合任务理解应用译名、简称、错别字和谐音。mention 必须照抄原文，text 用纠正后名称。不要传文件、路径或命令。计算器返回的数值可通过 {{result}} 原样插入文字，禁止自己重新计算。
+        {"op":"maximize"} 仅在用户要求当前应用窗口铺满桌面工作区时单独使用，保留任务栏，随后重新观察。不要为普通操作主动改变窗口大小。
         {"op":"wait"} 等待加载并重新观察。应用刚启动、控件尚未就绪、点击后仍在加载时先单独 wait，保留未完成的目标。界面已就绪但无法操作时给出具体缺失的控件。
         timed 提供本机识别到的时长和支持定时操作的开始按钮。用户要求启动一项功能、持续指定秒数并停止时，选择对应按钮，单独给 {"op":"timed","id":3}，客户端会本地计时并核实停止，任务结束时 finish=true。禁止用普通点击、按键或 wait 模拟定时。没有对应控件时说明缺少什么，不要启动。不要选择不同用途的按钮。
         优先依据控件完成任务。禁止猜控件、坐标，禁止为密码、登录、授权或绕过确认请求截图。
@@ -124,7 +125,7 @@ internal sealed partial class DeepSeek(string key, List<Turn>? chat = null, Acti
         明确要求在 Excel 新建工作簿、制作表格、整理数据到新表或生成排名时返回 {"mode":"table","app":"excel"}。可新建空白工作簿或批量写入有表头的多列数据，支持排序及排名，默认不保存。不要用普通点击逐格编辑。只打开 Excel 仍用 open，修改已有文档不使用 table。
         执行器支持启动 Edge 和 Chrome、打开网页、等待页面变化并继续操作。连贯的多步任务按一个目标处理，明确要求操作 Edge 时 app 为 msedge，Chrome 或谷歌浏览器为 chrome。不要仅因步骤较多就拒绝，也不要把明确的操作请求改为手动教程。
         明确要求访问网站、但没有指定浏览器时由系统自动选择，不要问用户先开浏览器。若用户明确说了网站名且你知道官方域名，返回 {"mode":"website","app":"www.example.org","openOnly":false}，app 只填域名，禁止路径和参数。仅要求打开时 openOnly=true。
-        如果本轮要求关闭已有浏览器标签或网页，优先返回 {"mode":"tabClose","app":"current"}。不必说出“标签页”三个字，标题、内容描述、相邻关系、顺序、口语和错字都可以，执行器会核对真实标签列表。没有指定浏览器时用 current，点名浏览器时 app 用 chrome、msedge、brave 或 firefox。网站名是要找的页面线索，不是要新打开的网站。不要启动浏览器。普通应用、关闭弹窗、关闭浏览器窗口、输入文字、否定、提问或引用命令不用此模式。
+        仅要求关闭已有浏览器标签或网页时返回 {"mode":"tabClose","app":"current"}。不必说出“标签页”三个字，标题、内容描述、相邻关系、顺序、口语和错字都可以，执行器会核对真实标签列表。没有指定浏览器时用 current，点名浏览器时 app 用 chrome、msedge、brave 或 firefox。网站名是要找的页面线索，不是要新打开的网站。不要启动浏览器。普通应用、关闭弹窗、关闭浏览器窗口、输入文字、否定、提问或引用命令不用此模式。
         在 tabClose 模式按名称指定目标时加 title 字段，包括从同名项中选第几个。逐字摘取目标名称，保留原文大小写、错字，不含浏览器名称、序号、量词和“标签页”等描述。名称仅为相邻参照物或含排除条件时省略 title。只有明确要求关闭该名称匹配的全部标签时给 matchCount，明确数量填该数量，未指定数量的全部填0。序号不表示数量，单个或数量不明确时省略 matchCount。没有名称切勿提供 matchCount。
         “通过 A 打开 B 然后做 C”若本机支持这项启动操作，选择 B 的候选，系统会自动经 A 启动 B，mode=operate，由 B 接着执行 C。仅切到 A 无法完成启动要求。
         若第一个动作必须依据画面内容（颜色、无文字图标、画布位置、视口、图片内容等）才能确定目标，在 operate 中添加 "visual":true。文字按钮、表单、输入、直接键盘操作和不确定时省略。
@@ -134,9 +135,19 @@ internal sealed partial class DeepSeek(string key, List<Turn>? chat = null, Acti
     {
         var apps = options?.Select((o, i) => new { id = i + 1, o.Name,
             action = o.Source == "运行中" ? $"切换到{o.Name}" : $"通过{o.Source}打开{o.Name}" });
-        var input = JsonSerializer.Serialize(new { goal, apps, revisions, history = chat?.TakeLast(6), localTime = DateTimeOffset.Now }, Json);
-        var choice = (await Request<Decision>(Router + (revisions?.Count > 0 ? Revise : ""), input, ct)).Value;
-        objectives = choice.Objectives?.Where(x => !string.IsNullOrWhiteSpace(x) && x.Length <= 180).Take(10).ToArray();
+        var parts = BrowserStage.Parts(goal);
+        var input = JsonSerializer.Serialize(new { goal, parts = parts.Length > 1 ? parts : null, apps, revisions, history = chat?.TakeLast(6), localTime = DateTimeOffset.Now }, Json);
+        var choice = (await Request<Decision>(Router + BrowserInstructions + (revisions?.Count > 0 ? Revise : ""), input, ct)).Value;
+        if (choice.Mode == "tabClose" && choice.MatchCount == null && !TabCloseRequest.HasCloseVerb(goal) && choice.Stages == null)
+            choice = choice with { Mode = "browserSteps", Stages = [new("close", goal, choice.Title)] };
+        // A local cue can flag a missing tail, never restrict which tools the model sees.
+        if (choice.Mode is not ("reply" or "unsupported") &&
+            (choice.Mode == "browserSteps" || choice.Stages is { Length: > 0 } || BrowserStage.NeedsSequence(goal)))
+        {
+            choice = await GroundBrowserPlan(goal, choice, ct);
+        }
+        objectives = choice.Stages is { Length: > 0 } ? null :
+            choice.Objectives?.Where(x => !string.IsNullOrWhiteSpace(x) && x.Length <= 180).Take(10).ToArray();
         return choice;
     }
     const string GridPrompt = """

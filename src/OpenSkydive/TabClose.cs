@@ -35,7 +35,7 @@ internal sealed record TabCloseRequest(string? Process, int? Ordinal, string? Ti
     internal static bool BrowserWindow(Target target) =>
         target.Process.ToLowerInvariant() is "chrome" or "msedge" or "firefox" or "brave";
 
-    static string? BrowserProcess(string? app) => app?.ToLowerInvariant().Replace(" ", "").Trim() switch
+    internal static string? BrowserProcess(string? app) => app?.ToLowerInvariant().Replace(" ", "").Trim() switch
     {
         "chrome" or "googlechrome" or "谷歌浏览器" => "chrome",
         "edge" or "msedge" or "microsoftedge" or "微软edge" => "msedge",
@@ -46,13 +46,28 @@ internal sealed record TabCloseRequest(string? Process, int? Ordinal, string? Ti
     };
     internal static bool IsBrowserName(string? app) => BrowserProcess(app) != "";
 
+    internal static bool HasCloseVerb(string goal) => Regex.IsMatch(goal, @"关|關|\bclose\b", RegexOptions.IgnoreCase);
+
     internal static TabCloseRequest FromDecision(string goal, Decision decision)
     {
         var process = BrowserProcess(decision.App);
-        if (process == "" || !Regex.IsMatch(goal, @"关|關|\bclose\b", RegexOptions.IgnoreCase) ||
+        if (process == "" || !HasCloseVerb(goal) ||
             Regex.IsMatch(goal, @"不要|别关|不关|禁止|取消关闭|怎么|如何|为什么|[?？]|\b(?:don't|not|how|why)\b", RegexOptions.IgnoreCase))
             throw new InvalidOperationException("没有明确的浏览器关闭指令，未操作。");
-        if (decision.Mode != "tabClose" || decision.Title is not { Length: > 0 } title ||
+        if (decision.Mode == "tabClose" && PendingSelection.AllRequested(goal) &&
+            !Regex.IsMatch(goal, "第|其他|除了|保留|剩下|前面|后面|左边|右边") &&
+            PendingSelection.Quantity(goal) is int number && number > 1)
+        {
+            var label = Regex.Match(goal, @"(?:\d+|[一二两三四五六七八九十]+)\s*(?:个|张)\s*(?<name>[\p{L}\d ._-]{1,64}?)\s*的?(?:标签页?|选项卡)");
+            if (label.Success && label.Groups["name"].Value.Trim() is { Length: > 0 } name &&
+                (string.IsNullOrWhiteSpace(decision.Title) || decision.Title.Contains(name, StringComparison.OrdinalIgnoreCase)))
+                return new(process, null, name, MatchCount: number);
+        }
+        return ForItem(goal, process, decision.Mode == "tabClose" ? decision.Title : null, decision.MatchCount);
+    }
+    internal static TabCloseRequest ForItem(string goal, string? process, string? label, int? count = null)
+    {
+        if (label is not { Length: > 0 } title ||
             !goal.Contains(title, StringComparison.OrdinalIgnoreCase))
             return new(process, null);
         // Look outside the title; a number inside a name is not an instruction.
@@ -61,8 +76,8 @@ internal sealed record TabCloseRequest(string? Process, int? Ordinal, string? Ti
             return new(process, null, title, Rank: rank);
         if (Regex.IsMatch(qualifier, @"左|右|第|当前|旁边|之前|之后|其他|除了|倒数|最后|\b(left|right|before|after|other|except|last|first|current)\b", RegexOptions.IgnoreCase))
             return new(process, null);
-        if (decision.MatchCount is >= 0 && PendingSelection.AllRequested(qualifier))
-            return new(process, null, title, MatchCount: decision.MatchCount);
+        if (count is >= 0 && PendingSelection.AllRequested(qualifier))
+            return new(process, null, title, MatchCount: count);
         return new(process, null, title);
     }
 
@@ -167,23 +182,60 @@ internal sealed partial class Agent
             throw new UnstableStripException();
         return strips[0];
     }
-    static ControlRef CloseButton(TabEntry tab)
+    static ControlRef? FindCloseButton(TabEntry tab)
     {
         var buttons = tab.Element.FindAll(TreeScope.Descendants, new PropertyCondition(UI.ControlTypeProperty, ControlType.Button))
             .Cast<UI>().Where(e => e.Current.IsEnabled && !e.Current.IsOffscreen &&
                 (e.Current.ClassName.EndsWith("TabCloseButton", StringComparison.Ordinal) || Regex.IsMatch(e.Current.Name,
                     @"^(关闭|關閉|close)(此|这个|当前|this)?\s*(标签页?|分頁|tab)?$", RegexOptions.IgnoreCase))).ToArray();
-        if (buttons.Length != 1 || buttons[0].Current.BoundingRectangle.IsEmpty ||
-            buttons[0].GetCurrentPropertyValue(UI.IsInvokePatternAvailableProperty) is not true)
+        if (buttons.Length == 0) return null;
+        if (buttons.Length != 1)
             throw new InvalidOperationException("无法核实该标签的独立关闭按钮，未关闭。");
         var c = buttons[0].Current;
         var r = c.BoundingRectangle;
+        if (r.IsEmpty || r.Width < 1 || r.Height < 1 ||
+            buttons[0].GetCurrentPropertyValue(UI.IsInvokePatternAvailableProperty) is not true) return null;
         return new(1, "Button", c.Name, new Box((int)r.Left, (int)r.Top, (int)r.Right, (int)r.Bottom), buttons[0], false, false);
     }
 
-    async Task<int> IdentifyTab(Strip before, string goal, TabCloseRequest request, CancellationToken ct)
+    static ControlRef CloseButton(TabEntry tab) => FindCloseButton(tab) ??
+        throw new InvalidOperationException("目标标签没有显示关闭按钮，未关闭。");
+
+    // Some providers only expose actions on the selected item. Selection
+    // is reversible and cannot spend the separate one-shot close budget.
+    internal static async Task<Strip> SelectTab(Target target, Strip before, int index, CancellationToken ct)
     {
-        if (before.Tabs.Length == 1) throw new InvalidOperationException("仅剩一个标签页，关闭会退出该窗口，已保留。");
+        if (before.Tabs.Count(t => t.Selected) != 1)
+            throw new InvalidOperationException("无法核实当前选中的标签，未切换。");
+        await PointerWindow.DispatchOnce(target, commit =>
+        {
+            var now = ReadStrip(target, ct);
+            if (!before.Same(now) || now.Current != before.Current || !before.Names.SequenceEqual(now.Names) ||
+                now.Tabs.Count(t => t.Selected) != 1)
+                throw new InvalidOperationException("标签栏已变化，未切换。");
+            var item = now.Tabs[index].Element;
+            if (!item.Current.IsEnabled || !item.TryGetCurrentPattern(SelectionItemPattern.Pattern, out var selection))
+                throw new InvalidOperationException("无法单独选中目标标签页，已停止。");
+            commit();
+            ((SelectionItemPattern)selection).Select();
+        }, TimeSpan.FromSeconds(4), ct);
+        for (int i = 0; i < 10; i++)
+        {
+            await Task.Delay(70, ct);
+            Strip after;
+            try { after = await Read(() => ReadStrip(target, ct), ct); }
+            catch (Exception ex) when (ex is ElementNotAvailableException or UnstableStripException) { continue; }
+            if (!before.Same(after) || !before.Names.SequenceEqual(after.Names))
+                throw new InvalidOperationException("切换后标签已变化，已停止。");
+            if (after.Current == index && after.Tabs.Count(t => t.Selected) == 1) return after;
+            if (after.Current >= 0 && after.Current != before.Current) break;
+        }
+        throw new InvalidOperationException("未能核实目标标签已选中，已停止。");
+    }
+
+    async Task<int> IdentifyTab(Strip before, string goal, TabCloseRequest request, CancellationToken ct, bool closing = true)
+    {
+        if (closing && before.Tabs.Length == 1) throw new InvalidOperationException("仅剩一个标签页，关闭会退出该窗口，已保留。");
         if (request.Ordinal != null) return request.Index(before.Tabs.Length, before.Current);
         var names = before.Names;
         if (ItemSelection.UniqueName(names, request.Title, request.Rank) is int hit) return hit;
@@ -193,7 +245,7 @@ internal sealed partial class Agent
         ModelCalls++;
         try
         {
-            var choice = await selector.SelectItem(goal, "浏览器标签页", names, before.Current, ct);
+            var choice = await selector.SelectItem(goal, closing ? "浏览器标签页" : "切换已有标签页", names, before.Current, ct);
             if (request.Rank != 0 && (choice.By != "name" || choice.Offset != 0))
                 throw new InvalidOperationException("没有找到指定名称的标签页，未关闭。");
             return choice.Resolve(goal, names, before.Current);
@@ -251,13 +303,12 @@ internal sealed partial class Agent
             : $"已关闭刚才匹配的 {ids.Length} 个标签页，其余 {current.Tabs.Length} 个均保留。";
     }
 
-    async Task<Strip> CloseBoundTab(Target target, TabCloseRequest request, Strip before, int index,
-        PointerWindow pointer, bool first, CancellationToken ct)
+    async Task<(ControlRef Button, Pt Point)?> LocateTabClose(Target target, TabEntry bound, CancellationToken ct)
     {
-        var bound = before.Tabs[index];
-        var button = await Read(() => CloseButton(bound), ct);
-        // An earlier, independent close may still be animating the strip.
-        // Track only the bound tab before moving. Never reacquire by index.
+        var button = await Read(() => FindCloseButton(bound), ct);
+        if (button == null) return null;
+        // An earlier close may still be animating the strip. Do not follow
+        // the screen coordinate if the bound element moves.
         for (int sample = 0; ; sample++)
         {
             await Task.Delay(80, ct);
@@ -267,16 +318,63 @@ internal sealed partial class Agent
             button = current;
         }
         Avoid?.Invoke(button.Rect.Center);
-        var point = await ControlReader.Locate(target, button, ct);
+        try { return (button, await ControlReader.Locate(target, button, ct)); }
+        catch (ObscuredTargetException) { return null; }
+        catch (TargetUnavailableException)
+        {
+            // A tab strip can still be animating after the accessibility
+            // tree updates. Only retry the observation, never the click.
+            await Task.Delay(160, ct);
+            target.Guard(ct);
+            button = await Read(() => FindCloseButton(bound), ct);
+            if (button == null) return null;
+            Avoid?.Invoke(button.Rect.Center);
+            try { return (button, await ControlReader.Locate(target, button, ct)); }
+            catch (TargetUnavailableException) { return null; }
+        }
+    }
+
+    async Task<Strip> CloseBoundTab(Target target, TabCloseRequest request, Strip before, int index,
+        PointerWindow pointer, bool first, CancellationToken ct)
+    {
+        var bound = before.Tabs[index];
+        string? restore = null;
+        if (!bound.Selected && before.Current >= 0 && await Read(() =>
+            FindCloseButton(bound) == null && bound.Element.GetCurrentPropertyValue(UI.IsSelectionItemPatternAvailableProperty) is true, ct))
+        {
+            status("关闭按钮已隐藏，正在选中目标标签…");
+            restore = before.Tabs[before.Current].Id;
+            before = await SelectTab(target, before, index, ct);
+            bound = before.Tabs[index];
+            for (int i = 0; i < 5 && await Read(() => FindCloseButton(bound) == null, ct); i++)
+            {
+                await Task.Delay(75, ct);
+            }
+        }
+        var located = await LocateTabClose(target, bound, ct);
+        if (located == null)
+        {
+            status("关闭按钮不可见，正在尝试最大化窗口…");
+            if (!await ExpandIfPossible(target, Bounds(target.Handle), ct))
+                throw new InvalidOperationException("关闭按钮仍不可见，未关闭。");
+            var expanded = await Read(() => ReadStrip(target, ct), ct);
+            if (!before.Same(expanded) || before.Current != expanded.Current || !before.Names.SequenceEqual(expanded.Names))
+                throw new InvalidOperationException("最大化后标签栏已变化，未关闭。");
+            bound = expanded.Tabs[index];
+            located = await LocateTabClose(target, bound, ct);
+        }
+        var (button, point) = located ?? throw new InvalidOperationException("最大化后关闭按钮仍然不可见，未关闭。");
         await pointer.Move(point, Bounds(target.Handle), ct);
         status($"正在关闭第 {index + 1} 个标签页…");
         await PointerWindow.DispatchOnce(target, commit =>
         {
             var now = ReadStrip(target, ct);
             if (!before.Same(now)) throw new InvalidOperationException("标签顺序已变化，未关闭。");
-            if (request.Ordinal is 0 or null && now.Current != before.Current)
+            if ((request.Ordinal is 0 or null || restore != null) && now.Current != before.Current)
                 throw new InvalidOperationException("当前标签已切换，未关闭。");
-            if (request.Ordinal == null && !before.Names.SequenceEqual(now.Names))
+            if (restore != null && (now.Current != index || now.Tabs.Count(t => t.Selected) != 1))
+                throw new InvalidOperationException("目标标签已失去选中状态，未关闭。");
+            if ((request.Ordinal == null || restore != null) && !before.Names.SequenceEqual(now.Names))
                 throw new InvalidOperationException("标签标题已变化，未关闭。");
             if (!Automation.Compare(button.Element, CloseButton(now.Tabs[index]).Element))
                 throw new InvalidOperationException("关闭按钮已改变，未关闭。");
@@ -306,8 +404,14 @@ internal sealed partial class Agent
             {
                 if (!seenRemoval) { seenRemoval = true; continue; }
                 Progress = "";
-                if (request.Selection != null && !before.Tabs.Where(t => t.Id != bound.Id).Select(t => t.Name).SequenceEqual(after.Names))
+                if ((request.Selection != null || restore != null) && !before.Tabs.Where(t => t.Id != bound.Id).Select(t => t.Name).SequenceEqual(after.Names))
                     throw new InvalidOperationException("其他标签页标题发生变化，未继续关闭。");
+                int original = restore == null ? -1 : Array.IndexOf(after.Order, restore);
+                if (original >= 0 && after.Current != original)
+                {
+                    status("已关闭目标，正在返回原标签页…");
+                    return await SelectTab(target, after, original, ct);
+                }
                 return after;
             }
             if (seenRemoval || !before.Same(after)) break;

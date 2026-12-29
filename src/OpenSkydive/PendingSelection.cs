@@ -15,6 +15,14 @@ internal sealed record PendingSelection(string Goal, Target Window, string Conta
     internal static bool AllRequested(string text) => Regex.IsMatch(text,
         @"都|全部|所有|全关|全删|一起|一并|一块|一齐|俩|两[个张页]|\b(all|both)\b", RegexOptions.IgnoreCase);
 
+    internal static int? Quantity(string text)
+    {
+        var number = Regex.Match(text, @"(?<n>\d+|[一二两三四五六七八九十]+)\s*(?:个|张|页)");
+        if (!number.Success) return null;
+        return ItemRank.Parse(number.Groups["n"].Value.Replace('两','二')) ??
+            throw new InvalidOperationException("数量无法核实，未操作。");
+    }
+
     internal BoundSelection Bind(string answer, ChoiceReply choice)
     {
         if (Expired) throw new InvalidOperationException("上次的候选已过期，未操作。");
@@ -25,12 +33,8 @@ internal sealed record PendingSelection(string Goal, Target Window, string Conta
             selected = [choice.Position - 1];
         else if (choice.Mode == "all" && choice.Position == 0 && AllRequested(answer))
         {
-            var number = Regex.Match(answer, @"(?<n>\d+|[一二两三四五六七八九十])\s*(?:个|张|页)");
-            var raw = number.Groups["n"].Value;
-            int stated = int.TryParse(raw, out var n) ? n : raw == "两" ? 2 :
-                raw.Length == 1 ? "零一二三四五六七八九十".IndexOf(raw[0]) : 0;
             if (choice.Count != 0 && choice.Count != Candidates.Length ||
-                number.Success && stated != Candidates.Length ||
+                Quantity(answer) is int stated && stated != Candidates.Length ||
                 Candidates.Length != 2 && Regex.IsMatch(answer, @"俩|\bboth\b", RegexOptions.IgnoreCase))
                 throw new InvalidOperationException("数量和刚才的候选不一致，未操作。");
             selected = Candidates;

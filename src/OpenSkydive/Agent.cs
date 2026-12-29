@@ -76,7 +76,7 @@ internal sealed partial class Agent(IPlanner planner, Action<string> status, boo
                     s.Text is { Length: > 0 and <= 100 } && !s.Text.Any(char.IsControl): break;
                 case "timed" when plan.Actions.Length == 1 && screen.Page == null &&
                     TimedControl.StopLabel(screen.Get(s.Id)) != null: break;
-                case "wait" when plan.Actions.Length == 1: break;
+                case "wait" or "maximize" when plan.Actions.Length == 1: break;
                 case "switch" when plan.Actions.Length == 1 && s.Text is { Length: > 0 and <= 64 }: break;
                 case "search" when plan.Actions.Length == 1 && screen.Get(s.Id).Editable &&
                     (screen.Page != null || screen.Get(s.Id).SearchField) &&
@@ -441,6 +441,17 @@ internal sealed partial class Agent(IPlanner planner, Action<string> status, boo
         return snapshot;
     }
 
+    async Task MaximizeWindow(Target target, CancellationToken ct)
+    {
+        target.Guard(ct);
+        if (IsZoomed(target.Handle)) return;
+        if (!await ExpandIfPossible(target, Bounds(target.Handle), ct) || !IsZoomed(target.Handle))
+            throw new InvalidOperationException("当前窗口无法最大化，未切换全屏。");
+        Count++;
+        Dispatched.Add("已最大化窗口");
+        MadeProgress();
+    }
+
     static async Task<bool> ExpandIfPossible(Target t, Box original, CancellationToken ct)
     {
         t.Guard(ct);
@@ -464,7 +475,7 @@ internal sealed partial class Agent(IPlanner planner, Action<string> status, boo
     }
 
     public async Task Run(Target target, string goal, CancellationToken ct, Browser? browser = null, AppOption? opened = null,
-        TabCloseRequest? tabClose = null)
+        TabCloseRequest? tabClose = null, BrowserStage[]? stages = null)
     {
         HashSet<nint> expansionAttempts = [];
         nint deferredImage = 0;
@@ -501,6 +512,13 @@ internal sealed partial class Agent(IPlanner planner, Action<string> status, boo
         long retryAfter = 0;
         try
         {
+            if (stages != null)
+            {
+                await RunBrowserStages(target, goal, stages, pointer, browser, ct);
+                return;
+            }
+            if (BrowserStage.NeedsSequence(goal) && TabCloseRequest.BrowserWindow(target))
+                throw new InvalidOperationException("没有完整识别后续步骤，未执行关闭。");
             tabClose ??= TabCloseRequest.Parse(goal);
             if (tabClose == null && TabCloseRequest.BrowserWindow(target) && TabCloseRequest.MentionsTabClosure(goal))
                 tabClose = TabCloseRequest.FromDecision(goal, new Decision("operate", target.Process));
@@ -739,6 +757,14 @@ internal sealed partial class Agent(IPlanner planner, Action<string> status, boo
                 {
                     history.Add("规划期间页面改变，动作尚未派发。请重新定位。");
                     last = view;
+                    continue;
+                }
+                if (plan.Actions is [{ Op: "maximize" }])
+                {
+                    if (popups.InPopup) throw new InvalidOperationException("弹窗仍在前台，未调整主窗口。");
+                    await MaximizeWindow(target, ct);
+                    history.Add("当前窗口已最大化，请按最新布局继续剩余目标。");
+                    if (plan.Finish) return;
                     continue;
                 }
                 if (plan.Actions is [{ Op: "wait" }])

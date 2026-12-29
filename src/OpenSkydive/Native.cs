@@ -46,6 +46,19 @@ internal static class Native
     [DllImport("user32.dll")] internal static extern bool IsWindowVisible(nint h);
     [DllImport("user32.dll")] internal static extern bool IsIconic(nint h);
     [DllImport("user32.dll")] internal static extern bool IsZoomed(nint h);
+    [StructLayout(LayoutKind.Sequential)]
+    struct MonitorInfo { public int Size; public Box Screen, Work; public uint Flags; }
+    [DllImport("user32.dll")] static extern nint MonitorFromWindow(nint hwnd, uint flags);
+    [DllImport("user32.dll")] static extern bool GetMonitorInfoW(nint monitor, ref MonitorInfo info);
+    internal static bool FullScreen(nint hwnd)
+    {
+        var info = new MonitorInfo { Size = Marshal.SizeOf<MonitorInfo>() };
+        if (!GetMonitorInfoW(MonitorFromWindow(hwnd, 2), ref info))
+            throw new InvalidOperationException("无法核实显示器范围，未切换全屏。");
+        var b = Bounds(hwnd);
+        return b == info.Screen;
+    }
+    internal static void ToggleFullScreen() => Send([K(0x7A, 0, 0), K(0x7A, 0, 2)]);
     [DllImport("user32.dll")] internal static extern bool ShowWindowAsync(nint h, int cmd);
     [DllImport("user32.dll")] internal static extern bool SetForegroundWindow(nint h);
     [DllImport("user32.dll")] internal static extern nint GetForegroundWindow();

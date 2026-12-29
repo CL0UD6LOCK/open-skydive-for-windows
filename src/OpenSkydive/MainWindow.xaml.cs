@@ -121,6 +121,7 @@ public partial class MainWindow : Window
         if (failureHint == null) return;
         failureHint = null;
         Goal.ToolTip = null;
+        System.Windows.Automation.AutomationProperties.SetHelpText(Goal, "");
         UpdateSend();
     }
     internal void Inform(string text, bool fail = false, string? summary = null)
@@ -131,6 +132,7 @@ public partial class MainWindow : Window
             Notice.Visibility = Visibility.Collapsed;
             failureHint = summary ?? text;
             Goal.ToolTip = text;
+            System.Windows.Automation.AutomationProperties.SetHelpText(Goal, text);
             UpdateSend();
             return;
         }
@@ -244,6 +246,7 @@ public partial class MainWindow : Window
         var goal = next ?? Goal.Text.Trim();
         var selected = command == null ? null : fixtureTarget;
         var tabClose = TabCloseRequest.Parse(goal);
+        BrowserStage[]? stages = null;
         var web = selected == null && tabClose == null && !TabCloseRequest.MentionsTabClosure(goal) ? Destination.FromGoal(goal) : null;
         Browser? browser = null;
         if (tabClose == null && web?.OpenOnly != true && testPlanner == null && KeyValue.Length == 0) { Settings.Visibility = Visibility.Visible; Password.Focus(); Inform("请先填写 DeepSeek API Key。", true); return; }
@@ -382,7 +385,12 @@ public partial class MainWindow : Window
                     }
                     return;
                 }
-                if (decision.Mode == "tabClose" || decision.Mode == "operate" && TabCloseRequest.MentionsTabClosure(goal) &&
+                if (decision.Mode == "browserSteps" || decision.Stages is { Length: > 0 } || BrowserStage.NeedsSequence(goal))
+                {
+                    stages = BrowserStage.Validate(goal, decision);
+                    target = new TabCloseRequest(TabCloseRequest.BrowserProcess(decision.App), null).Resolve(foregroundId);
+                }
+                else if (decision.Mode == "tabClose" || decision.Mode == "operate" && TabCloseRequest.MentionsTabClosure(goal) &&
                     TabCloseRequest.IsBrowserName(decision.App))
                 {
                     tabClose = TabCloseRequest.FromDecision(goal, decision);
@@ -428,11 +436,11 @@ public partial class MainWindow : Window
             await target.Activate(cts.Token);
             if (!live) Hide();
             monitor.Start();
-            if (tabClose == null && browser == null && target.Handle == previous?.Handle && target.Pid == previous.Pid)
+            if (stages == null && tabClose == null && browser == null && target.Handle == previous?.Handle && target.Pid == previous.Pid)
                 browser = previousBrowser;
             if (browser != null) await browser.WaitReady(target, cts.Token);
             var currentBrowserHandle = target.Handle;
-            if (!openOnly) await agent.Run(target, goal, cts.Token, browser, opened, tabClose);
+            if (!openOnly) await agent.Run(target, goal, cts.Token, browser, opened, tabClose, stages);
             monitor.Stop();
             target = agent.ActiveTarget ?? target;
             var report = $"已执行 {agent.Count} 步   ·   {watch.Elapsed.TotalSeconds:0.0} 秒";

@@ -54,12 +54,14 @@ internal static partial class Acceptance
         }
     }
 
-    internal static int TabNames(Application app, bool live, bool ranked = false)
+    internal static int TabNames(Application app, bool live, bool ranked = false, bool narrow = false, bool covered = false)
     {
         app.ShutdownMode = ShutdownMode.OnExplicitShutdown;
         app.Startup += async (_, _) =>
         {
             var log = ranked ? (live ? "rank-live.txt" : "rank-test.txt") : live ? "tab-live.txt" : "tab-name-test.txt";
+            if (narrow) log = live ? "narrow-live.txt" : "narrow-test.txt";
+            if (covered) log = "covered-tab-test.txt";
             var id = "SkyTabs-" + Guid.NewGuid().ToString("N");
             var stage = "selection";
             int result = 1;
@@ -85,6 +87,7 @@ internal static partial class Acceptance
                     catch (InvalidOperationException) { }
                 }
                 var goal = ranked ? "关闭chrome的第一个Gemini标签页" : "关闭谷歌浏览器里的gemini标签页";
+                if (narrow) goal = "关闭chrome的第二个Gemini标签页";
                 var model = live ? Live() : null;
                 stage = "routing";
                 var route = model == null ? new Decision("tabClose", "chrome", Title: "gemini") : await model.Decide(goal, ct);
@@ -110,7 +113,7 @@ internal static partial class Acceptance
                     pages.Add(new Uri(path));
                 }
                 stage = "launch";
-                t = await Browser.Launch(pages[0], ct, Path.Combine(dir, "profile"), BrowserKind.Chrome, id, pages.Skip(1).ToArray());
+                t = await Browser.Launch(pages[0], ct, Path.Combine(dir, "profile"), BrowserKind.Chrome, id, pages.Skip(1).ToArray(), narrow);
                 await FocusTest(t, ct);
                 if (request.Resolve((t.Handle, t.Pid)).Handle != t.Handle) throw new Exception("错误的窗口");
                 async Task<Agent.Strip> Snapshot() => await Task.Run(() => Agent.ReadStrip(t, ct), ct);
@@ -129,11 +132,39 @@ internal static partial class Acceptance
                 if (ranked)
                 {
                     stage = "rank";
-                    var chosen = new Agent((IPlanner?)model ?? new RepeatClose(), _ => { });
-                    await chosen.Run(t, goal, ct, tabClose: request);
+                    int targetIndex = narrow ? 5 : 1;
+                    var originalSize = Bounds(t.Handle);
+                    if (narrow)
+                    {
+                        if (initial.Current != 7) initial = await Agent.SelectTab(t, initial, 7, ct);
+                        var tab = initial.Tabs[targetIndex].Element;
+                        var info = await Task.Run(() => (width: tab.Current.BoundingRectangle.Width,
+                            selectable: tab.TryGetCurrentPattern(System.Windows.Automation.SelectionItemPattern.Pattern, out _),
+                            buttons: tab.FindAll(System.Windows.Automation.TreeScope.Descendants,
+                                new System.Windows.Automation.PropertyCondition(System.Windows.Automation.AutomationElement.ControlTypeProperty,
+                                    System.Windows.Automation.ControlType.Button)).Count), ct);
+                        stage = $"narrow current={initial.Current} {info}";
+                        if (initial.Current != 7 || info.buttons != 0 || !info.selectable) throw new Exception("需要未选中且关闭按钮隐藏的目标标签");
+                    }
+                    Window? blocker = null;
+                    void Cover(Pt point)
+                    {
+                        if (!covered || blocker != null) return;
+                        blocker = new Window { Width = 52, Height = 52, WindowStyle = WindowStyle.None, ResizeMode = ResizeMode.NoResize,
+                            Topmost = true, ShowActivated = false, ShowInTaskbar = false, Title = "遮挡测试" };
+                        blocker.Show();
+                        SetWindowPos(new WindowInteropHelper(blocker).Handle, -1, point.X - 38, point.Y - 38, 76, 76, 0x10);
+                    }
+                    var chosen = new Agent((IPlanner?)model ?? new RepeatClose(), _ => { }) { Avoid = Cover };
+                    try { await chosen.Run(t, goal, ct, tabClose: request); }
+                    finally { blocker?.Close(); }
+                    if (covered && (blocker == null || !IsZoomed(t.Handle))) throw new Exception("遮挡时未最大化");
+                    if (!covered && Bounds(t.Handle) != originalSize) throw new Exception("无遮挡时不应调整大小");
                     var seven = await Snapshot();
-                    if (!initial.RemovedOnly(seven, initial.Tabs[1].Id) || chosen.Count != 1 ||
-                        !seven.Order.Contains(initial.Tabs[5].Id)) throw new Exception("未保留原来的第二个同名标签");
+                    if (!initial.RemovedOnly(seven, initial.Tabs[targetIndex].Id) || chosen.Count != 1)
+                        throw new Exception("未正确保留其他标签");
+                    if (narrow && (seven.Current < 0 || seven.Tabs[seven.Current].Id != initial.Tabs[initial.Current].Id))
+                        throw new Exception("未恢复原先查看的标签");
                     stage = "out of range";
                     var invalidGoal = "关闭Chrome的第二个Gemini标签页";
                     var invalidRequest = TabCloseRequest.FromDecision(invalidGoal, new Decision("tabClose", "chrome", Title: "Gemini"));
@@ -144,7 +175,7 @@ internal static partial class Acceptance
                     }
                     catch (InvalidOperationException ex) when (ex.Message.Contains("超出")) { }
                     if (!seven.Same(await Snapshot())) throw new Exception("越界后其他页面发生变化");
-                    File.WriteAllText(log, $"ok=True live={live} rank={request.Rank} extraCalls={chosen.ModelCalls} original=8 remaining=7 removedOnly=2 kept=1,3,4,5,6,7,8 outOfRangeBlocked=True missingPosition=True reversedIds=True");
+                    File.WriteAllText(log, $"ok=True live={live} rank={request.Rank} extraCalls={chosen.ModelCalls} original=8 remaining=7 removedOnly={targetIndex+1} hiddenButton={narrow} focusRestored={narrow} covered={covered} maximized={IsZoomed(t.Handle)} outOfRangeBlocked=True missingPosition=True reversedIds=True");
                     result = 0;
                     return;
                 }
@@ -200,8 +231,9 @@ internal static partial class Acceptance
                 if (route.Mode != "tabClose" || route.MatchCount != null)
                     throw new Exception("单次请求被扩大或误路由");
                 const string direct = "把Chrome里两个周报标签页都关掉";
-                var named = TabCloseRequest.FromDecision(direct, await model.Decide(direct, ct));
-                if (named.MatchCount != 2 || named.Title != "周报") throw new Exception("未识别限定范围的多项请求");
+                var groupDecision = await model.Decide(direct, ct);
+                var named = TabCloseRequest.FromDecision(direct, groupDecision);
+                if (named.MatchCount != 2 || named.Title != "周报") throw new Exception($"未识别限定范围的多项请求 {groupDecision}");
                 main.Show();
                 var dir = Directory.CreateDirectory(id).FullName;
                 List<Uri> pages = [];

@@ -48,6 +48,7 @@ public partial class MainWindow
         Send.ToolTip = stop ? "停止  ·  Esc" : label + "  ·  Enter    换行  ·  Shift + Enter";
         System.Windows.Automation.AutomationProperties.SetName(Send, label);
         Hint.Visibility = Goal.Text.Length == 0 ? Visibility.Visible : Visibility.Collapsed;
+        FailureIcon.Visibility = failureHint == null ? Visibility.Collapsed : Visibility.Visible;
         Hint.Text = failureHint ?? (Busy ? "随时补充要求…" : revisions.Count > 0 ? "补充要求，或输入“继续”…" : "想让我做什么？");
     }
 

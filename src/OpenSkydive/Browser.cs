@@ -99,7 +99,7 @@ internal sealed class Browser(Uri origin)
         return Executable(BrowserKind.Edge) != null ? BrowserKind.Edge : BrowserKind.Chrome;
     }
     internal static async Task<Target> Launch(Uri? destination, CancellationToken ct, string? testProfile = null, BrowserKind? preferred = null,
-        string? fixtureTitle = null, IReadOnlyList<Uri>? fixtureTabs = null)
+        string? fixtureTitle = null, IReadOnlyList<Uri>? fixtureTabs = null, bool narrowFixture = false)
     {
         var kind = preferred ?? (testProfile != null ? BrowserKind.Edge : DefaultKind());
         var exe = Executable(kind) ?? throw new InvalidOperationException($"未找到 {kind}，请检查安装或指定其他浏览器。");
@@ -113,7 +113,7 @@ internal sealed class Browser(Uri origin)
             if (kind == BrowserKind.Chrome) start.ArgumentList.Add("--incognito");
             else if (!destination.IsFile) start.ArgumentList.Add("--inprivate");
             foreach (var arg in new[]{"--user-data-dir="+testProfile,"--disable-sync","--disable-extensions","--no-first-run",
-                "--disable-background-networking","--no-default-browser-check","--window-size=1000,740"})
+                "--disable-background-networking","--no-default-browser-check",narrowFixture ? "--window-size=660,640" : "--window-size=1000,740"})
                 start.ArgumentList.Add(arg);
         }
         else if (destination != null && !PublicHttps(destination)) throw new InvalidOperationException("不支持的导航地址。");
@@ -149,6 +149,22 @@ internal sealed class Browser(Uri origin)
         // Never include local paths, query strings, credentials or fragments in the prompt.
         return uri.IsFile ? Path.GetFileName(uri.LocalPath) : uri.Host + uri.AbsolutePath[..Math.Min(90, uri.AbsolutePath.Length)];
     }
+    string? boundDocument;
+    internal static Browser Attach(Target target, CancellationToken ct, Browser? fixture = null)
+    {
+        target.Guard(ct);
+        var root = UI.FromHandle(target.Handle);
+        var docs = root.FindAll(TreeScope.Descendants, new PropertyCondition(UI.ControlTypeProperty, ControlType.Document));
+        foreach (UI doc in docs)
+        {
+            if (doc.Current.IsOffscreen || !Uri.TryCreate(Url(doc), UriKind.Absolute, out var address) || address.Scheme == "about") continue;
+            if (!PublicHttps(address) && !(address.IsFile && fixture?.Allows(address) == true))
+                throw new InvalidOperationException("无法核实当前网页地址，未输入。");
+            target.Guard(ct);
+            return new Browser(address) { boundDocument = string.Join(".", doc.GetRuntimeId()) };
+        }
+        throw new ElementNotAvailableException("还未找到当前页面。");
+    }
     UI? Page(Target target)
     {
         var root = UI.FromHandle(target.Handle);
@@ -157,6 +173,8 @@ internal sealed class Browser(Uri origin)
         {
             if (doc.Current.IsOffscreen || !Uri.TryCreate(Url(doc), UriKind.Absolute, out var u) || u.Scheme == "about") continue;
             if (!Allows(u)) throw new InvalidOperationException("页面离开了指定站点，已暂停。请检查当前标签页。");
+            if (boundDocument != null && boundDocument != string.Join(".", doc.GetRuntimeId()))
+                throw new InvalidOperationException("选定的网页已切换，未继续操作。");
             return doc;
         }
         return null;

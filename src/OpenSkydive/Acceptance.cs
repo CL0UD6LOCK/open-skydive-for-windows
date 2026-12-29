@@ -90,17 +90,28 @@ internal static partial class Acceptance
                     main.Settings.Visibility = Visibility.Collapsed;
                     await Task.Delay(100);
                     MainWindow.RenderWindow(main, "panel.png", 2);
+                    var defaultHint = main.Hint.Foreground.ToString();
+                    if (main.FailureIcon.IsVisible) throw new Exception("默认状态不应显示故障图标");
                     const string failure = "没找到应用，试试其他名称。";
                     main.Inform(failure + "（已执行 0 步）", true, failure);
                     await Task.Delay(100);
                     if (main.Notice.IsVisible || !main.Hint.IsVisible || main.Hint.Text != failure ||
                         main.Hint.Foreground.ToString() == main.Goal.Foreground.ToString()) throw new Exception("占位提示错误");
                     MainWindow.RenderWindow(main, "failure.png", 2);
+                    if (!main.FailureIcon.IsVisible || main.Hint.Foreground.ToString() == defaultHint ||
+                        main.Goal.CaretBrush.ToString() != "#00FFFFFF" ||
+                        main.FailureIcon.TranslatePoint(new Point(24, 0), main).X >= main.Hint.TranslatePoint(new Point(), main).X)
+                        throw new Exception("故障图标或提示颜色不正确");
+                    main.Inform("无法核实该标签的独立关闭按钮，未关闭。", true);
+                    await Task.Delay(100);
+                    MainWindow.RenderWindow(main, "failure-wrap.png", 2);
                     main.Goal.Text = "新指令";
-                    if (main.Hint.IsVisible || main.Goal.ToolTip != null) throw new Exception("提示未清除");
+                    if (main.Hint.IsVisible || main.Goal.ToolTip != null || main.FailureIcon.IsVisible) throw new Exception("提示未清除");
                     main.Goal.Clear();
                     await Task.Delay(100);
-                    if (!main.Hint.IsVisible || main.Hint.Text != "想让我做什么？") throw new Exception("默认提示未恢复");
+                    if (!main.Hint.IsVisible || main.Hint.Text != "想让我做什么？" || main.FailureIcon.IsVisible ||
+                        main.Hint.Foreground.ToString() != defaultHint || main.Goal.CaretBrush.ToString() != "#FF165AEE")
+                        throw new Exception("默认提示未恢复");
                     if (!main.IsDragPoint(new(300, 5)) || !main.IsDragPoint(new(11, 32)) ||
                        main.IsDragPoint(new(436, 34)) || main.IsDragPoint(new(200, 34)) || main.IsDragPoint(new(300, 270)))
                         throw new InvalidOperationException("标题栏拖动范围错误");
@@ -121,7 +132,7 @@ internal static partial class Acceptance
                     main.ChatButton.RaiseEvent(new RoutedEventArgs(System.Windows.Controls.Button.ClickEvent));
                     if (main.Conversation.IsVisible) throw new InvalidOperationException("对话收起失败");
                     var resize = await main.CheckGlassResize();
-                    File.WriteAllText("preview.txt", $"ok=True topEdge=True tools=True buttonsExcluded=True glass={resize}");
+                    File.WriteAllText("preview.txt", $"ok=True warning=True reset=True topEdge=True tools=True buttonsExcluded=True glass={resize}");
                 }
                 else
                 {

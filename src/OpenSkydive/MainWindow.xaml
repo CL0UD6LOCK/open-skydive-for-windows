@@ -89,9 +89,44 @@
             <Grid>
               <Grid.ColumnDefinitions><ColumnDefinition/><ColumnDefinition Width="Auto"/></Grid.ColumnDefinitions>
               <Grid Grid.Column="0" Margin="1,0,8,0" VerticalAlignment="Center">
-                <TextBox x:Name="Goal" MinHeight="28" MaxHeight="116" Padding="0,2" VerticalContentAlignment="Center" FontSize="17" Foreground="#081B35" CaretBrush="#165AEE" Background="Transparent" BorderThickness="0" TextWrapping="Wrap" VerticalScrollBarVisibility="Auto" AcceptsReturn="True" MaxLength="1800" TextChanged="GoalChanged" AutomationProperties.Name="指令或问题"/>
-                <TextBlock x:Name="Hint" FontSize="16" Margin="5,0,0,0" VerticalAlignment="Center" Foreground="#818995"
-                           TextWrapping="Wrap" TextTrimming="CharacterEllipsis" MaxHeight="76" Text="想让我做什么？" IsHitTestVisible="False"/>
+                <Grid.ColumnDefinitions><ColumnDefinition Width="Auto"/><ColumnDefinition/></Grid.ColumnDefinitions>
+                <Canvas x:Name="FailureIcon" Width="24" Height="24" Margin="4,0,4,0" VerticalAlignment="Center"
+                        Visibility="Collapsed" IsHitTestVisible="False" AutomationProperties.Name="操作异常">
+                  <Canvas.Effect><DropShadowEffect Color="#805000" BlurRadius="2.5" ShadowDepth="0.65" Direction="270" Opacity=".4"/></Canvas.Effect>
+                  <Path Stroke="#FFBD00" StrokeThickness="2.1" StrokeLineJoin="Round"
+                        Data="M10.25,4.05 C11.03,2.7 12.97,2.7 13.75,4.05 L22.1,18.4 C22.86,19.74 21.91,21.4 20.36,21.4 H3.64 C2.09,21.4 1.14,19.74 1.9,18.4 Z"/>
+                  <Path Stroke="#FFBD00" StrokeThickness="2.25" StrokeStartLineCap="Round" StrokeEndLineCap="Round" Data="M12,9 L12,13.4"/>
+                  <Ellipse Fill="#FFBD00" Width="2.5" Height="2.5" Canvas.Left="10.75" Canvas.Top="16"/>
+                </Canvas>
+                <TextBox x:Name="Goal" Grid.Column="1" MinHeight="28" MaxHeight="116" Padding="0,2" VerticalContentAlignment="Center" FontSize="17" Foreground="#081B35" Background="Transparent" BorderThickness="0" TextWrapping="Wrap" VerticalScrollBarVisibility="Auto" AcceptsReturn="True" MaxLength="1800" TextChanged="GoalChanged" AutomationProperties.Name="指令或问题">
+                  <TextBox.Style>
+                    <Style TargetType="TextBox">
+                      <Setter Property="CaretBrush" Value="#165AEE"/>
+                      <Style.Triggers>
+                        <MultiDataTrigger>
+                          <MultiDataTrigger.Conditions>
+                            <Condition Binding="{Binding Visibility, ElementName=FailureIcon}" Value="Visible"/>
+                            <Condition Binding="{Binding Text, RelativeSource={RelativeSource Self}}" Value=""/>
+                          </MultiDataTrigger.Conditions>
+                          <Setter Property="CaretBrush" Value="Transparent"/>
+                        </MultiDataTrigger>
+                      </Style.Triggers>
+                    </Style>
+                  </TextBox.Style>
+                </TextBox>
+                <TextBlock x:Name="Hint" Grid.Column="1" FontSize="16" Margin="5,0,0,0" VerticalAlignment="Center"
+                           TextWrapping="Wrap" TextTrimming="CharacterEllipsis" MaxHeight="76" Text="想让我做什么？" IsHitTestVisible="False">
+                  <TextBlock.Style>
+                    <Style TargetType="TextBlock">
+                      <Setter Property="Foreground" Value="#818995"/>
+                      <Style.Triggers>
+                        <DataTrigger Binding="{Binding Visibility, ElementName=FailureIcon}" Value="Visible">
+                          <Setter Property="Foreground" Value="#485772"/>
+                        </DataTrigger>
+                      </Style.Triggers>
+                    </Style>
+                  </TextBlock.Style>
+                </TextBlock>
               </Grid>
               <StackPanel Orientation="Horizontal" Grid.Column="1" VerticalAlignment="Center">
                 <Button x:Name="More" ToolTip="对话、设置与窗口选项" AutomationProperties.Name="更多选项" Width="32" Height="34" Padding="5" Margin="0,0,5,0" Click="More_Click">
