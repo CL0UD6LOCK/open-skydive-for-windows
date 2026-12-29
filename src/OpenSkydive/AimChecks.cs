@@ -53,6 +53,19 @@ internal static partial class Acceptance
         finally { RemoveWindowSubclass(canvas, proc, 1); }
     }
 
+    sealed class PointProbe(Step step, bool stale) : IPlanner
+    {
+        public Task<Plan> Next(string goal, Target target, Snapshot snapshot, List<string> history, CancellationToken ct)
+        {
+            if (snapshot.LocalFrame == null || snapshot.Image == null)
+                throw new Exception("首轮缺少画面");
+            // Simulate the icon changing after planning. Only the test frame
+            // is touched, never the system clipboard or actual screen.
+            if (stale) Array.Fill(snapshot.LocalFrame.Pixels, (byte)0);
+            return Task.FromResult(new Plan([step], true));
+        }
+    }
+
     // A real native toolbar inside a throwaway window. Its buttons only
     // notify this test process; the system pointer is never repositioned.
     internal static int AimTest(Application app)
@@ -109,11 +122,21 @@ internal static partial class Acceptance
                 var tip = pointer.PointToScreen(pointer.ArrowTip());
                 if (Math.Abs(tip.X - p.X) > 1 || Math.Abs(tip.Y - p.Y) > 1)
                     throw new Exception("指针与点击不同步");
-                await Task.Run(() => WindowImage.Click(target, box, p, ct, "表情"), ct);
+                pointer.Hide();
+                var step = Offset(0, 0) with { Text = "右侧图标", Chat = "" };
+                var stale = new Agent(new PointProbe(step, true), _ => { }, true) { VisualFirst = true };
+                try { await stale.Run(target, "点击右侧图标", ct); throw new Exception("没有拦截失效坐标"); }
+                catch (TargetUnavailableException ex) when (ex.Message.Contains("画面已变化")) { }
+                if (stale.Count != 0 || stale.Progress != "" || hits.Count != 0)
+                    throw new Exception("失效坐标被记录为已尝试点击");
+                var direct = new Agent(new PointProbe(step, false), _ => { }, true) { VisualFirst = true };
+                await direct.Run(target, "点击右侧图标", ct);
+                if (direct.ModelCalls != 1 || direct.VisualRounds != 1 || direct.Count != 1)
+                    throw new Exception("首轮视觉直达失败");
                 await Task.Delay(220, ct);
                 if (hits.Count != 1 || hits[0] != right) throw new Exception("目标未收到单次点击");
                 await CheckDrag(target, pointer, ct);
-                File.WriteAllText("aim-test.txt", $"ok=True centerError=0 tipErrorMax=1 hits=1 adjacentHits=0 drag=True releaseOnCancel=True primaryUnchanged={primary == Pointer()}");
+                File.WriteAllText("aim-test.txt", $"ok=True centerError=0 tipErrorMax=1 hits=1 adjacentHits=0 visualFirst=True staleBlocked=True drag=True releaseOnCancel=True primaryUnchanged={primary == Pointer()}");
                 result = 0;
             }
             catch (Exception ex) { File.WriteAllText("aim-test.txt", ex.Message); }

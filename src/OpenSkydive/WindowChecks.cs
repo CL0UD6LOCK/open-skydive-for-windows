@@ -169,21 +169,11 @@ internal static partial class Acceptance
     }
     static async Task CheckFallback(Target t, Pt pos, CancellationToken ct)
     {
-        int approved = 0;
-        bool ApproveTest(string msg, Pt? p, CancellationToken token)
-        {
-            if (!t.Active || p == null || approved >= 2) return false;
-            var b = Bounds(t.Handle);
-            double x = (p.Value.X - b.Left) / (double)b.Width, y = (p.Value.Y - b.Top) / (double)b.Height;
-            if (Math.Abs(x - (approved == 0 ? .24 : .74)) > .12 || Math.Abs(y - .46) > .13) return false;
-            approved++;
-            return true;
-        }
-        var agent = new Agent(new FallbackProbe(Live()), msg => File.AppendAllText("fallback-trace.txt", msg + "\n"), ApproveTest, true);
+        var agent = new Agent(new FallbackProbe(Live()), msg => File.AppendAllText("fallback-trace.txt", msg + "\n"), true);
         await agent.Run(t, "先点橙色色块，等变成绿色后再点击蓝色色块。两个色块各点一次，都变成绿色就完成。", ct);
         await Task.Delay(300, ct);
-        if (Title(t.Handle) != "Canvas OK" || approved != 2 || agent.Count != 2 || agent.VisualRounds < 2 || pos != Pointer())
-            throw new InvalidOperationException($"画布验证失败 {Title(t.Handle)} steps={agent.Count} approvals={approved}");
+        if (Title(t.Handle) != "Canvas OK" || agent.Count != 2 || agent.VisualRounds < 2 || pos != Pointer())
+            throw new InvalidOperationException($"画布验证失败 {Title(t.Handle)} steps={agent.Count}");
         File.WriteAllText("fallback-test.txt", $"ok=True unusableControlExcluded=True twoHits=True primaryUnchanged=True visualRounds={agent.VisualRounds}");
     }
     static async Task Vision(Process child, bool hybrid = false)
@@ -208,14 +198,6 @@ internal static partial class Acceptance
             SetWindowPos(t.Handle, 0, left, top, 0, 0, 0x15);
             await Task.Delay(250, ct);
         }
-        bool Approve(string msg, Pt? p, CancellationToken token)
-        {
-            if (p == null || t.Pid != child.Id || !t.Active) return false;
-            var dialog = new Confirmation(t.Title, msg, p);
-            dialog.PlaceOver(Bounds(t.Handle));
-            dialog.ContentRendered += (_, _) => dialog.Accept.RaiseEvent(new RoutedEventArgs(System.Windows.Controls.Button.ClickEvent));
-            return dialog.Ask(token);
-        }
         var trace = new List<string>();
         trace.Add($"test cursor inside: {Bounds(t.Handle).Contains(pos)}");
         if (hybrid)
@@ -223,11 +205,13 @@ internal static partial class Acceptance
             await CheckFallback(t, pos, ct);
             return;
         }
-        var agent = new Agent(Live(), trace.Add, Approve, true);
+        var agent = new Agent(Live(), trace.Add, true);
+        var elapsed = Stopwatch.StartNew();
         await agent.Run(t, "点击蓝色色块中心一次。", ct);
+        elapsed.Stop();
         await Task.Delay(350, ct);
         if (Title(t.Handle) != "Canvas OK" || agent.Count != 1 || agent.VisualRounds != 1) throw new InvalidOperationException($"画布未收到单次正确点击。{Title(t.Handle)} steps={agent.Count} {string.Join(" / ", trace)}");
-        File.WriteAllText("vision-test.txt", $"ok=True primaryUnchanged={pos == Pointer()} blueHit=True outsideGuardTested={blocked} visualRounds={agent.VisualRounds}");
+        File.WriteAllText("vision-test.txt", $"ok=True primaryUnchanged={pos == Pointer()} blueHit=True outsideGuardTested={blocked} visualRounds={agent.VisualRounds} calls={agent.ModelCalls} observeMs={agent.ObserveMs} captureMs={agent.CaptureMs} modelMs={agent.ModelMs} totalMs={elapsed.ElapsedMilliseconds}");
     }
 
     // Send only labels from the local HTML fixture, excluding Edge's browser controls.
@@ -276,7 +260,7 @@ internal static partial class Acceptance
         {
             await FocusTest(t, ct);
             var pos = Pointer();
-            var agent = new Agent(new FormPlanner(), _ => { }, (_, _, _) => false);
+            var agent = new Agent(new FormPlanner(), _ => { });
             await agent.Run(t, "在测试文本中输入“你好 Windows 42”，然后点击“应用示例”", ct);
             await Task.Delay(400, ct);
             if (!Title(t.Handle).Contains(id + "-OK")) throw new InvalidOperationException("网页未确认收到正确输入和点击。");

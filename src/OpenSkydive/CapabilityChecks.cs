@@ -66,7 +66,7 @@ internal static partial class Acceptance
                     new Snapshot(screen.Bounds, [source with { Name = "编辑区", Role = "Edit", Editable = true }]), [], ct);
                 if (revisedPlan.Actions is not [{ Op: "type", Text: "B", Append: true }])
                     throw new Exception("Revision " + System.Text.Json.JsonSerializer.Serialize(revisedPlan));
-                var agent = new Agent(model, s => File.AppendAllText("capability-trace.txt",s+"\n"), (_, _, _) => false);
+                var agent = new Agent(model, s => File.AppendAllText("capability-trace.txt",s+"\n"));
                 await FocusTest(target, ct);
                 await agent.Run(target, CaptureGoal, ct, opened: options[1]);
                 if (clicks != 2 || agent.Count != 2 || timer.ElapsedMilliseconds is < 980 or > 1800)

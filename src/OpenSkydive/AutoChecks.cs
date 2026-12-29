@@ -78,16 +78,6 @@ internal static partial class Acceptance
             LegacyCheck.CheckState(0);
             try { LegacyCheck.CheckState(0x20000004); throw new InvalidOperationException("未识别受保护状态"); }
             catch (InvalidOperationException ex) when (ex.Message.Contains("检测到密码框")) { }
-            foreach (var label in new[] { "打开", "新建工作簿", "播放", "Open", "New" })
-                if (Agent.NeedsApproval("EXCEL", "打开", new Step("click"), label)) throw new InvalidOperationException("普通操作被误拦截");
-            foreach (var label in new[] { "删除", "覆盖已有文件", "确认付款", "发送", "Delete", "Overwrite" })
-                if (!Agent.NeedsApproval("EXCEL", "打开", new Step("click"), label)) throw new InvalidOperationException("高风险操作未拦截");
-            if (Agent.NeedsApproval("EXCEL", "新建", new Step("point"), "空白工作簿") ||
-                !Agent.NeedsApproval("Demo", "给联系人发第一个表情包", new Step("click"), "贴纸 1") ||
-                !Agent.NeedsApproval("Demo", "发给联系人", new Step("point"), "打开") ||
-                !Agent.NeedsApproval("EXCEL", "打开", new Step("point"), "") ||
-                !Agent.NeedsApproval("EXCEL", "删除文件", new Step("click"), "确定"))
-                throw new InvalidOperationException("坐标或确认按钮的风险判断有误");
             var canvas = new DrawingVisual();
             using (var dc = canvas.RenderOpen())
             {
@@ -106,14 +96,15 @@ internal static partial class Acceptance
             var panelImage = MockChatImage(popup: true);
             var toolbarImage = MockChatImage(true);
             var send = new Step("point", Text: "发送笑脸贴纸", Chat: "send", Recipient: "文件传输助手");
+            var request = DirectMessage.Parse(MessageGoal) ?? throw new InvalidOperationException("消息解析失败");
             if (DirectMessage.Parse("打开微信，然后对着文件传输助手发第一个表情包")?.To != "文件传输助手" ||
                 DirectMessage.Parse("不要给小蓝发个表情包") != null ||
-                Agent.NeedsApproval("Demo", MessageGoal, send, "") ||
-                Agent.NeedsApproval("Demo", MessageGoal, send with { Op = "click" }, "发送") ||
-                Agent.NeedsApproval("Demo", MessageGoal, send with { Op = "key", Key = "enter" }, "") ||
-                Agent.NeedsApproval("Demo", MessageGoal, send with { Chat = "navigate", Text = "定位会话" }, "") ||
-                !Agent.NeedsApproval("Demo", MessageGoal, send, "确认付款") ||
-                !Agent.NeedsApproval("Demo", MessageGoal, send with { Text = "删除文件" }, ""))
+                !Agent.WithinMessage(request, send, "") ||
+                !Agent.WithinMessage(request, send with { Op = "click" }, "发送") ||
+                !Agent.WithinMessage(request, send with { Op = "key", Key = "enter" }, "") ||
+                !Agent.WithinMessage(request, send with { Chat = "navigate", Text = "定位会话" }, "") ||
+                Agent.WithinMessage(request, send, "确认付款") ||
+                Agent.WithinMessage(request, send with { Text = "删除文件" }, ""))
                 throw new InvalidOperationException("消息授权范围错误");
             var target = new Target(0, 0, "TestCanvas", "测试窗口");
             var control = new ControlRef(1, "Button", "帮助", new Box(10, 10, 60, 40), AutomationElement.RootElement, false, false);
@@ -125,7 +116,7 @@ internal static partial class Acceptance
                 const string goal = "点击当前窗口蓝色矩形的中心";
                 var model = Live();
                 var route = await model.Decide(goal, ct);
-                if (route is not { Mode: "operate", App: "current" }) throw new InvalidOperationException("未选择当前窗口");
+                if (route is not { Mode: "operate", App: "current", Visual: true }) throw new InvalidOperationException("未选择当前窗口首轮视觉 " + route);
                 var first = await model.Next(goal, target, view, [], ct);
                 if (!first.NeedVision || first.Actions is { Length: > 0 }) throw new InvalidOperationException("控件不足时模型未请求看图");
                 var visual = await model.Next(goal, target, view with { Image = image }, [], ct);
@@ -146,7 +137,7 @@ internal static partial class Acceptance
                     throw new InvalidOperationException("模拟工具栏定位失败 " + System.Text.Json.JsonSerializer.Serialize(picker));
                 var reply = await model.Next(MessageGoal, target, new Snapshot(new Box(0, 0, 800, 500), [], chatImage), [], ct);
                 if (reply.Actions is not [{ Op: "point", Chat: "send", Recipient: "文件传输助手", X: > 50 and < 325, Y: > 460 and < 860 } step] ||
-                    Agent.NeedsApproval("Demo", MessageGoal, step, ""))
+                    !Agent.WithinMessage(request, step, ""))
                     throw new InvalidOperationException("模拟会话贴纸规划失败 " + System.Text.Json.JsonSerializer.Serialize(reply));
                 var panel = new Snapshot(new Box(120, 85, 920, 585), [], panelImage)
                     { InPopup = true, PopupRecipient = icon.Recipient };
@@ -154,7 +145,7 @@ internal static partial class Acceptance
                 if (pick.Actions is not [{ Op: "point", Chat: "send", Recipient: "文件传输助手", X: > 50 and < 325, Y: > 460 and < 860 }])
                     throw new InvalidOperationException("独立弹窗选择失败 " + System.Text.Json.JsonSerializer.Serialize(pick));
             }).GetAwaiter().GetResult();
-            File.WriteAllText("routing-test.txt", "ok=True current=True requestedVision=True bluePoint=True directControl=True riskChecks=True scopedSend=True smallIcon=True panelWithoutTitle=True");
+            File.WriteAllText("routing-test.txt", "ok=True current=True visualFirst=True requestedVision=True bluePoint=True directControl=True messageScope=True scopedSend=True smallIcon=True panelWithoutTitle=True");
             return 0;
         }
         catch (Exception ex) { File.WriteAllText("routing-test.txt", ex.Message); return 1; }
@@ -205,7 +196,7 @@ internal static partial class Acceptance
         await Task.Delay(120, ct);
         File.WriteAllText("auto-trace.txt", "foreground matched\n");
         var probe = new ObserveProbe();
-        var agent = new Agent(probe, status => File.AppendAllText("auto-trace.txt", status + "\n"), (_, _, _) => false, autoVision: true);
+        var agent = new Agent(probe, status => File.AppendAllText("auto-trace.txt", status + "\n"), autoVision: true);
         await agent.Run(t, "输入 ABC 并确认输入", ct);
         var label = await Task.Run(() => AutomationElement.FromHandle(t.Handle).FindFirst(TreeScope.Descendants,
             new PropertyCondition(AutomationElement.AutomationIdProperty, "Result")).Current.Name, ct);
@@ -215,7 +206,7 @@ internal static partial class Acceptance
         File.AppendAllText("auto-trace.txt", "checking controls-only mode\n");
         try
         {
-            await new Agent(off, _ => { }, (_, _, _) => false).Run(t, "查看", ct);
+            await new Agent(off, _ => { }).Run(t, "查看", ct);
             throw new InvalidOperationException("设置未阻止截图");
         }
         catch (InvalidOperationException ex) when (ex.Message.Contains("已关闭自动视觉") && off.Calls == 1) { }
@@ -227,7 +218,7 @@ internal static partial class Acceptance
             password.Show();
             var target = new Target(new WindowInteropHelper(password).Handle, Environment.ProcessId, "OpenSkydive.Win", "密码框测试");
             await FocusTest(target, ct);
-            var blocked = new Agent(new ObserveProbe(true), _ => { }, (_, _, _) => false, true)
+            var blocked = new Agent(new ObserveProbe(true), _ => { }, true)
             {
                 Controls = new ControlReader { Inspect = (_, _) => throw new TimeoutException() }
             };
@@ -243,6 +234,7 @@ internal static partial class Acceptance
         File.WriteAllText("auto-test.txt", "ok=True windowMatch=True activated=True controlsFirst=True visualRounds=1 resumedControls=True noReplay=True optOut=True passwordBlocked=True ownedPopup=True lateOwner=True existingBlocked=True siblingBlocked=True timeoutFallback=True lateClickBlocked=True inFlightNotRetried=True");
     }
 
+    sealed class ObservationComplete : Exception;
     sealed class ImageProbe : IPlanner
     {
         public int Calls;
@@ -251,16 +243,16 @@ internal static partial class Acceptance
             if (snapshot.Image == null || snapshot.Items.Any(c => !c.Focused || !c.Editable))
                 throw new InvalidOperationException("慢控件结果混入画面");
             Calls++;
-            return Task.FromResult(Calls == 1 ? new Plan([new Step("wait")], false) :
-                new Plan([new Step("point", X: 500, Y: 500)], true));
+            if (Calls == 2) throw new ObservationComplete();
+            return Task.FromResult(new Plan([new Step("wait")], false));
         }
     }
 
     static async Task CheckTimeouts(Target target, CancellationToken ct)
     {
-        int scans = 0, approvals = 0, dispatched = 0;
+        int scans = 0, dispatched = 0;
         var probe = new ImageProbe();
-        var slow = new Agent(probe, _ => { }, (_, _, _) => { approvals++; return false; }, true)
+        var slow = new Agent(probe, _ => { }, true)
         {
             Controls = new ControlReader
             {
@@ -273,11 +265,9 @@ internal static partial class Acceptance
                 }
             }
         };
-        try { await slow.Run(target, "检查画面", ct); throw new InvalidOperationException("缺少落点确认"); }
-        catch (InvalidOperationException ex) when (ex.Message.Contains("未获确认") && probe.Calls == 2 &&
-            scans == 1 && approvals == 1 && slow.VisualRounds == 2 && slow.Count == 0)
-        { }
-        var off = new Agent(probe, _ => { }, (_, _, _) => false)
+        try { await slow.Run(target, "检查画面", ct); throw new InvalidOperationException("未重新读取画面"); }
+        catch (ObservationComplete) when (probe.Calls == 2 && scans == 1 && slow.VisualRounds == 2 && slow.Count == 0) { }
+        var off = new Agent(probe, _ => { })
         {
             Controls = new ControlReader { Inspect = (_, _) => throw new TimeoutException() }
         };
@@ -340,7 +330,7 @@ internal static partial class Acceptance
             root.Show();
             var t = new Target(new WindowInteropHelper(root).Handle, Environment.ProcessId, "OpenSkydive.Win", root.Title);
             await FocusTest(t, ct);
-            var agent = new Agent(new PopupProbe(), msg => File.AppendAllText("auto-trace.txt", msg + "\n"), (_, _, _) => false);
+            var agent = new Agent(new PopupProbe(), msg => File.AppendAllText("auto-trace.txt", msg + "\n"));
             await agent.Run(t, "查看选项", ct);
             if (!done || agent.Count != 3 || agent.ActiveTarget != t) throw new InvalidOperationException("未回到原窗口");
             var tracker = new PopupTracker();

@@ -1,4 +1,3 @@
-using System.IO;
 using System.Windows.Media;
 using System.Windows.Media.Imaging;
 
@@ -8,8 +7,10 @@ namespace OpenSkydive;
 // Compare downsampled frames locally while the planner is working, without a queue.
 internal static class FrameWatch
 {
-    const int Size = 128;
-    sealed record Sample(int Width, int Height, byte[] Pixels)
+    // Use the same pre-JPEG source and scale for both observations. At 384px
+    // a sidebar icon and neighbouring rows no longer share a large hit area.
+    const int Size = 384;
+    internal sealed record Sample(int Width, int Height, byte[] Pixels)
     {
         public static Sample From(BitmapSource src)
         {
@@ -23,7 +24,7 @@ internal static class FrameWatch
         public bool Differs(Sample other, Step? point)
         {
             if (Width != other.Width || Height != other.Height) return true;
-            int x = (Width-1)*(point?.X ?? 0)/1000, y = (Height-1)*(point?.Y ?? 0)/1000;
+            int x = ((Width-1)*(point?.X ?? 0)+500)/1000, y = ((Height-1)*(point?.Y ?? 0)+500)/1000;
             int delta = 0, count = 0;
             int r = point == null ? Size : 5;
             for (int row = Math.Max(0,y-r); row <= Math.Min(Height-1,y+r); row++)
@@ -37,11 +38,8 @@ internal static class FrameWatch
             return delta > count * (point == null ? .16 : .12);
         }
     }
-    static Sample Reference(Snapshot view)
-    {
-        using var stream = new MemoryStream(Convert.FromBase64String(view.Image!));
-        return Sample.From(BitmapFrame.Create(stream,BitmapCreateOptions.None,BitmapCacheOption.OnLoad));
-    }
+    static Sample Reference(Snapshot view) => view.LocalFrame ??
+        throw new InvalidOperationException("缺少本机画面，未执行坐标操作。");
     internal static bool Changed(Target t, Snapshot view, Step point, CancellationToken ct) =>
         Reference(view).Differs(Sample.From(WindowImage.Frame(t,view.Bounds,Size,ct)),point);
 

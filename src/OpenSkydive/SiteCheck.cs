@@ -59,7 +59,7 @@ internal static partial class Acceptance
             await site.WaitReady(t, ct);
             await Task.Delay(2400, ct);
             var check = new SearchCheck(site);
-            var agent = new Agent(check, _ => { }, (message, point, token) => false);
+            var agent = new Agent(check, _ => { });
             var pos = Pointer();
             await agent.Run(t, "搜索" + Term, ct, site);
             if (!check.Found || agent.Count != 1) throw new InvalidOperationException("未验证搜索结果。");

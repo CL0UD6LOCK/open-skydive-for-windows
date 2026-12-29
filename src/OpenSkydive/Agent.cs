@@ -4,7 +4,7 @@ using static OpenSkydive.Native;
 
 namespace OpenSkydive;
 
-internal sealed class Agent(IPlanner planner, Action<string> status, Func<string, Pt?, CancellationToken, bool> approve, bool autoVision = false, Func<string, CancellationToken, Task<Target>>? resolve = null)
+internal sealed class Agent(IPlanner planner, Action<string> status, bool autoVision = false, Func<string, CancellationToken, Task<Target>>? resolve = null)
 {
     static readonly Regex Sensitive = new("发送|发布|提交|删除|清空|移除|覆盖|替换|确认订单|付款|支付|购买|下单|登录|授权|安装|上传|共享|转账|保存|注销|退出|关闭|格式化|启用宏|启用内容|运行脚本|永久|取消订阅|\\b(send|post|submit|delete|discard|pay|buy|purchase|upload|publish|sign in|install|save|remove|erase|share|close|reset|overwrite|replace|enable content|run script)\\b",
         RegexOptions.IgnoreCase | RegexOptions.CultureInvariant);
@@ -14,10 +14,22 @@ internal sealed class Agent(IPlanner planner, Action<string> status, Func<string
     internal List<string> Dispatched { get; } = [];
     internal Action<Pt>? Avoid { get; init; }
     internal bool SystemDrag { get; init; }
+    internal bool VisualFirst { get; set; }
     internal int VisualRounds { get; private set; }
+    internal int ModelCalls { get; private set; }
+    internal long ObserveMs { get; private set; }
+    internal long CaptureMs { get; private set; }
+    internal long ModelMs { get; private set; }
+
+    async Task<Plan> PlanNext(string goal, Target target, Snapshot view, List<string> history, CancellationToken ct)
+    {
+        var start = Environment.TickCount64;
+        ModelCalls++;
+        try { return await planner.Next(goal, target, view, history, ct); }
+        finally { ModelMs += Environment.TickCount64 - start; }
+    }
     readonly PopupTracker popups = new();
     internal ControlReader Controls { get; init; } = new();
-    public bool Confirming { get; private set; }
     public bool Switching { get; private set; }
     public Target? ActiveTarget { get; private set; }
     public Target? NewCalculator { get; private set; }
@@ -69,32 +81,14 @@ internal sealed class Agent(IPlanner planner, Action<string> status, Func<string
     sealed class InvalidPlanException() : InvalidOperationException("重新规划后仍无法执行该动作，已停在当前界面。");
     static bool Keypad(Step s) => s.Op == "key" && s.Key?.StartsWith("numpad", StringComparison.OrdinalIgnoreCase) == true;
 
-    internal static bool NeedsApproval(string process, string goal, Step s, string label)
+    // A message request does not authorize unrelated side effects.
+    internal static bool WithinMessage(DirectMessage message, Step step, string label)
     {
-        if (DirectMessage.Parse(goal) is { } message && message.Allows(s, label))
-        {
-            if (s.Op == "key") return false;
-            var description = s.Op == "point" ? label + " " + s.Text : label;
-            if (s.Chat == "send") description = Regex.Replace(description, @"发送|\bsend\b", "", RegexOptions.IgnoreCase);
-            if (Sensitive.IsMatch(description)) return true;
-            return false;
-        }
-        bool editor = process.Equals("Notepad", StringComparison.OrdinalIgnoreCase);
-        bool search = Regex.IsMatch(goal, "搜|查找|检索|search", RegexOptions.IgnoreCase) &&
-                      Regex.IsMatch(label, "搜|查找|检索|search", RegexOptions.IgnoreCase);
-        return s.Op switch
-        {
-            "search" => !search || Sensitive.IsMatch(label),
-            "click" => Sensitive.IsMatch(label) || SendIntent.IsMatch(goal) ||
-                (Regex.IsMatch(label, @"^(确定|确认|是|允许|OK|yes|allow|confirm)$", RegexOptions.IgnoreCase) && Sensitive.IsMatch(goal)),
-            "point" => SendIntent.IsMatch(goal) || !Regex.IsMatch(label, @"^(打开|新建|新建空白工作簿|空白工作簿|播放|暂停|展开|搜索|open|new|blank workbook|play|pause|search)$", RegexOptions.IgnoreCase),
-            "key" => s.Key.ToLowerInvariant() is "ctrl+s" or "ctrl+z" or "backspace" ||
-                     (SendIntent.IsMatch(goal) && s.Key.ToLowerInvariant() is "enter" or "space") ||
-                     (s.Key.Equals("ctrl+a", StringComparison.OrdinalIgnoreCase) && !search) ||
-                     (s.Key.Equals("enter", StringComparison.OrdinalIgnoreCase) && !editor && !search),
-            "type" => !editor && (s.Text.Contains('\n') || s.Text.Contains('\r')),
-            _ => false
-        };
+        if (!message.Allows(step, label)) return false;
+        if (step.Op == "key") return true;
+        var description = step.Op == "point" ? label + " " + step.Text : label;
+        if (step.Chat == "send") description = Regex.Replace(description, @"发送|\bsend\b", "", RegexOptions.IgnoreCase);
+        return !Sensitive.IsMatch(description);
     }
     static async Task<T> Read<T>(Func<T> task, CancellationToken ct) => await Task.Run(task, ct).WaitAsync(TimeSpan.FromSeconds(5), ct);
     internal static async Task SendText(Target target, ControlRef item, string text, CancellationToken ct, Action<int>? sent = null)
@@ -240,28 +234,12 @@ internal sealed class Agent(IPlanner planner, Action<string> status, Func<string
         }
         if (s.Button != null && !string.IsNullOrEmpty(button) && s.Button.Name != button)
             throw new TargetUnavailableException("目标按钮上方存在其他控件，未点击。");
-        var riskLabel = s.Op == "key" ? view.Items.FirstOrDefault(i => i.Focused && i.Editable)?.Name ?? "" : s.Button?.Name ?? button ?? label;
-        if (s.Op is "point" or "click" && DirectMessage.IsSendLabel(riskLabel) &&
-            DirectMessage.Parse(goal) != null && s.Chat != "send")
-            throw new InvalidOperationException("落点是发送按钮，但本步只应导航或编辑，已停止。");
-        if (NeedsApproval(target.Process, goal, action, riskLabel))
-        {
-            if (s.Op is not ("point" or "click")) pointer.Hide();
-            Confirming = true;
-            try
-            {
-                status("等待确认");
-                var prompt = SendIntent.IsMatch(goal) ? "可能直接发送，请核对接收方和内容。\n" + msg : msg;
-                if (!approve(prompt, s.Op == "point" ? point : null, ct)) throw new InvalidOperationException("未获确认，已停止 · " + msg);
-                await target.Activate(ct);
-            }
-            finally { Confirming = false; }
-            target.Guard(ct);
-            if (Bounds(target.Handle) != view.Bounds) throw new InvalidOperationException("确认期间窗口已移动。");
-        }
+        if (s.Op is "click" or "point" or "key" && DirectMessage.Parse(goal) is { } message &&
+            !WithinMessage(message, s, s.Button?.Name ?? button ?? label))
+            throw new InvalidOperationException("该动作与本次消息指令不符，未执行。");
         popups.CheckParents(target);
         status($"{Count + 1}  ·  {msg}");
-        Progress = $" 正在尝试「{msg}」，结果未核实，请勿重复。";
+        void Attempted() => Progress = $" 已开始执行「{msg}」，结果未核实，请勿重复。";
         if (s.Op == "point")
         {
             await PointerWindow.DispatchOnce(target, commit =>
@@ -269,7 +247,7 @@ internal sealed class Agent(IPlanner planner, Action<string> status, Func<string
                 if (FrameWatch.Changed(target, view, s, ct))
                     throw new TargetUnavailableException("落点附近画面已变化，未执行点击。");
                 s.Button?.Recheck();
-                WindowImage.Click(target, view.Bounds, point, ct, button, commit);
+                WindowImage.Click(target, view.Bounds, point, ct, button, commit, Attempted);
             }, TimeSpan.FromSeconds(5), ct);
         }
         else if (control != null)
@@ -277,7 +255,7 @@ internal sealed class Agent(IPlanner planner, Action<string> status, Func<string
             if (browser != null) await Read(() => { browser.Check(target, view, control); return true; }, ct);
             // A visual click can focus an editor with unreliable hit testing.
             if (hasFocus) await Read(() => Desktop.CheckKeyboard(target, control, ct), ct);
-            else await pointer.Click(target, control, ct, point);
+            else await pointer.Click(target, control, ct, point, Attempted);
             if (s.Op == "type")
             {
                 await Write(target, control, s, id, ct);
@@ -315,7 +293,10 @@ internal sealed class Agent(IPlanner planner, Action<string> status, Func<string
     static string Signature(Snapshot view) => string.Join("|", view.Items.Select(x => $"{x.Role}:{x.Name}:{x.Link}:{x.Rect.Center}:{x.Focused}"));
     async Task<Snapshot> Observe(Target t, Browser? browser, bool media, Snapshot? last, bool expectChange, CancellationToken ct)
     {
-        var until = Environment.TickCount64 + (expectChange ? 3500 : 1800);
+        // The desktop already waited for the click and any popup handoff.
+        // Don't poll an unchanged accessibility tree for seconds on a painted UI.
+        var fastDesktop = browser == null && autoVision;
+        var until = Environment.TickCount64 + (expectChange ? fastDesktop ? 280 : 3500 : 1800);
         Snapshot? current = null;
         while (true)
         {
@@ -332,7 +313,7 @@ internal sealed class Agent(IPlanner planner, Action<string> status, Func<string
             }
             catch (System.Windows.Automation.ElementNotAvailableException) { current = null; }
             if (Environment.TickCount64 >= until) break;
-            await Task.Delay(210, ct);
+            await Task.Delay(fastDesktop ? 90 : 210, ct);
         }
         if (current == null) throw new InvalidOperationException("目标页面尚未就绪，已停止。");
         if (media && browser != null && current.Page?.Clock is { } tick)
@@ -373,7 +354,7 @@ internal sealed class Agent(IPlanner planner, Action<string> status, Func<string
         var firstBrowser = browser;
         Snapshot? last = null;
         bool expectChange = false;
-        bool needImage = false;
+        bool needImage = autoVision && browser == null && VisualFirst;
         List<ControlRef> failed = [];
         Step? lastPoint = null;
         bool repairing = false;
@@ -401,13 +382,15 @@ internal sealed class Agent(IPlanner planner, Action<string> status, Func<string
                 pointer.Hide();
                 status($"第 {round + 1} 轮 · 观察 {target.Process}");
                 popups.CheckParents(target);
+                var observedAt = Environment.TickCount64;
                 var view = await Observe(target, browser, media, last, expectChange && !needImage && lastPoint == null, ct);
+                ObserveMs += Environment.TickCount64 - observedAt;
                 if (popups.InPopup) view = view with { InPopup = true, PopupRecipient = popups.Recipient };
                 target.Guard(ct);
                 if (last != null && expectChange)
                 {
                     bool changed = last.Location != view.Location || Signature(last) != Signature(view);
-                    if (!changed && lastPoint != null)
+                    if (!changed && (lastPoint != null || browser == null && autoVision && previousAction?.StartsWith("click:") == true))
                     {
                         needImage = true;
                         history.Add("控件列表未变，自绘画面可能已更新。请根据新图继续，不重复点按。");
@@ -418,11 +401,13 @@ internal sealed class Agent(IPlanner planner, Action<string> status, Func<string
                 expectChange = false;
                 status($"第 {round + 1} 轮 · DeepSeek 规划下一步");
                 Plan plan;
-                if (needImage || view.Items.Count == 0 || Controls.UsesImages(target))
+                if (needImage || view.Items.Count == 0 || Controls.UsesImages(target) ||
+                    autoVision && browser == null && view.Items.All(i => !i.Editable &&
+                        (string.IsNullOrWhiteSpace(i.Name) || i.Role is "Custom" or "Pane" or "Image")))
                     plan = new Plan([], false, NeedVision: true);
                 else if (calculation is { Tail.Length: 0 } && result != null && !DidWrite && view.Items.Count(i => i.Editable) == 1)
                     plan = new Plan([new Step("type", view.Items.Single(i => i.Editable).Id, result, Append: calculation.Append)], true);
-                else plan = await planner.Next(goal, target, view, history, ct);
+                else plan = await PlanNext(goal, target, view, history, ct);
                 needImage = false;
                 target.Guard(ct);
                 if (plan.NeedVision || plan.Actions is [{ Op: "point" or "drag" }] || plan.Actions is [var hotkey] && Keypad(hotkey) ||
@@ -430,7 +415,9 @@ internal sealed class Agent(IPlanner planner, Action<string> status, Func<string
                 {
                     if (plan.NeedVision && plan.Actions is { Length: > 0 })
                         throw new InvalidOperationException("看图请求不能同时执行操作。");
+                    var captureAt = Environment.TickCount64;
                     last = await WithImage(target, browser, view, media, ct, detail);
+                    CaptureMs += Environment.TickCount64 - captureAt;
                     view = last.WithoutFailed(failed);
                     var unchanged = beforeGesture != null && view.Image == beforeGesture;
                     const string noEffect = "操作后画面未变化，未确认效果。";
@@ -443,7 +430,8 @@ internal sealed class Agent(IPlanner planner, Action<string> status, Func<string
                         status("画面未变化，正在检查其他操作方式");
                     }
                     beforeGesture = null;
-                    var planned = planner.Next(goal, target, view, history, ct);
+                    status($"第 {round + 1} 轮 · DeepSeek 正在识别画面");
+                    var planned = PlanNext(goal, target, view, history, ct);
                     var changed = await FrameWatch.Monitor(target, view, planned, ct);
                     plan = await planned;
                     if (unchanged && (plan.Actions is not [var alternate] || alternate == null ||
@@ -523,8 +511,8 @@ internal sealed class Agent(IPlanner planner, Action<string> status, Func<string
                 {
                     if (++stalls > 3) throw new InvalidOperationException("连续等待后界面仍未就绪，请检查前台窗口。");
                     history.Add("已等待加载。");
-                    needImage = failed.Count > 0 || lastPoint != null;
-                    await Task.Delay(950, ct);
+                    needImage = failed.Count > 0 || lastPoint != null || view.Image != null;
+                    await Task.Delay(browser != null ? 950 : Math.Min(900, 260 * stalls), ct);
                     continue;
                 }
                 if (plan.Actions is [{ Op: "switch" } change])
@@ -596,7 +584,7 @@ internal sealed class Agent(IPlanner planner, Action<string> status, Func<string
                         var button = view.Get(action.Id);
                         if (browser != null || message != null || Count > 30 ||
                             TimedControl.Seconds(goal) is not int seconds ||
-                            NeedsApproval(target.Process, goal, action with { Op = "click" }, button.Name) ||
+                            Sensitive.IsMatch(button.Name) || SendIntent.IsMatch(goal) ||
                             Regex.IsMatch(button.Name, "直播|推流|广播|stream|broadcast", RegexOptions.IgnoreCase))
                             throw new InvalidOperationException("无法核实此定时操作，未启动。");
                         if (timedCompleted)
@@ -666,6 +654,7 @@ internal sealed class Agent(IPlanner planner, Action<string> status, Func<string
                     }
                     catch (TargetUnavailableException ex) when (++stalls <= 2)
                     {
+                        Progress = "";
                         if (ex is BeforeClickTimeout && !autoVision)
                             throw new InvalidOperationException(ex.Message + "自动视觉已关闭，未发送截图。");
                         if (autoVision && action.Op is "click" or "type" or "search")
@@ -685,7 +674,7 @@ internal sealed class Agent(IPlanner planner, Action<string> status, Func<string
                     lastPoint = action.Op == "point" ? action : null;
                     failed.Clear();
                     stalls = 0;
-                    await Task.Delay(110, ct);
+                    if (browser != null || action.Op is not ("point" or "click")) await Task.Delay(110, ct);
                     if (Keypad(action))
                     {
                         beforeGesture = view.Image;
@@ -709,7 +698,8 @@ internal sealed class Agent(IPlanner planner, Action<string> status, Func<string
                     return;
                 }
                 // A window handoff already waited for stable bounds and focus.
-                if (last != null && (lastPoint == null || browser != null)) await Task.Delay(expectChange ? 520 : 200, ct);
+                if (browser != null && last != null) await Task.Delay(expectChange ? 520 : 200, ct);
+                else if (last != null && !expectChange) await Task.Delay(90, ct);
             }
             throw new InvalidOperationException("达到 12 轮上限，已停止。");
         }

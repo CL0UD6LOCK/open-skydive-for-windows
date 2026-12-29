@@ -110,7 +110,7 @@ internal static partial class Acceptance
         var sticker = new Button { Content = "笑脸贴纸", Height = 65 };
         panel.Children.Add(header);
         panel.Children.Add(show);
-        int opens = 0, sends = 0, prompts = 0;
+        int opens = 0, sends = 0;
         var window = new Window { Content = panel, Width = 490, Height = 320, Title = "本地模拟会话", WindowStartupLocation = WindowStartupLocation.CenterScreen };
         var popup = new Window { Content = sticker, Width = 280, Height = 160, WindowStyle = WindowStyle.None, ShowInTaskbar = false, WindowStartupLocation = WindowStartupLocation.CenterOwner };
         show.Click += (_, _) => { opens++; popup.Owner = window; popup.Show(); };
@@ -126,17 +126,16 @@ internal static partial class Acceptance
                 var ct = timeout.Token;
                 var target = new Target(new WindowInteropHelper(window).Handle, Environment.ProcessId, "Demo", window.Title);
                 await FocusTest(target, ct);
-                bool Reject(string _, Pt? p, CancellationToken token) { prompts++; return false; }
-                var wrong = new Agent(new MessageProbe(true), _ => { }, Reject, true);
+                var wrong = new Agent(new MessageProbe(true), _ => { }, true);
                 try { await wrong.Run(target, MessageGoal, ct); throw new Exception("错误收件人未被拦截"); }
                 catch (InvalidOperationException ex) when (ex.Message.Contains("收件人「文件传输助手」不一致") &&
                     opens == 0 && sends == 0) { }
-                var live = new Agent(new MessageProbe(false), _ => { }, Reject, true);
+                var live = new Agent(new MessageProbe(false), _ => { }, true);
                 await live.Run(target, MessageGoal, ct);
                 await Task.Delay(200, ct);
-                if (opens != 1 || sends != 1 || prompts != 0 || live.VisualRounds != 2 || live.Count != 2)
-                    throw new Exception($"opens={opens} sends={sends} prompts={prompts} frames={live.VisualRounds}");
-                File.WriteAllText("message-test.txt", "ok=True recipientParsing=True prompts=0 localHits=1 mismatchBlocked=True detailRetry=True separatePopup=True");
+                if (opens != 1 || sends != 1 || live.VisualRounds != 2 || live.Count != 2)
+                    throw new Exception($"opens={opens} sends={sends} frames={live.VisualRounds}");
+                File.WriteAllText("message-test.txt", "ok=True recipientParsing=True direct=True localHits=1 mismatchBlocked=True detailRetry=True separatePopup=True");
                 app.Shutdown(0);
             }
             catch (Exception ex) { File.WriteAllText("message-test.txt", ex.Message); app.Shutdown(1); }

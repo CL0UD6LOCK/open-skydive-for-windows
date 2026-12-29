@@ -176,7 +176,8 @@ internal sealed class Browser(Uri origin)
         var page = new PageInfo(address.IsFile ? "local" : address.Host, address.IsFile ? Path.GetFileName(address.LocalPath) :
             address.AbsolutePath[..Math.Min(100, address.AbsolutePath.Length)], title[..Math.Min(title.Length, 100)], media ? ReadClock(doc) : null);
         var view = Desktop.Scan(t, ct, vision, true, doc);
-        return view with { Page = page, Location = address, Image = vision ? WindowImage.Capture(t, view.Bounds, ct) : null };
+        view = view with { Page = page, Location = address };
+        return vision ? WindowImage.Capture(t, view, ct) : view;
     }
     internal void Check(Target target, Snapshot view, ControlRef? item)
     {

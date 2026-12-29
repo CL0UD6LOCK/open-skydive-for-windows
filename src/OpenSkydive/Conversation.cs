@@ -9,7 +9,7 @@ namespace OpenSkydive;
 public partial class MainWindow
 {
     readonly List<Turn> turns = [];
-    Target? previous, currentTask;
+    Target? previous;
     (nint Handle, int Pid) foregroundId;
     internal Target? TestBrowser { get; private set; }
     Browser? previousBrowser;

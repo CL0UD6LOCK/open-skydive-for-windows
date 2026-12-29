@@ -36,17 +36,18 @@ internal static class WindowImage
     }
 
     // Never fall back to copying the screen: other windows may overlap the target.
-    internal static string Capture(Target t, Box b, CancellationToken ct, bool detail = false)
+    internal static Snapshot Capture(Target t, Snapshot view, CancellationToken ct, bool detail = false)
     {
-        var src = Frame(t, b, detail ? 1920 : 1280, ct);
-        var encoder = new JpegBitmapEncoder { QualityLevel = detail ? 95 : 86 };
+        FrameWatch.Sample? baseline = null;
+        var src = Frame(t, view.Bounds, detail ? 1920 : 1280, ct, raw => baseline = FrameWatch.Sample.From(raw));
+        var encoder = new JpegBitmapEncoder { QualityLevel = detail ? 95 : 80 };
         encoder.Frames.Add(BitmapFrame.Create(src));
         using var stream = new MemoryStream();
         encoder.Save(stream);
         t.Guard(ct);
-        return Convert.ToBase64String(stream.GetBuffer(), 0, (int)stream.Length);
+        return view with { Image = Convert.ToBase64String(stream.GetBuffer(), 0, (int)stream.Length), LocalFrame = baseline };
     }
-    internal static BitmapSource Frame(Target t, Box b, int size, CancellationToken ct)
+    internal static BitmapSource Frame(Target t, Box b, int size, CancellationToken ct, Action<BitmapSource>? sample = null)
     {
         t.Guard(ct);
         if (b.Width < 16 || b.Height < 16 || (long)b.Width * b.Height > 20000000 || Bounds(t.Handle) != b)
@@ -65,6 +66,7 @@ internal static class WindowImage
             t.Guard(ct);
             BitmapSource src = Imaging.CreateBitmapSourceFromHBitmap(bmp, 0, Int32Rect.Empty, BitmapSizeOptions.FromEmptyOptions());
             src = new FormatConvertedBitmap(src, PixelFormats.Bgr24, null, 0);
+            sample?.Invoke(src);
             double scale = (double)size / Math.Max(b.Width, b.Height);
             if (scale < 1) src = new TransformedBitmap(src, new ScaleTransform(scale, scale));
             var data = new byte[src.PixelWidth * src.PixelHeight * 3];
@@ -221,7 +223,7 @@ internal static class WindowImage
         }
     }
 
-    internal static void Click(Target t, Box bounds, Pt p, CancellationToken ct, string? expectedButton = null, Action? commit = null)
+    internal static void Click(Target t, Box bounds, Pt p, CancellationToken ct, string? expectedButton = null, Action? commit = null, Action? attempted = null)
     {
         var label = Desktop.CheckPixel(t, p, ct);
         if (expectedButton != null && label != expectedButton)
@@ -242,7 +244,10 @@ internal static class WindowImage
         if (WindowFromPoint(p) != h || GetAncestor(h, 2) != t.Handle || Bounds(t.Handle) != bounds)
             throw new InvalidOperationException("落点发生变化，已停止。");
         CheckMouseSource(h);
-        if (!PostMessageW(h, 0x201, 1, packed) || !PostMessageW(h, 0x202, 0, packed))
+        if (!PostMessageW(h, 0x201, 1, packed))
+            throw new InvalidOperationException("目标拒绝鼠标按下消息，未点击。");
+        attempted?.Invoke();
+        if (!PostMessageW(h, 0x202, 0, packed))
             throw new InvalidOperationException("目标拒绝鼠标消息，请检查窗口。");
     }
 }

@@ -28,7 +28,7 @@ public partial class PointerWindow : Window
     internal async Task Move(Pt to, Box bounds, CancellationToken ct)
     {
         var start = last ?? new Pt(bounds.Left + Math.Min(70, bounds.Width / 4), bounds.Top + 60);
-        var duration = Math.Clamp(95 + Math.Sqrt(Math.Pow(to.X - start.X, 2) + Math.Pow(to.Y - start.Y, 2)) * 0.22, 130, 370);
+        var duration = Math.Clamp(60 + double.Hypot(to.X - start.X, to.Y - start.Y) * 0.12, 85, 215);
         var clock = Stopwatch.StartNew();
         while (clock.ElapsedMilliseconds < duration)
         {
@@ -38,10 +38,10 @@ public partial class PointerWindow : Window
             await Task.Delay(12, ct);
         }
         Place(to);
-        await Task.Delay(45, ct);
+        await Task.Delay(20, ct);
         Place(to);
     }
-    internal async Task Click(Target target, ControlRef control, CancellationToken ct, Pt? verifiedPoint = null)
+    internal async Task Click(Target target, ControlRef control, CancellationToken ct, Pt? verifiedPoint = null, Action? attempted = null)
     {
         var p = verifiedPoint ?? control.Rect.Center;
         target.Guard(ct);
@@ -49,7 +49,7 @@ public partial class PointerWindow : Window
         Pulse.Visibility = Visibility.Visible;
         try
         {
-            await DispatchOnce(target, commit => Desktop.ActAt(target, control, p, commit, ct), TimeSpan.FromSeconds(3), ct);
+            await DispatchOnce(target, commit => Desktop.ActAt(target, control, p, () => { commit(); attempted?.Invoke(); }, ct), TimeSpan.FromSeconds(3), ct);
             await Task.Delay(120, ct);
             if (control.Editable)
             {

@@ -197,13 +197,6 @@ public partial class MainWindow : Window
     }
     // Acceptance tests supply their own synthetic target. Interactive runs always resolve it.
     internal void SelectTarget(Target t) => fixtureTarget = t;
-    bool Approve(string action, Native.Pt? point, CancellationToken ct)
-    {
-        var dialog = new Confirmation(currentTask!.Title, action, point);
-        if (point is { } p && WindowImage.IsWpf(Native.WindowFromPoint(p)))
-            dialog.PlaceOver(Native.Bounds(currentTask.Handle));
-        return dialog.Ask(ct);
-    }
     async void Run_Click(object s, RoutedEventArgs e)
     {
         if (!Busy) { await Start(); return; }
@@ -256,17 +249,14 @@ public partial class MainWindow : Window
         async Task<Target> Switch(string name, CancellationToken ct)
         {
             var app = WorkspaceApps.Requested(name, goal);
-            var next = await Resolve(app, goal, ct);
-            currentTask = next;
-            return next;
+            return await Resolve(app, goal, ct);
         }
-        var agent = new Agent(testPlanner ?? model, Status, Approve, vision, Switch)
+        var agent = new Agent(testPlanner ?? model, Status, vision, Switch)
             { Avoid = Avoid, SystemDrag = UseSystemMouse.IsChecked == true };
         var monitor = new DispatcherTimer { Interval = TimeSpan.FromMilliseconds(50) };
         monitor.Tick += (_, _) =>
         {
-            if (agent.ActiveTarget != null) currentTask = agent.ActiveTarget;
-            if (!agent.Confirming && !agent.Switching && !cts.IsCancellationRequested && (agent.ActiveTarget ?? target)?.Active == false)
+            if (!agent.Switching && !cts.IsCancellationRequested && (agent.ActiveTarget ?? target)?.Active == false)
             {
                 if (live && Native.GetForegroundWindow() == hwnd) PauseForEdit();
                 else { interrupted = "已停止，目标窗口失去焦点。"; cts.Cancel(); }
@@ -302,6 +292,7 @@ public partial class MainWindow : Window
                 var options = await Task.Run(() => AppCatalog.Discover(goal, cts.Token), cts.Token);
                 var decision = await model.Decide(goal, cts.Token, options);
                 cts.Token.ThrowIfCancellationRequested();
+                agent.VisualFirst = decision.Mode == "operate" && decision.Visual;
                 if (decision.Mode == "reply" && !string.IsNullOrWhiteSpace(decision.Answer))
                 {
                     Reply(goal, decision.Answer);
@@ -317,7 +308,6 @@ public partial class MainWindow : Window
                     using var book = new ExcelBook();
                     target = await book.Open(cts.Token);
                     if (!live) Hide();
-                    currentTask = target;
                     monitor.Start();
                     await book.Write(grid, Status, cts.Token);
                     monitor.Stop();
@@ -360,7 +350,6 @@ public partial class MainWindow : Window
             }
             cts.Token.ThrowIfCancellationRequested();
             if (target == null) throw new InvalidOperationException("找不到目标。");
-            currentTask = target;
             if (openOnly && web == null)
             {
                 await target.Activate(cts.Token);
@@ -417,7 +406,7 @@ public partial class MainWindow : Window
             Completed = agent.Count;
             if (command != null && agent.NewCalculator != null) TestCalculator = agent.NewCalculator;
             monitor.Stop(); Native.UnregisterHotKey(hwnd, 102);
-            hud.Close(); activeHud = null; run = null; currentTask = null;
+            hud.Close(); activeHud = null; run = null;
             if (editing && !finished) SaveRevision(goal, agent, target, browser);
             else
             {

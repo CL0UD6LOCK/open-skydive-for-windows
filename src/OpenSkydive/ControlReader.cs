@@ -110,9 +110,9 @@ internal sealed class ControlReader
         target.Guard(ct);
         try
         {
-            var image = await Task.Run(() => WindowImage.Capture(target, view.Bounds, ct, detail), ct)
+            var snapshot = await Task.Run(() => WindowImage.Capture(target, view, ct, detail), ct)
                 .WaitAsync(TimeSpan.FromSeconds(4), ct);
-            return view with { Image = image, Buttons = buttons };
+            return snapshot with { Buttons = buttons };
         }
         catch (TimeoutException)
         {
