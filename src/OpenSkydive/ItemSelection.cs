@@ -21,9 +21,11 @@ internal sealed class AmbiguousItems(int[] hits) : InvalidOperationException(
 internal static class ItemRank
 {
     const string Number = @"[一二三四五六七八九十\d]+";
-    internal const string Phrase = @"倒数第?" + Number + @"|最后[一1]?|最右(?:边|侧)?(?:第?[一1])?|最左(?:边|侧)?(?:第?[一1])?|第" +
-        Number + @"|首个|末个|last|rightmost|first|leftmost";
-    static readonly Regex Cue = new(@"(?<![a-z])(?:" + Phrase + @")(?![a-z])",
+    const string Chinese = @"倒数第?" + Number + @"|最后[一1]?|最右(?:边|侧)?(?:第?[一1])?|最左(?:边|侧)?(?:第?[一1])?|第" +
+        Number + @"|首个|末个";
+    const string English = "last|rightmost|first|leftmost";
+    internal const string Phrase = Chinese + "|" + English;
+    static readonly Regex Cue = new(Chinese + @"|(?<![a-z])(?:" + English + @")(?![a-z])",
         RegexOptions.IgnoreCase | RegexOptions.CultureInvariant);
 
     internal static int? Parse(string phrase)
@@ -47,7 +49,10 @@ internal static class ItemRank
 
     internal static int? Read(string goal)
     {
-        var matches = Cue.Matches(Regex.Replace(goal.Normalize(System.Text.NormalizationForm.FormKC), @"\s+", " "));
+        var text = goal.Normalize(System.Text.NormalizationForm.FormKC);
+        if (Regex.IsMatch(text, @"(?<!最)[左右]|旁边|相邻|之前|之后|其他|除了|当前|\b(before|after|left|right|next|other|except|current)\b", RegexOptions.IgnoreCase))
+            return null;
+        var matches = Cue.Matches(Regex.Replace(text, @"(?<=[第数])\s+(?=[一二三四五六七八九十\d])", ""));
         return matches.Count == 1 ? Parse(matches[0].Value) : null;
     }
 
@@ -96,8 +101,7 @@ internal sealed record ItemSelection(string By, int[]? Ids = null, int Rank = 0,
         // need not also echo the phrase verbatim. A relative move still needs
         // its own anchor and direction.
         int rank = Rank;
-        if (By == "name" && Offset == 0 && !Regex.IsMatch(goal, @"(?<!最)[左右]|旁边|相邻|之前|之后|\b(before|after|left|right|next)\b", RegexOptions.IgnoreCase)
-            && ItemRank.Read(goal) is int stated)
+        if (By == "name" && Offset == 0 && ItemRank.Read(goal) is int stated)
         {
             if (Rank != 0 && Rank != stated) throw new InvalidOperationException("候选顺序与指令不一致，未操作。");
             rank = stated;

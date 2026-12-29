@@ -33,12 +33,33 @@ internal static partial class Acceptance
             => Task.FromResult(choice);
     }
 
-    internal static int TabNames(Application app, bool live)
+    static void CheckItemRanks()
+    {
+        string[] names = ["首页", "周报 B", "日程", "周报 A", "尾页"];
+        int[] reverse = [4, 2];
+        if (new ItemSelection("name", reverse, 1).Resolve("关闭第一个周报", names, 3) != 1 ||
+            new ItemSelection("name", reverse).Resolve("关闭第二个周报", names, 3) != 3 ||
+            new ItemSelection("name", reverse, -1, Position: "最后一个").Resolve("关闭倒数第1个周报", names, 3) != 3 ||
+            ItemSelection.UniqueName(names, "周报", -2) != 1 ||
+            ItemSelection.UniqueName(names, "周报", 2) != 3 ||
+            ItemRank.Read("倒数第十二个") != -12 ||
+            ItemRank.Read("Chrome第 2 个") != 2 || ItemRank.Read("FirstAid") != null ||
+            TabCloseRequest.FromDecision("帮忙把第 2 个周报那页关了吧", new("tabClose", "current", Title: "周报")).Rank != 2 ||
+            TabCloseRequest.FromDecision("关闭Chrome里报表右边第一个标签页", new("tabClose", "chrome", Title: "报表")).Rank != 0)
+            throw new Exception("筛选或排序错误");
+        foreach (var (goal, rank) in new[] { ("关闭第三个周报", 3), ("关闭第二个周报", 1), ("关闭周报", 1) })
+        {
+            try { new ItemSelection("name", reverse, rank).Resolve(goal, names, 3); throw new Exception("未拦截无效序号"); }
+            catch (InvalidOperationException) { }
+        }
+    }
+
+    internal static int TabNames(Application app, bool live, bool ranked = false)
     {
         app.ShutdownMode = ShutdownMode.OnExplicitShutdown;
         app.Startup += async (_, _) =>
         {
-            var log = live ? "tab-live.txt" : "tab-name-test.txt";
+            var log = ranked ? (live ? "rank-live.txt" : "rank-test.txt") : live ? "tab-live.txt" : "tab-name-test.txt";
             var id = "SkyTabs-" + Guid.NewGuid().ToString("N");
             var stage = "selection";
             int result = 1;
@@ -47,12 +68,15 @@ internal static partial class Acceptance
             {
                 using var timeout = new CancellationTokenSource(90000);
                 var ct = timeout.Token;
-                string[] names = ["新标签页", "Google Gemini", "马特达蒙出演的电影 - 搜索", "新标签页", "周末去哪里徒步"];
-                if (ItemSelection.UniqueName(names, "gemini") != 1 ||
+                CheckItemRanks();
+                string[] names = ranked
+                    ? ["新标签页", "Google Gemini", "马特达蒙出演的电影 - 搜索", "新标签页", "gpt pro", "Google Gemini", "新标签页", "DeepSeek"]
+                    : ["新标签页", "Google Gemini", "马特达蒙出演的电影 - 搜索", "新标签页", "周末去哪里徒步"];
+                if (!ranked && (ItemSelection.UniqueName(names, "gemini") != 1 ||
                     Agent.TabName("测试页 - 内存用量 - 19.4 MB") != "测试页" ||
                     Agent.TabName("测试页 - 附件 - 19 MB") != "测试页 - 附件 - 19 MB" ||
                     new ItemSelection("name", [1], -1, Position: "最后").Resolve("关掉最后一个新标签页", names, 2) != 3 ||
-                    new ItemSelection("current", Offset: -1, Position: "左边").Resolve("关掉左边那页", names, 2) != 1)
+                    new ItemSelection("current", Offset: -1, Position: "左边").Resolve("关掉左边那页", names, 2) != 1))
                     throw new Exception("目标定位错误");
                 foreach (var invalid in new ItemSelection[] { new("name", [1]), new("name", [0]), new("name", [99]),
                     new("name", [2, 4]), new("name", [1], 1, Position: "首个"), new("current", Offset: 1), new("many"), new("none") })
@@ -60,7 +84,7 @@ internal static partial class Acceptance
                     try { invalid.Resolve("关闭新标签页", names, 2); throw new Exception("错误选择没有被拦截"); }
                     catch (InvalidOperationException) { }
                 }
-                const string goal = "关闭谷歌浏览器里的gemini标签页";
+                var goal = ranked ? "关闭chrome的第一个Gemini标签页" : "关闭谷歌浏览器里的gemini标签页";
                 var model = live ? Live() : null;
                 stage = "routing";
                 var route = model == null ? new Decision("tabClose", "chrome", Title: "gemini") : await model.Decide(goal, ct);
@@ -75,8 +99,8 @@ internal static partial class Acceptance
                     if (decision.Mode != "tabClose") throw new Exception($"unexpected route {decision.Mode} for {text}");
                     return TabCloseRequest.FromDecision(text, decision);
                 }
-                var topicRequest = await Route(topicGoal);
-                var adjacentRequest = await Route(relativeGoal);
+                var topicRequest = ranked ? null : await Route(topicGoal);
+                var adjacentRequest = ranked ? null : await Route(relativeGoal);
                 var dir = Directory.CreateDirectory(id).FullName;
                 List<Uri> pages = [];
                 foreach (var (i, title) in names.Index())
@@ -102,6 +126,28 @@ internal static partial class Acceptance
                 }
                 catch (InvalidOperationException ex) when (ex.Message.Contains("都匹配")) { }
                 if (!initial.Same(await Snapshot()) || duplicate.Closures.Used) throw new Exception("同名标签被关闭");
+                if (ranked)
+                {
+                    stage = "rank";
+                    var chosen = new Agent((IPlanner?)model ?? new RepeatClose(), _ => { });
+                    await chosen.Run(t, goal, ct, tabClose: request);
+                    var seven = await Snapshot();
+                    if (!initial.RemovedOnly(seven, initial.Tabs[1].Id) || chosen.Count != 1 ||
+                        !seven.Order.Contains(initial.Tabs[5].Id)) throw new Exception("未保留原来的第二个同名标签");
+                    stage = "out of range";
+                    var invalidGoal = "关闭Chrome的第二个Gemini标签页";
+                    var invalidRequest = TabCloseRequest.FromDecision(invalidGoal, new Decision("tabClose", "chrome", Title: "Gemini"));
+                    try
+                    {
+                        await new Agent(new RepeatClose(), _ => { }).Run(t, invalidGoal, ct, tabClose: invalidRequest);
+                        throw new Exception("越界后仍关闭了剩余标签页");
+                    }
+                    catch (InvalidOperationException ex) when (ex.Message.Contains("超出")) { }
+                    if (!seven.Same(await Snapshot())) throw new Exception("越界后其他页面发生变化");
+                    File.WriteAllText(log, $"ok=True live={live} rank={request.Rank} extraCalls={chosen.ModelCalls} original=8 remaining=7 removedOnly=2 kept=1,3,4,5,6,7,8 outOfRangeBlocked=True missingPosition=True reversedIds=True");
+                    result = 0;
+                    return;
+                }
                 stage = "title";
                 var exact = new Agent((IPlanner?)model ?? new RepeatClose(), _ => { });
                 await exact.Run(t, goal, ct, tabClose: request);

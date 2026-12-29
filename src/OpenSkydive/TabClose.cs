@@ -52,18 +52,16 @@ internal sealed record TabCloseRequest(string? Process, int? Ordinal, string? Ti
         if (process == "" || !Regex.IsMatch(goal, @"关|關|\bclose\b", RegexOptions.IgnoreCase) ||
             Regex.IsMatch(goal, @"不要|别关|不关|禁止|取消关闭|怎么|如何|为什么|[?？]|\b(?:don't|not|how|why)\b", RegexOptions.IgnoreCase))
             throw new InvalidOperationException("没有明确的浏览器关闭指令，未操作。");
-        // Factor out the label. Reuse the ordinary ordinal command only to
-        // rank that label's matches, never to select from the whole strip.
-        if (decision.Mode == "tabClose" && decision.Title is { Length: > 0 } label &&
-            goal.Contains(label, StringComparison.OrdinalIgnoreCase) &&
-            Parse(goal.Replace(label, "", StringComparison.OrdinalIgnoreCase)) is { Ordinal: int rank } scoped && rank != 0)
-            return new(scoped.Process ?? process, null, label, Rank: rank);
-        var title = decision.Mode == "tabClose" && decision.Title is { Length: > 0 } name &&
-            goal.Contains(name, StringComparison.OrdinalIgnoreCase) &&
-            !Regex.IsMatch(goal.Replace(name, "", StringComparison.OrdinalIgnoreCase),
-                @"左|右|第|当前|旁边|之前|之后|其他|除了|倒数|最后|\b(left|right|before|after|other|except|last|first|current)\b", RegexOptions.IgnoreCase)
-            ? name : null;
-        if (title != null && decision.MatchCount is >= 0 && PendingSelection.AllRequested(goal.Replace(title, "", StringComparison.OrdinalIgnoreCase)))
+        if (decision.Mode != "tabClose" || decision.Title is not { Length: > 0 } title ||
+            !goal.Contains(title, StringComparison.OrdinalIgnoreCase))
+            return new(process, null);
+        // Look outside the title; a number inside a name is not an instruction.
+        var qualifier = goal.Replace(title, " ", StringComparison.OrdinalIgnoreCase);
+        if (ItemRank.Read(qualifier) is int rank)
+            return new(process, null, title, Rank: rank);
+        if (Regex.IsMatch(qualifier, @"左|右|第|当前|旁边|之前|之后|其他|除了|倒数|最后|\b(left|right|before|after|other|except|last|first|current)\b", RegexOptions.IgnoreCase))
+            return new(process, null);
+        if (decision.MatchCount is >= 0 && PendingSelection.AllRequested(qualifier))
             return new(process, null, title, MatchCount: decision.MatchCount);
         return new(process, null, title);
     }
