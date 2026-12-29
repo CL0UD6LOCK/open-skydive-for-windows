@@ -136,6 +136,8 @@ internal sealed partial class Agent(IPlanner planner, Action<string> status, boo
         bool field = c.Role is "Edit" or "ComboBox" || checkPage != null;
         var before = field ? (await InspectEditor(t, c, checkPage, ct)).Value
             : await Read(() => Desktop.ReadText(c), ct);
+        if (newBody != null && (id != newBody || !DidWrite && before != ""))
+            throw new InvalidOperationException("新文档或正文内容已变化，未写入。");
         if (replaceQuery && before == s.Text)
         {
             // An existing query may have been entered by the user or restored
@@ -174,9 +176,9 @@ internal sealed partial class Agent(IPlanner planner, Action<string> status, boo
             var after = await Read(() => field ? EditorContent.Text(c) : Desktop.ReadText(c), ct);
             if (after == null)
             {
-                if (!replaceQuery) break;
+                if (!replaceQuery && newBody == null && CalculationReport == null) break;
                 if (attempt < 4) continue;
-                throw new InvalidOperationException("无法回读搜索词，未按回车。");
+                throw new InvalidOperationException(replaceQuery ? "无法回读搜索词，未按回车。" : "未能回读正文，未重复写入。");
             }
             bool exact = replaceQuery || (s.Append || before == "") && before != null;
             var expected = exact && !replaceQuery ? before + s.Text : s.Text;
@@ -536,12 +538,30 @@ internal sealed partial class Agent(IPlanner planner, Action<string> status, boo
             }
             var selected = Calculator.Candidate(target) && await Read(() => Calculator.IsCalculator(target), ct);
             var calculation = browser == null ? Calculation.Parse(goal, selected) : null;
+            var create = browser == null && !TabCloseRequest.BrowserWindow(target) &&
+                CreateForWrite(goal, NewDocument, calculation?.WriteBack == true || Image != null);
             string? result = null;
             if (calculation != null)
             {
+                if (selected && calculation.WriteBack) throw new InvalidOperationException("未定位到接收结果的编辑器，未输入。");
                 result = await Calculate(target, calculation, selected, pointer, ct);
                 if (!calculation.WriteBack) return;
                 history.Add($"Windows 计算器已核对 {calculation.Formula}，最终数值为 {result}。写入时使用 {{{{result}}}}，不要再计算。");
+            }
+            Snapshot? prepared = null;
+            if (Image != null && (browser != null || TabCloseRequest.BrowserWindow(target)))
+                throw new InvalidOperationException("截图只可插入桌面编辑器，未粘贴。");
+            if (create)
+            {
+                (target, prepared) = await PrepareDocument(target, pointer, ct);
+                history.Add("已新建并核实空白文档，直接在正文输入所需内容，不要再新建、搜索或切换应用。");
+                starting = needImage = false;
+                MadeProgress();
+            }
+            if (Image != null)
+            {
+                await InsertImage(target, prepared ?? await Read(() => Desktop.Inspect(target, ct), ct), Image, ct);
+                return;
             }
             if (browser != null) history.Add("已打开用户指定的网站，浏览器在前台。");
             for (int round = 0; round < 12; round++)
@@ -550,8 +570,9 @@ internal sealed partial class Agent(IPlanner planner, Action<string> status, boo
                 status($"第 {round + 1} 轮 · 观察 {target.Process}");
                 popups.CheckParents(target);
                 var observedAt = Environment.TickCount64;
-                var view = await Observe(target, browser, media, last, expectChange && !needImage && lastPoint == null, ct,
+                var view = prepared ?? await Observe(target, browser, media, last, expectChange && !needImage && lastPoint == null, ct,
                     expectChange && previousAction?.StartsWith("search:") == true);
+                prepared = null;
                 ObserveMs += Environment.TickCount64 - observedAt;
                 if (starting || view.Loading)
                 {
@@ -593,16 +614,19 @@ internal sealed partial class Agent(IPlanner planner, Action<string> status, boo
                     view = view.WithoutFailed(failed) with { ControlsOnly = true };
                     if (view.Items.Count == 0) throw new InvalidOperationException("截图检查超时，也没找到可用控件。");
                 }
-                status($"第 {round + 1} 轮 · DeepSeek 规划下一步");
                 Plan plan;
                 bool focusedInput = Count > 0 && view.Items.Any(i => i.Editable && i.Focused);
-                if (!controlsOnly && (needImage || view.Items.Count == 0 || Controls.UsesImages(target) && !focusedInput ||
+                if (calculation is { Tail.Length: 0 } && result != null && !DidWrite && !view.InMenu && BodyOf(view) is { } body)
+                    plan = new Plan([new Step("type", body.Id, result, Append: calculation.Append)], true);
+                else if (!controlsOnly && (needImage || view.Items.Count == 0 || Controls.UsesImages(target) && !focusedInput ||
                     autoVision && browser == null && view.Items.All(i => !i.Editable &&
                         (string.IsNullOrWhiteSpace(i.Name) || i.Role is "Custom" or "Pane" or "Image"))))
                     plan = new Plan([], false, NeedVision: true);
-                else if (calculation is { Tail.Length: 0 } && result != null && !DidWrite && view.Items.Count(i => i.Editable) == 1)
-                    plan = new Plan([new Step("type", view.Items.Single(i => i.Editable).Id, result, Append: calculation.Append)], true);
-                else plan = await PlanNext(goal, target, view, history, ct);
+                else
+                {
+                    status($"第 {round + 1} 轮 · DeepSeek 规划下一步");
+                    plan = await PlanNext(goal, target, view, history, ct);
+                }
                 needImage = false;
                 target.Guard(ct);
                 if (view.InMenu && (plan.NeedVision || plan.Actions is [{ Op: not ("click" or "wait") }]))
@@ -712,6 +736,7 @@ internal sealed partial class Agent(IPlanner planner, Action<string> status, boo
                         actions.Any(a => a?.Op is "click" or "doubleClick" or "type" or "search" && !view.Items.Any(i => i.Id == a.Id)))
                         throw new InvalidPlanException();
                     Validate(plan, view, history);
+                    if (newBody != null || result != null) CheckWriteDestination(plan, target, view);
                     if (plan.Actions is [{ Op: "rightClick" or "scroll" }] && message != null)
                         throw new InvalidPlanException();
                     if (plan.Actions is [{ Op: "doubleClick" }] &&
@@ -1072,6 +1097,7 @@ internal sealed partial class Agent(IPlanner planner, Action<string> status, boo
                     if (lastPoint != null) Outcome = "已派发画面点击，应用是否接受该操作尚未核实。";
                     if (browser != null && media) Outcome = view.Page?.Playing == true ? "检测到播放进度正在前进。" : "已操作网页，未能确认播放进度。";
                     if (result != null && !DidWrite) throw new InvalidOperationException($"计算结果 {result} 尚未写入。");
+                    if (newBody != null && DidWrite) Outcome = (CalculationReport == null ? "" : CalculationReport + "\n") + "已写入新文档并核对正文。";
                     return;
                 }
                 // A window handoff already waited for stable bounds and focus.

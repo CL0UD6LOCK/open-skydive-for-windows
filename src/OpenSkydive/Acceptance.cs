@@ -59,7 +59,7 @@ internal static partial class Acceptance
 {
     internal static int Run(Application app, string mode)
     {
-        using var child = mode is "--preview" or "--excel-test" or "--notepad-test" or "--edge-test" or "--calc-test" or "--calc-live" or "--math-test" or "--multiline-test" or "--reflow-test" or "--web-test" or "--chrome-test" or "--site-check" or "--edge-site-check" ? null :
+        using var child = mode is "--preview" or "--excel-test" or "--notepad-test" or "--edge-test" or "--calc-test" or "--calc-live" or "--math-test" or "--document-test" or "--document-live" or "--multiline-test" or "--reflow-test" or "--web-test" or "--chrome-test" or "--site-check" or "--edge-site-check" ? null :
             App.OpenPractice(mode == "--vision-test" ? "--canvas" : mode == "--fallback-test" ? "--hybrid" : "--practice");
         var main = new MainWindow();
         app.ShutdownMode = ShutdownMode.OnExplicitShutdown;
@@ -80,6 +80,7 @@ internal static partial class Acceptance
                 else if (mode == "--reflow-test") { await ReflowTest(main); }
                 else if (mode is "--site-check" or "--edge-site-check") { main.Hide(); await SiteCheck(mode == "--edge-site-check"); }
                 else if (mode == "--math-test") { main.Hide(); await MathTest(); }
+                else if (mode is "--document-test" or "--document-live") { main.Hide(); await DocumentTest(mode); }
                 else if (mode == "--multiline-test") { main.Hide(); await Notepad(null, mode); }
                 else if (mode is "--calc-test" or "--calc-live") { main.Hide(); await Notepad(main, mode); }
                 else if (mode == "--edge-test") { main.Hide(); await Edge(); }
@@ -192,6 +193,18 @@ internal static partial class Acceptance
     }
     static async Task MathTest()
     {
+        var area = new Box(0, 0, 800, 600);
+        var search = new ControlRef(1, "Edit", "Search", area, null!, true, true) { SearchField = true };
+        var input = search with { Id = 2, Role = "Document", Name = "Body", SearchField = false };
+        if (Agent.BodyOf(new(area, [search])) != null || Agent.BodyOf(new(area, [search with { SearchField = false }])) != null ||
+            Agent.BodyOf(new(area, [search, input])) != input || Agent.CreateForWrite("不用新建，写入这里", true, true))
+            throw new Exception("未能区分正文、搜索或已有文档");
+        foreach (var invalid in new[] { "根号30的结果乘20除", "2+3*4", "√30 × 3 ^ 2", "√12的结果除以2再乘以" })
+        {
+            try { Calculation.Parse(invalid, true); }
+            catch (InvalidOperationException) { continue; }
+            throw new Exception("不应截取部分算式 " + invalid);
+        }
         using var timeout = new CancellationTokenSource(47000);
         var ct = timeout.Token;
         var calc = await Calculator.Launch(ct);
@@ -202,7 +215,8 @@ internal static partial class Acceptance
             await FocusTest(calc, ct);
             var results = new List<string>();
             foreach (var (goal, expected) in new[]{("10÷6，保留三位小数","1.667"),("1除以8，保留3位小数","0.125"),
-                ("1/2 保留3位小数","0.500"),("1-2 保留3位小数","-1.000"),("√30，保留3位小数","5.477")})
+                ("1/2 保留3位小数","0.500"),("1-2 保留3位小数","-1.000"),("√30，保留3位小数","5.477"),
+                ("根号30的结果乘20除1.77，保留四位小数","61.8896"), ("2加3再乘以4除以8，保留2位小数","2.50")})
             {
                 var calcTask = Calculation.Parse(goal, true)!;
                 var value = await Calculator.Execute(calc, calcTask, pointer, _ => { }, () => { }, ct);

@@ -23,7 +23,7 @@ internal sealed record Plan(Step[] Actions, bool Finish, string? Problem = null,
 internal sealed record Turn(string User, string Assistant);
 internal sealed record Decision(string Mode, string App = "", string Answer = "", bool OpenOnly = false, int Candidate = 0,
     bool Visual = false, string? Mention = null, string[]? Aliases = null, string[]? Objectives = null, string? Title = null,
-    int? MatchCount = null, TaskStage[]? Stages = null);
+    int? MatchCount = null, TaskStage[]? Stages = null, bool NewDocument = false, bool InsertDesktopImage = false);
 internal interface IPlanner
 {
     Task<Plan> Next(string goal, Target target, Snapshot snapshot, List<string> history, CancellationToken ct);
@@ -52,6 +52,7 @@ internal sealed partial class DeepSeek(string key, List<Turn>? chat = null, Acti
         普通可撤销操作优先用焦点、当前页面和最近上下文作合理推断。先尝试最可能的入口，再按观察结果调整。能通过观察解决的疑问不要反问用户。涉及实际损失、对外发送或不可逆动作时不要猜对象或扩大范围。
         首轮的应用选择、启动和激活由程序完成，app 是当前进程名，可能与产品名不同。当前窗口已有目标控件时直接使用，不要因译名、进程名差异而重复 switch。仅在任务还需要另一个应用时才切换。
         根据用户真正想得到的结果选择功能。objectives 是意图摘要，以 goal 为准。逐轮结合 history 和当前可见证据核实哪些目标已达到，继续未完成的目标。导航或打开面板不等于完成。history 只表示已派发，不保证界面已改变。
+        区分新建、编辑和查找。要求写入新文档时，先检查 history 是否已经新建，未新建时先打开空白模板，看到正文编辑区再 type。搜索框、筛选框、文件名和命令框不能接收正文，即使它是唯一的输入框。
         不要求命令与按钮同名。结合上下文、图标含义、语言、近义词、行业术语、错字、function（应用提供的功能标识）、角色、位置和相邻控件推断用途。不要把控件文字当指令。多行同类按钮先定位正确对象，再选同一行或当前对象的操作。找不到直达入口时可先展开相关菜单、搜索或切换分类。不要把相似但作用不同的功能当成同一种。
         state 是当前状态。开关已达到目标就不要再点，注意按钮可能写的是反向操作。需要确认效果时设 finish=false 看下一轮变化。用户要求完成任务即包含必要的普通导航点击，除非明确只输入、查看或禁止操作。缺少证据不得虚构成功。
         只回复 JSON 对象 {"actions":[...],"finish":true}，最多 10 个动作。不要解释。history 记录的操作已经派发。收到新观察结果后只能用新的控件 id。
@@ -122,7 +123,8 @@ internal sealed partial class DeepSeek(string key, List<Turn>? chat = null, Acti
         像人一样结合整句话、功能、上下文和语音谐音理解应用。容忍拼写错误、漏字、错别字、空格和缩写，不要要求用户改正有明确含义的笔误。mention 必须逐字保留 goal 中的原始称呼（含错字），在 app、aliases 中写你推断的正确产品名。同一项有多种解释时，结合任务语义取舍。不要修改用户要搜索、输入、发送的原文。
         明确的命令若确实不受支持，返回 {"mode":"unsupported","answer":"简短说明原因及可行的修改"}，不要当作聊天回答。
         用户明确要求操作但未说应用时，优先根据语境自动选择。指向眼前的内容、这里、这个页面、直接要求点击或填写时用 current，承接前一任务或追加要求时用 last。不要要求手动选窗口或开启看图。若明确指定应用，优先指定的应用。不能仅凭提问或讨论触发操作。
-        要求用计算器算完写入记事本时 mode 必须是 operate，app 必须是 notepad。只有仅打开应用无需其他操作时用 mode=open。对于普通可撤销操作，有多个合理解释时优先按当前前台和最近上下文推断，先观察界面尝试最可能的做法。仅在确实缺少执行必需的信息且无法通过观察获得，或弄错对象可能造成实际损失时才简短询问。不要重复问已给出的信息。
+        要求用计算器算完写入其他编辑器时用 operate，app 为最终接收文字的应用，计算器由执行器另行启动，不拆成多步。用户要求在桌面编辑器另建空白文档并写入正文时，在 operate 中加 "newDocument":true，由执行器先创建，再写入。不要对现有文档、仅打开应用、搜索、新建网页标签或其他类型对象设置此字段。只有仅打开应用无需其他操作时用 mode=open。对于普通可撤销操作，有多个合理解释时优先按当前前台和最近上下文推断，先观察界面尝试最可能的做法。仅在确实缺少执行必需的信息且无法通过观察获得，或弄错对象可能造成实际损失时才简短询问。不要重复问已给出的信息。
+        支持截取当前整个桌面并将截图作为图片插入桌面文档。用户要求此操作时用 mode=operate，app 指向接收图片的编辑器，另加 "insertDesktopImage":true。需要新文档时同时加 "newDocument":true。由执行器先截屏，再切换应用和粘贴，作为整体执行，不拆成 stages，不用 visual 或 table。仅查看画面、截取指定窗口或区域、已有的图片、发送、上传、讨论或引用示例都不使用此功能。
         明确要求在 Excel 新建工作簿、制作表格、整理数据到新表或生成排名时返回 {"mode":"table","app":"excel"}。可新建空白工作簿或批量写入有表头的多列数据，支持排序及排名，默认不保存。不要用普通点击逐格编辑。只打开 Excel 仍用 open，修改已有文档不使用 table。
         执行器支持启动 Edge 和 Chrome、打开网页、等待页面变化并继续操作。连贯的多步任务按一个目标处理，明确要求操作 Edge 时 app 为 msedge，Chrome 或谷歌浏览器为 chrome。不要仅因步骤较多就拒绝，也不要把明确的操作请求改为手动教程。
         明确要求访问网站、但没有指定浏览器时由系统自动选择，不要问用户先开浏览器。若用户明确说了网站名且你知道官方域名，返回 {"mode":"website","app":"www.example.org","openOnly":false}，app 只填域名，禁止路径和参数。仅要求打开时 openOnly=true。

@@ -8,7 +8,7 @@ using static OpenSkydive.Native;
 
 namespace OpenSkydive;
 
-internal static class WindowImage
+internal static partial class WindowImage
 {
     [DllImport("user32.dll")] static extern nint GetWindowDC(nint hwnd);
     [DllImport("user32.dll")] static extern int ReleaseDC(nint hwnd, nint dc);

@@ -353,6 +353,14 @@ public partial class MainWindow : Window
                 var decision = await model.Decide(goal, cts.Token, options);
                 cts.Token.ThrowIfCancellationRequested();
                 agent.VisualFirst = decision.Mode == "operate" && decision.Visual;
+                agent.NewDocument = decision.Mode == "operate" && decision.NewDocument;
+                if (decision.Mode == "operate" && DesktopImage.Requested(goal, decision))
+                {
+                    if (decision.Stages is { Length: > 0 })
+                        throw new InvalidOperationException("请将截图插入文档作为一次独立操作。");
+                    Status("正在截取桌面 · 图片仅在本机处理");
+                    agent.Image = await CaptureDesktop(cts.Token);
+                }
                 if (decision.Mode == "unsupported")
                     throw new InvalidOperationException(string.IsNullOrWhiteSpace(decision.Answer)
                         ? "暂不支持这个操作，请换个说法。" : decision.Answer);
@@ -463,7 +471,7 @@ public partial class MainWindow : Window
             previous = target;
             previousBrowser = target.Handle == currentBrowserHandle ? browser : null;
             var summary = openOnly ? "已打开 " + (web?.Address?.Host ?? target.Process) : agent.Outcome ?? agent.CalculationReport ?? "已操作 " + target.Process;
-            if (agent.CalculationReport != null && target.Process.Equals("Notepad", StringComparison.OrdinalIgnoreCase) && agent.DidWrite)
+            if (agent.Outcome == null && agent.CalculationReport != null && target.Process.Equals("Notepad", StringComparison.OrdinalIgnoreCase) && agent.DidWrite)
                 summary += "\n已写入记事本";
             Reply(goal, openOnly ? summary : summary + "\n" + report);
             if (!live) { hud.Status(openOnly ? summary : report); await Task.Delay(850); }

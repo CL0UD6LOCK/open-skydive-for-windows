@@ -12,7 +12,15 @@ internal sealed record Calculation(string Left, char Operator, string Right, int
 {
     const string Number = @"[0-9]+(?:\.[0-9]+)?";
     static readonly Regex Root = new($@"(?:(?:根号下?|√|开平方)\s*\(?\s*(?<a>{Number})\s*\)?|(?<a>{Number})\s*的?平方根)");
-    static readonly Regex Expression = new($@"(?<a>{Number})\s*(?<op>加上?|减去?|乘以?|除以|[+*/×÷xX\-])\s*(?<b>{Number})");
+    const string Binary = $@"(?<op>加上?|减去?|乘以?|除以?|[+*/×÷xX\-])\s*(?<b>{Number})";
+    static readonly Regex Expression = new($@"(?<a>{Number})\s*{Binary}");
+    const string Connector = @"\s*(?:的?(?:结果|值))?\s*(?:[,。;]\s*)?(?:(?:然后|接着|之后|再|继续)\s*)*";
+    static readonly Regex Next = new($@"\G{Connector}{Binary}");
+    internal (char Op, string Operand)[] More { get; init; } = [];
+    static char Symbol(Match m) => m.Groups["op"].Value[0] switch
+    {
+        '+' or '加' => '+', '-' or '减' => '-', '乘' or '*' or '×' or 'x' or 'X' => '×', _ => '÷'
+    };
     static readonly Regex Precision = new(@"(?:小数点?后?(?:保留|取)?\s*(?<places>[0-9]+|[零一二两三四五六七八九十])\s*位|(?:保留|精确到|取)?\s*(?<places>[0-9]+|[零一二两三四五六七八九十])\s*位\s*小数|(?:保留|精确到)\s*(?<places>[0-9]+|[零一二两三四五六七八九十])\s*位)");
     public static Calculation? Parse(string goal, bool selected)
     {
@@ -23,20 +31,38 @@ internal sealed record Calculation(string Left, char Operator, string Right, int
         var root = Root.Match(text);
         var matches = Expression.Matches(text);
         if (!root.Success && matches.Count == 0 && !text.Contains("小数") && !Regex.IsMatch(text, "算[一下出]*[0-9]|开方|根号|平方根")) return null;
-        const string hint = "请写出一个平方根或两数四则算式，例如「用计算器算 10÷6，保留三位小数」。未使用模型代算。";
+        const string hint = "无法完整识别算式。请按运算顺序写出数字和加减乘除，未写入。";
         if (!root.Success && matches.Count == 0) throw new InvalidOperationException(hint);
         var m = root.Success ? root : matches[0];
-        var suffix = text[(m.Index + m.Length)..];
-        if (Regex.IsMatch(text[..m.Index], @"(?:[\d.+\-*/×÷^%]|\d,)\s*$") ||
-           Regex.IsMatch(suffix, @"^\s*(?:[.+\-*/×÷^%]|[加减乘除]\s*\d|,\d)"))
+        var end = m.Index + m.Length;
+        if (Regex.IsMatch(text[..m.Index], @"(?:[\d.(+\-*/×÷^%加减乘除]|\d,)\s*$"))
             throw new InvalidOperationException(hint);
         var a = m.Groups["a"].Value;
         var b = m.Groups["b"].Value;
         if (a.Length > 14 || b.Length > 14) throw new InvalidOperationException("单个操作数最多 14 个字符。");
-        char op = root.Success ? '√' : m.Groups["op"].Value[0] switch { '+' or '加' => '+', '-' or '减' => '-', '乘' or '*' or '×' or 'x' or 'X' => '×', _ => '÷' };
+        char op = root.Success ? '√' : Symbol(m);
+        List<(char, string)> more = [];
+        var previous = op;
+        while (Next.Match(text, end) is { Success: true } next)
+        {
+            var symbol = Symbol(next);
+            var operand = next.Groups["b"].Value;
+            // Standard mode evaluates immediately. Never silently reinterpret 2+3*4 as (2+3)*4.
+            if (more.Count >= 8 || operand.Length > 14 ||
+                previous is '+' or '-' && symbol is '×' or '÷' &&
+                !Regex.IsMatch(next.Value, "结果|值|然后|接着|再|之后|继续"))
+                throw new InvalidOperationException(hint);
+            more.Add((symbol, operand));
+            previous = symbol;
+            end += next.Length;
+        }
+        var suffix = text[end..];
+        if (Regex.IsMatch(suffix, @"^\s*(?:,\d|[.)])|^" + Connector + @"(?:[+\-*/×÷^%xX]|[乘除]|[加减](?!上当前)|平方|次方|开方)"))
+            throw new InvalidOperationException(hint);
         var extra = Regex.Match(suffix, @"(?:同时|接着|最后|然后|再|并且|并|[。;,])\s*(?:在后面|在末尾|加上|附上|补充|输出|追加|换行|写上|写出|列出|加上当前).*", RegexOptions.Singleline);
-        var main = extra.Success ? text[..(m.Index + m.Length + extra.Index)] : text;
-        if (Expression.Matches(main).Count != (root.Success ? 0 : 1) || Root.Matches(main).Count != (root.Success ? 1 : 0))
+        var main = extra.Success ? text[..(end + extra.Index)] : text;
+        var outside = text[..m.Index] + " " + main[end..];
+        if (Expression.IsMatch(outside) || Root.IsMatch(outside))
             throw new InvalidOperationException(hint);
         int? places = null;
         var fmt = Precision.Match(main);
@@ -48,15 +74,17 @@ internal sealed record Calculation(string Left, char Operator, string Right, int
         }
         else if (text.Contains("小数") || text.Contains("保留")) throw new InvalidOperationException("请明确小数位数，例如「保留 3 位小数」。");
         bool write = Regex.IsMatch(text, "输入|写入|写回|写到|写进|填入|填写|追加|粘贴|输出到|记录到|放到|打到|复制到|记事本|练习场");
-        return new(a, op, b, places, write, Regex.IsMatch(main, "末尾|追加|最后面|结尾"), extra.Value);
+        return new(a, op, b, places, write, Regex.IsMatch(main, "末尾|追加|最后面|结尾"), extra.Value) { More = more.ToArray() };
     }
     public string Format(decimal value) => Places is int p ?
         Math.Round(value, p, MidpointRounding.AwayFromZero).ToString("F" + p, CultureInfo.InvariantCulture) :
         value.ToString(CultureInfo.InvariantCulture);
-    public string Formula => Operator == '√' ? "√" + Left : $"{Left} {Operator} {Right}";
+    public string Formula => More.Aggregate(Operator == '√' ? "√" + Left : $"{Left} {Operator} {Right}",
+        (s, part) => part.Op is '×' or '÷' && (s.Contains(" + ") || s.Contains(" - ")) ?
+            $"({s}) {part.Op} {part.Operand}" : $"{s} {part.Op} {part.Operand}");
     public IEnumerable<string> Buttons()
     {
-        foreach (char c in Left + Operator + Right + "=")
+        foreach (char c in Left + Operator + Right + "=" + string.Concat(More.Select(p => p.Op + p.Operand + "=")))
             yield return c switch
             {
                 '√' => "squareRootButton",
@@ -114,20 +142,20 @@ internal static class Calculator
             throw new InvalidOperationException("计算器未显示有效数字，请检查算式。未写入。");
         return result;
     }
-    static decimal? Result(Target t, Calculation task)
+    static decimal? Result(Target t, decimal left, char op, string right)
     {
         var expression = Clean(Field(t, "CalculatorExpression")?.Current.Name ?? "");
         if (!expression.EndsWith('=')) return null;
-        if (task.Operator == '√')
+        if (op == '√')
         {
             var sqrt = Regex.Match(expression, @"√\((?<value>[0-9.,']+)\)=$");
-            if (!sqrt.Success || ParseDisplay(sqrt.Groups["value"].Value) != decimal.Parse(task.Left, CultureInfo.InvariantCulture))
+            if (!sqrt.Success || ParseDisplay(sqrt.Groups["value"].Value) != left)
                 throw new InvalidOperationException("计算器中的根号算式与要求不同，未写入。");
             return ParseDisplay(Field(t, "CalculatorResults")?.Current.Name ?? "");
         }
-        var parts = expression[..^1].Split(task.Operator);
-        if (parts.Length != 2 || ParseDisplay(parts[0]) != decimal.Parse(task.Left, CultureInfo.InvariantCulture) ||
-            ParseDisplay(parts[1]) != decimal.Parse(task.Right, CultureInfo.InvariantCulture))
+        var split = expression.LastIndexOf(op);
+        if (split <= 0 || ParseDisplay(expression[..split]) != left ||
+            ParseDisplay(expression[(split + 1)..^1]) != decimal.Parse(right, CultureInfo.InvariantCulture))
             throw new InvalidOperationException("计算器显示的算式与指令不同，未写入。");
         return ParseDisplay(Field(t, "CalculatorResults")?.Current.Name ?? "");
     }
@@ -146,6 +174,9 @@ internal static class Calculator
         if (!buttons.ContainsKey("percentButton") || keys.Any(k => !buttons.ContainsKey(k)))
             throw new InvalidOperationException("请把 Windows 计算器切换到标准模式，确保按键可见。");
         status("计算器 · " + task.Formula);
+        decimal left = decimal.Parse(task.Left, CultureInfo.InvariantCulture);
+        var (op, right) = (task.Operator, task.Right);
+        int stage = 0;
         foreach (var key in keys)
         {
             t.Guard(ct);
@@ -154,14 +185,20 @@ internal static class Calculator
             await pointer.Move(button.Rect.Center, view.Bounds, ct);
             await pointer.Click(t, button, ct);
             pressed();
-        }
-        for (int i = 0; i < 10; i++)
-        {
+            if (key != "equalButton") continue;
+            // Keep the running value in Calculator. Only format the last display.
+            decimal? value = null;
+            for (int i = 0; i < 10 && value == null; i++)
+            {
+                t.Guard(ct);
+                value = await Task.Run(() => Result(t, left, op, right), ct).WaitAsync(TimeSpan.FromSeconds(2), ct);
+                if (value == null) await Task.Delay(80, ct);
+            }
             t.Guard(ct);
-            var value = await Task.Run(() => Result(t, task), ct).WaitAsync(TimeSpan.FromSeconds(2), ct);
-            t.Guard(ct);
-            if (value.HasValue) return task.Format(value.Value);
-            await Task.Delay(80, ct);
+            if (!value.HasValue) break;
+            if (stage == task.More.Length) return task.Format(value.Value);
+            left = value.Value;
+            (op, right) = task.More[stage++];
         }
         throw new InvalidOperationException("计算器未返回已完成的算式，请检查是否除以零。未写入。");
     }

@@ -59,6 +59,14 @@ internal static class Native
         return b == info.Screen;
     }
     internal static void ToggleFullScreen() => Send([K(0x7A, 0, 0), K(0x7A, 0, 2)]);
+    internal static void NewDocumentShortcut() => Send([K(17, 0, 0), K(78, 0, 0), K(78, 0, 2), K(17, 0, 2)]);
+    internal static void PasteImageShortcut() => Send([K(17, 0, 0), K(86, 0, 0), K(86, 0, 2), K(17, 0, 2)]);
+    internal static Box VirtualScreen()
+    {
+        var x = GetSystemMetrics(76);
+        var y = GetSystemMetrics(77);
+        return new(x, y, x + GetSystemMetrics(78), y + GetSystemMetrics(79));
+    }
     [DllImport("user32.dll")] internal static extern bool ShowWindowAsync(nint h, int cmd);
     [DllImport("user32.dll")] internal static extern bool SetForegroundWindow(nint h);
     [DllImport("user32.dll")] internal static extern nint GetForegroundWindow();

@@ -41,7 +41,7 @@ internal static class App
         if (args is ["--transfer-test" or "--transport-test" or "--stream-test" or "--auto-test" or "--excel-test"]) return Acceptance.Run(app, args[0]);
         if (args is ["--canvas" or "--hybrid"]) return app.Run(new Surface(args[0] == "--hybrid"));
         if (args is ["--fallback-test"]) return Acceptance.Run(app, args[0]);
-        if (args is ["--edge-test" or "--vision-test" or "--calc-test" or "--calc-live" or "--math-test" or "--multiline-test"]) return Acceptance.Run(app, args[0]);
+        if (args is ["--edge-test" or "--vision-test" or "--calc-test" or "--calc-live" or "--math-test" or "--multiline-test" or "--document-test" or "--document-live"]) return Acceptance.Run(app, args[0]);
         if (args.Length == 1 && args[0] is "--smoke" or "--esc-test" or "--focus-test" or "--preview" or "--notepad-test" or "--compose-test" or "--retry-test")
             return Acceptance.Run(app, args[0]);
         using var single = new Mutex(true, @"Local\OpenSkydive.Win.QuickPanel.01", out bool created);
