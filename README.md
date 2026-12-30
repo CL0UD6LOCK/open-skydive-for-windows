@@ -1,31 +1,78 @@
 <div align="center">
 
-<img src="docs/icon.png" alt="" width="74">
+<img src="docs/icon.png" alt="" width="68">
 
 # OpenSkydive for Windows
 
 **An open-source Computer Use agent for Windows 11, inspired by Skydive.**
 
-Give an instruction by text or voice. Watch a second cursor work in your apps.<br>
-Pause, change the request, or stop the next action at any time.
+Tell it what you want by text or voice. Watch a second cursor work across your apps.<br>
+Add instructions while it works, or press **Esc** to stop.
 
-[**Download the x64 installer**](https://github.com/CL0UD6LOCK/open-skydive-for-windows/releases/latest/download/OpenSkydive-Setup-x64.msi) · [简体中文](README.zh-CN.md) · [Release notes](https://github.com/CL0UD6LOCK/open-skydive-for-windows/releases) · [MIT](LICENSE)
+[**Download for Windows x64 ↗**](https://github.com/CL0UD6LOCK/open-skydive-for-windows/releases/latest/download/OpenSkydive-Setup-x64.msi) · [简体中文](README.zh-CN.md) · [Quick start](#install-and-try-it) · [API setup](#connect-a-model) · [Releases](https://github.com/CL0UD6LOCK/open-skydive-for-windows/releases) · [MIT](LICENSE)
 
-<img src="docs/cursor.gif" alt="OpenSkydive clicks 48 × 25 in Windows Calculator and gets 1,200. A magnified view follows the blue cursor." width="100%">
+<img src="docs/handoff.gif" width="100%" alt="The second cursor calculates the square root of 30 in Windows Calculator. OpenSkydive writes 5.477 to Notepad and recalls the number in a follow-up.">
 
-<sub>Windows Calculator · Recorded button presses and cursor path, with a 3× close-up and slowed playback.</sub>
+<sub><b>Calculator → Notepad → Chat</b>　·　 One task across two Windows apps, then a follow-up using the same conversation.</sub>
 
 </div>
 
-## What you can do
+## See it in action
 
-| Try saying | What to watch for |
-| --- | --- |
-| Open Calculator and multiply 48 by 25. | The blue cursor presses the keys. OpenSkydive reads back the result. |
-| Take a desktop screenshot and put it in a new Word document. | A local screenshot preview appears. The document stays open for review. |
-| Create an Excel sheet with Mia 92, Leo 87 and Sam 96. Sort by score, highest first. Don't save. | A new workbook opens with the rows in score order. |
+> Use Calculator to find the square root of 30. Round to three decimal places and write the result in Notepad. Include the local date and time, a short test sentence, and the smallest and largest primes between 100 and 150.
 
-OpenSkydive uses Windows accessibility controls, keyboard input and a visible software cursor. It can inspect a window image for icons or custom surfaces. It also uses native application features for some tasks, including Office integration. Compatibility varies with the app, language and model. Windows desktop Word or Excel is required for the corresponding examples.
+In the recording above, Calculator displays `5.477225…`. The agent types **5.477** into Notepad with the other requested details. Ask “What was the rounded value?” and it answers from the conversation without running Calculator again.
+
+### Keep track of a tab as the others move
+
+> Close the first Orbit tab in Chrome, maximize the window, switch to the last Orbit tab and ask what day it is.
+
+<img src="docs/browser.gif" width="100%" alt="Chrome has eight tabs including two named Orbit. The first match closes. The other moves from position six to five, receives focus and accepts a single submission.">
+
+The target moves from **tab 6 to tab 5**. OpenSkydive follows the original tab and submits the question once. This recording uses a separate Chrome profile and a local test page called Orbit. The page acknowledges receipt without contacting a chat service.
+
+### Click a control or write a whole table
+
+| Follow the pointer | Turn scores into a ranking |
+| :--- | :--- |
+| [![A magnifier follows the blue pointer through 48 × 25 in Windows Calculator.](docs/cursor.gif)](docs/cursor.gif) | [![A new Excel workbook fills with seven teams, sorted by total score and checked against the input.](docs/spreadsheet.gif)](docs/spreadsheet.gif) |
+| **“Multiply 48 by 25 in Calculator.”** A 3× close-up follows the real button presses. The agent reads **1,200** from the display. | **“Rank the teams by total score in a new workbook.”** The agent writes the supplied scores to desktop Excel, formats the table and reads back all seven rows. The workbook stays unsaved. |
+
+<details>
+<summary>Copy a complete Excel example</summary>
+
+```text
+Create a new Excel workbook. Rank these teams by total score, highest first.
+Use columns Rank, Team, Design, Code and Total. Do not save.
+Atlas 42 38 80
+Nimbus 48 46 94
+Orbit 38 39 77
+Delta 45 43 88
+Lumen 46 45 91
+Vega 40 42 82
+Pixel 38 35 73
+```
+
+</details>
+
+### React to what changes on screen
+
+| Navigate around an obstacle | Calibrate a 3D view |
+| :--- | :--- |
+| [![The blue square follows a path under a barrier to reach the orange marker.](docs/tracking.gif)](docs/tracking.gif) | [![Three right-arrow pulses move an orange cube toward the center of a 3D viewport.](docs/viewport.gif)](docs/viewport.gif) |
+| **“Reach the orange marker without touching the wall.”** The agent observes the moving square and changes direction with the arrow keys. The dotted line shows the recorded path. | **“Center the orange cube using the arrow keys.”** A short press reveals how the camera responds. Two more adjustments bring the cube within **1.6% of the viewport width** of center in this run. |
+
+These two demos use developer test windows. The controller observes pixels and sends keyboard events. A model identifies the goal and local tracking handles rapid corrections. Performance in other apps depends on the scene, controls and model.
+
+<sub>Recorded on Windows with Chinese prompts. English examples are shortened translations. The GIFs use cropped views, timing edits and explanatory overlays. Click a small demo to enlarge it.</sub>
+
+## How it works
+
+- **Find the target.** Describe the task in English or Chinese. The agent uses the request and recent conversation to choose a window and match the relevant controls.
+- **Act and check.** It uses Windows accessibility controls, keyboard input and a visible software cursor. When controls are missing, automatic vision can inspect a window image. Some tasks use native app features, including Excel automation.
+- **Change direction.** Press **Ctrl + Alt + Space** during a task to pause and add constraints. Save recurring preferences or aliases in **Manage memory**.
+
+Desktop Word and Excel are required for their respective workflows. For another cross-app task, try “Take a desktop screenshot and put it in a new Word document.”
 
 ## Install and try it
 
