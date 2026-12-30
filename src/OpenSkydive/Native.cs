@@ -357,6 +357,25 @@ internal static class Native
 
 internal sealed class ForegroundChangedException() : InvalidOperationException("已停止，目标窗口失去焦点。");
 
+// GetForegroundWindow can return NULL while Windows is switching activation.
+// Only the cancellation timer can wait through that gap. Input always uses Guard.
+internal sealed class ForegroundWatch
+{
+    long? missingSince;
+
+    internal bool Lost(Target target, nint foreground, long now)
+    {
+        if (foreground == 0 && Native.Pid(target.Handle) == target.Pid &&
+            Native.IsWindowVisible(target.Handle) && !Native.IsIconic(target.Handle))
+        {
+            missingSince ??= now;
+            return now - missingSince.Value >= 150;
+        }
+        missingSince = null;
+        return !target.IsForeground(foreground);
+    }
+}
+
 internal record Target(nint Handle, int Pid, string Process, string Title)
 {
     // Use the product name for display when the window title is the short
@@ -364,13 +383,38 @@ internal record Target(nint Handle, int Pid, string Process, string Title)
     public string AppLabel => Title.Length is >= 2 and <= 40 && Process.StartsWith(Title, StringComparison.OrdinalIgnoreCase)
         ? Title : Process;
     public string Display => $"{Process}    ·    {Title}";
-    public bool Active => Native.GetForegroundWindow() == Handle && Native.Pid(Handle) == Pid && !Native.IsIconic(Handle);
+    internal bool IsForeground(nint foreground) => foreground == Handle && Native.Pid(Handle) == Pid && !Native.IsIconic(Handle);
+    public bool Active => IsForeground(Native.GetForegroundWindow());
     public void Guard(CancellationToken ct)
     {
         ct.ThrowIfCancellationRequested();
         if (Native.Held(27)) throw new InvalidOperationException("按下了 Esc，已停止。");
         if (!Active) throw new ForegroundChangedException();
         if (Native.ModifierHeld() || Native.Held(1) || Native.Held(2)) throw new InvalidOperationException("检测到手动操作，已停止。");
+    }
+    // Only during initial panel/pointer setup, before the first action. Permit
+    // one hand-back from our exact panel if no intervening input was observed.
+    internal async Task CompleteHandoff(nint panel, uint? input, CancellationToken ct)
+    {
+        bool requested = false;
+        for (int remaining = 9; remaining >= 0; remaining--)
+        {
+            await Task.Delay(16, ct);
+            var current = Native.GetForegroundWindow();
+            if (IsForeground(current)) { Guard(ct); return; }
+            if (remaining == 0 || input == null || Native.InputStamp() != input || Native.Held(27) ||
+                Native.ModifierHeld() || Native.Held(1) || Native.Held(2) ||
+                Native.Pid(Handle) != Pid || Native.IsIconic(Handle) ||
+                !Native.IsWindowVisible(Handle) || !Native.IsWindowEnabled(Handle)) break;
+            if (current == 0) continue;
+            if (current != panel || Native.Pid(current) != Environment.ProcessId) break;
+            if (requested) continue;
+            ct.ThrowIfCancellationRequested();
+            if (Native.GetForegroundWindow() != panel || Native.InputStamp() != input) break;
+            requested = true;
+            Native.SetForegroundWindow(Handle);
+        }
+        throw new ForegroundChangedException();
     }
     public async Task Activate(CancellationToken ct)
     {

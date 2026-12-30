@@ -185,6 +185,7 @@ internal sealed partial class DeepSeek(string key, List<Turn>? chat = null, Acti
         区分「在应用内操作内容」与「通过启动器启动另一个程序」。在 A 中搜索、下载、安装、管理、查看或播放 B 等内容时，首个操作界面是 A。返回 mode=operate、inApp=true、app 为 A，mention 和 candidate 也必须对应 A，把 B 留作操作目标。仅打开 A 或明确要通过 A 启动独立应用 B 时不填 inApp。保留网页、文档、跨应用等专用路由。
         若第一个动作必须依据画面内容（颜色、无文字图标、画布位置、视口、图片内容等）才能确定目标，在 operate 中添加 "visual":true。文字按钮、表单、输入、直接键盘操作和不确定时省略。
         用户要在已经打开的页面或窗口进行依次点击新目标的训练、按颜色信号快速反应、按画面变化反复点击、回合制棋盘、格子游戏、卡牌、轮流操作或完成整局这类任务，返回 {"mode":"operate","app":"current","turnBased":true,"visual":true}。指定浏览器但未指定网址时也使用已经打开的窗口。先启动游戏再游玩时保留游戏名及候选并加 turnBased 和 visual，避免切到其他窗口。承接上一局用 last。仅询问规则、仅打开页面、普通表格操作不使用此能力。
+        如果动作依赖前后画面间的变化（例如暂时标记、按提示顺序操作、记忆测试、信号出现或消失时响应），用 operate、turnBased=true、visual=true，当前页面 app=current。不设置 trackMotion。与设置用户偏好的长期记忆区分。
         其他动态画布中，要求实际游玩、追踪、收集、靠近可见目标、躲避移动障碍、旋转视角对准目标时，用 mode=operate，另加 "trackMotion":true,"visual":true。本机能实时跟踪、转向和定时按键。已经打开的游戏或浏览器游戏页面用 app=current，承接上次操作用 last。不要用 website 重新打开。明确单步模式、指定按键序列、只打开或切换模式、文字输入、普通网页操作不使用该能力。
         对需要多个结果的 operate 任务，增加 objectives 字符串数组，按用户要求简短列出尚需达到的结果，保留指定对象及限制。不要编造按钮名、实现步骤或附加任务。只打开应用不是后续任务的完成条件。
         """;
@@ -298,10 +299,13 @@ internal sealed partial class DeepSeek(string key, List<Turn>? chat = null, Acti
             await CanvasNext(goal,snapshot,history,ct) is { } edit) return edit;
         var timed = message == null && snapshot.Page == null && TimedControl.Seconds(goal) is int seconds
             ? new { seconds, ids = snapshot.Items.Where(c => TimedControl.StopLabel(c) != null).Select(c => c.Id) } : null;
-        var input = JsonSerializer.Serialize(new { goal, activeFile = snapshot.ActiveFile, captions = snapshot.Captions, objectives, baseline = snapshot.Baseline, interaction = snapshot.Interaction, clickFeedback = snapshot.Feedback, message, timed, revisions, imageAttached = snapshot.Image != null, viewport = snapshot.Image != null ? new { width=snapshot.Bounds.Width, height=snapshot.Bounds.Height } : null, app = snapshot.Application ?? target.AppLabel, process = target.Process, inPopup = snapshot.InPopup, popupRecipient = snapshot.PopupRecipient, page = snapshot.Page, controls = snapshot.Items.Select(i => i.Describe(snapshot.Bounds)), history, conversation = chat?.TakeLast(4), localTime = DateTimeOffset.Now, model = Model }, Json);
+        var visualChanges = snapshot.Image != null && message == null ? snapshot.VisualChanges : null;
+        var input = JsonSerializer.Serialize(new { goal, activeFile = snapshot.ActiveFile, captions = snapshot.Captions, objectives, baseline = snapshot.Baseline, interaction = snapshot.Interaction, clickFeedback = snapshot.Feedback, visualChanges, message, timed, revisions, imageAttached = snapshot.Image != null, viewport = snapshot.Image != null ? new { width=snapshot.Bounds.Width, height=snapshot.Bounds.Height } : null, app = snapshot.Application ?? target.AppLabel, process = target.Process, inPopup = snapshot.InPopup, popupRecipient = snapshot.PopupRecipient, page = snapshot.Page, controls = snapshot.Items.Select(i => i.Describe(snapshot.Bounds)), history, conversation = chat?.TakeLast(4), localTime = DateTimeOffset.Now, model = Model }, Json);
         object user = snapshot.Image == null ? input : new object[] {
             new {type="text",text=input},new {type="image_url",image_url=new {url="data:image/jpeg;base64,"+snapshot.Image}} };
         var prompt = message != null ? Messaging : Instructions + "\n" + (snapshot.Image == null ? ControlsOnly : Visual);
+        if (visualChanges != null)
+            prompt += "\nvisualChanges 仅概述上次动作或等待后相对原图的像素变化。peakPermille、currentPermille 为变化面积的峰值和当前值（千分比）。regions 为部分粗略区域（全图千分比，左上右下），firstSample、lastSample 是首次、末次观察到变化的序号，末次小于 samples 表示当前变化已消退。请结合新图核实结果或等待。不得凭变化认定成功、重放动作或按区域坐标点击。";
         if (message == null && snapshot.Budget != null)
         {
             prompt += "\n当前动作进度 " + JsonSerializer.Serialize(snapshot.Budget, Json) +

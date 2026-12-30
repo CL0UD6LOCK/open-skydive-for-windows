@@ -77,6 +77,10 @@ internal static class App
         if (args is ["--submit-image-test"]) return Acceptance.SubmitImageTest();
         if (args is ["--adaptive-test"]) return Acceptance.AdaptiveTest();
         if (args is ["--adaptive-live"]) return Acceptance.AdaptiveLive();
+        if (args is ["--transient-test"]) return Acceptance.TransientTest(app);
+        if (args is ["--focus-handoff-test"]) return Acceptance.FocusHandoffTest(app);
+        if (args is ["--recall-pattern-test"]) return Acceptance.RecallPatternTest();
+        if (args is ["--sequence-test" or "--recall-test" or "--recall-live" or "--recall-chrome-live"]) return Acceptance.RecallCheck(app, args[0]);
         if (args is ["--submit-window-test"]) return Acceptance.SubmitWindowTest(app);
         if (args is ["--message-review-live"]) return Acceptance.ReviewSyntheticMessage();
         if (args is ["--aim-test"]) return Acceptance.AimTest(app);

@@ -48,6 +48,9 @@ internal sealed class TurnClicks
 internal sealed partial class Agent
 {
     internal bool TurnBased { get; set; }
+#if DEVTOOLS
+    internal Action<Sample,string>? RecallTrace { get; init; }
+#endif
     static int SceneKey(Sample? frame, Box? region = null)
     {
         if (frame == null) return 0;
@@ -71,8 +74,13 @@ internal sealed partial class Agent
         object? lastSignal = null;
         (Step Action, Sample Frame, string Before)? lastGesture = null;
         bool desktop = browser == null && !TabCloseRequest.BrowserWindow(target);
+        using var recent = new TurnObservations();
         var probes = new SelectionFeedback();
         int misses = 0;
+        int localCycles = 0;
+        int unobserved = 0, reviews = 0;
+        string? finishWhen=null;
+        int? stopAfter=null;
         bool played = false;
         bool expanded = false;
         GridLayout? prior = null;
@@ -122,6 +130,17 @@ internal sealed partial class Agent
                 if (!doc.Current.IsOffscreen) return RuntimeId(doc);
             throw new TargetUnavailableException("当前网页尚未就绪。");
         }
+        async Task<string?> ObservationKey()
+        {
+            if (desktop) return "native";
+            try { return await Read(CurrentDocument,ct); }
+            catch (Exception e) when (e is TargetUnavailableException or TimeoutException or
+                System.Windows.Automation.ElementNotAvailableException or System.Runtime.InteropServices.COMException)
+            {
+                target.Guard(ct);
+                return null;
+            }
+        }
         void Check()
         {
             target.Guard(ct);
@@ -163,6 +182,9 @@ internal sealed partial class Agent
                 desktop,
                 clickSurfaceChanged=clicks.Advanced,
                 lastSignal,
+                localCycles,
+                visualChanges=recent.HasSamples ? recent.ReadFeedback(target,view,await ObservationKey()) : null,
+                recentMotion=recent.HasSamples,
                 dragInput = SystemDrag ? "system" : "windowMessages",
                 avoid = sent.Where(a => a.Scene == scene && prior != null).Select(a => a.Action.Text).Union(probes.Tried).ToArray(),
                 lastGesture = lastGesture is { } last ? new
@@ -187,9 +209,51 @@ internal sealed partial class Agent
             TurnDecision plan;
             try
             {
+                TurnDecision? strategy=null;
+                if (reviews>0)
+                {
+                    reviews--;
+                    var review=await model.ReviewCycles(goal,view,localCycles,finishWhen,stopAfter,ct);
+                    var reached=review.Meets(stopAfter,localCycles);
+                    MotionTrace?.Invoke($"review={review.Status} observed={review.CounterKind}/{review.Value} limit={stopAfter} met={reached} proof={review.Evidence}");
+                    if (reached==true)
+                        strategy=new("done",Evidence:UiLang.Pick(
+                            $"已完成要求的 {stopAfter} 轮，界面显示「{review.Reading}」。",
+                            $"Completed the requested {stopAfter} cycles. Screen shows “{review.Reading}”."));
+                    else if (reached==null && review.Status=="met" && !string.IsNullOrWhiteSpace(review.Evidence))
+                        strategy=new("done",Evidence:review.Evidence);
+                    // The first result image can be the last frame of the old
+                    // phase. Never plan another gesture against the image
+                    // that was taken before the verifier ran.
+                    else if (reviews>0)
+                    {
+                        await Task.Delay(240,ct);
+                        continue;
+                    }
+                    else if (review.Status=="more" && stopAfter!=localCycles)
+                    {
+                        events.Add("结果核对未达标：" + review.Evidence + "。不要重放已经执行的动作。");
+                        unobserved=1;
+                        continue;
+                    }
+                    else throw new InvalidOperationException(UiLang.Pick(
+                        $"已执行 {localCycles} 轮，无法核实结果，未重复。", $"Ran {localCycles} cycles. Result unclear. No replay."));
+                }
+                else if (ModelCalls==1 && !view.TimeCritical)
+                {
+                    try { strategy=await model.PlanObservation(goal,view,ct); }
+                    catch (System.Text.Json.JsonException) { }
+                    if (strategy==null || PointerProgram.Compile(frame,strategy,false,!desktop)==null)
+                    {
+                        strategy=null;
+                        ModelCalls++;
+                        Check();
+                    }
+                }
+                if (strategy!=null) plan=strategy;
                 // If free-form proposals repeatedly hit a stale position, give
                 // the model a finite set of visible alternatives for this frame.
-                if ((misses > 0 || feedback.avoid.Length > 0) && !(Count >= budget.Limit) && prior != null && axes != null &&
+                else if ((misses > 0 || feedback.avoid.Length > 0) && !(Count >= budget.Limit) && prior != null && axes != null &&
                    prior.SameGeometry(GridLayout.Fit(frame, prior.Rows, prior.Columns, prior.Area(frame))))
                 {
                     var options = (selection is { } pick
@@ -218,6 +282,8 @@ internal sealed partial class Agent
             if (Bounds(target.Handle) != view.Bounds) { Retry("布局已变化，重新观察。"); continue; }
             var evidence = plan.Evidence?.Trim() ?? "";
             if (evidence.Length > 128) evidence = evidence[..128];
+            if (unobserved>0 && plan.State!="done" && ++unobserved>3)
+                throw new InvalidOperationException(UiLang.Pick("未观察到完整的画面变化，已暂停点击。", "No complete visual signal. Stopped clicking."));
             if (plan.State == "wait")
             {
                 selection = null;
@@ -249,6 +315,18 @@ internal sealed partial class Agent
                     continue;
                 }
                 lockedTab ??= observedTab;
+#if DEVTOOLS
+                series.TraceEvents(RecallTrace);
+#endif
+                if (plan.Start==null && series.ActiveEvents is { } rule && recent.HasSamples)
+                {
+                    var doc=await ObservationKey();
+                    if (doc!=null && recent.Prime(rule,view.Bounds,doc)>0)
+                    {
+                        if (!desktop) lockedDocument=doc;
+                        MotionTrace?.Invoke($"recovered={rule.Recorded}");
+                    }
+                }
                 prior=null;
                 axes=null;
                 selection=null;
@@ -290,7 +368,7 @@ internal sealed partial class Agent
                     : "尚未核实有效操作，请对照当前画面重新判断。");
                 continue;
             }
-            MotionTrace?.Invoke($"state={plan.State} repeat={plan.Repeat} budget={plan.StepBudget} local={series!=null} rules={System.Text.Json.JsonSerializer.Serialize(plan.Program)}");
+            MotionTrace?.Invoke($"state={plan.State} repeat={plan.Repeat} budget={plan.StepBudget} local={series!=null} start={string.Join(",",plan.Start??[])} area={string.Join(",",plan.Area??[])} rules={System.Text.Json.JsonSerializer.Serialize(plan.Program)}");
             int key = SceneKey(frame, grid?.Region);
             if (selection is { } active && active.Scene == key && grid != null)
             {
@@ -312,6 +390,9 @@ internal sealed partial class Agent
                 continue;
             }
             budget.Reserve(Count, reserve, plan.StepBudget);
+            recent.Dispose();
+            var observationDoc=plan.State is "choose" or "setup" || series?.Dynamic==true
+                ? await ObservationKey() : null;
             bool completed = true;
             try
             {
@@ -319,19 +400,24 @@ internal sealed partial class Agent
                 // source and destination can cover the newly selected object.
                 foreach (var step in steps)
                     if (step.Op != "key") Avoid?.Invoke(WindowImage.PointFor(view.Bounds, step));
-                int batch = series == null ? steps.Length : Math.Min(64, Math.Min(series.Actions, budget.Limit!.Value - Count));
+                int batch = series == null ? steps.Length : Math.Min(series.Actions, budget.Limit!.Value - Count);
+                if (series?.Dynamic!=true) batch=Math.Min(64,batch);
                 long batchStart = Environment.TickCount64;
                 int before = Count;
                 for (int i = 0; i < batch; i++)
                 {
+                    if (series?.Finished==true) break;
+                    bool leadIn = series?.Dynamic==true && i==0 && plan.Start!=null;
                     Step s;
                     if (series == null) s = steps[i];
                     else
                     {
-                        var next=await NextTargetFrame(target,view,series,clicks,i==0,batchStart+30000,ct);
+                        var next=await NextTargetFrame(target,view,series,clicks,i==0,
+                            series.Dynamic ? Environment.TickCount64+series.TimeoutMs : batchStart+30000,ct);
                         if (next == null)
                         {
-                            events.Add(series.NeedsReview
+                            if (series.Dynamic) unobserved++;
+                            events.Add(series.Dynamic ? "未观察到完整的变化或点击反馈。根据画面核实结果，不能猜测已消失的位置。" : series.NeedsReview
                                 ? "信号响应后，画面未回到原等待状态。请区分中间结果（可能要点击继续）与最终结果。"
                                 : $"本机在规则 {series.RuleIndex} 等待超时或目标改变，还剩 {series.Actions} 次。核对是否已进入新阶段。");
                             if (Count==before)
@@ -343,6 +429,7 @@ internal sealed partial class Agent
                         }
                         (var sample,s)=next.Value;
                         view=view with { LocalFrame=sample };
+                        if (leadIn && plan.Label is {Length:>0 and <=48}) s=await LabelAim.Resolve(view,s with { Label=plan.Label },ct);
                         if (i>0)
                         {
                             budget.Observe(Count,true,RenewTimeout);
@@ -366,7 +453,7 @@ internal sealed partial class Agent
                             Avoid?.Invoke(pt);
                             if (!Hit(target.Handle, pt)) await Task.Delay(60, ct);
                             if (!Hit(target.Handle, pt)) throw new ObscuredTargetException();
-                            if (!desktop && series==null && !await Read(() => Desktop.FreshHit(target,pt,ct,() => InBrowserDocument(target, null, pt, false)), ct))
+                            if (!desktop && (series==null || leadIn) && !await Read(() => Desktop.FreshHit(target,pt,ct,() => InBrowserDocument(target, null, pt, false)), ct))
                                 throw new TargetUnavailableException("所选位置不在网页内容区。");
                         }
                         await CheckTab();
@@ -387,9 +474,23 @@ internal sealed partial class Agent
                                 if (steps.Any(p => view.LocalFrame!.Differs(current, p, true)))
                                     throw new MovedPointException();
                             }
-                            await Dispatch(target, goal, browser, view, s, events, pointer, null, ct, program:series);
+                            await Dispatch(target, goal, browser, view, s, events, pointer, null, ct, program:leadIn ? null : series);
+                            if (!leadIn && series?.Dynamic==true)
+                            {
+                                var previous=series.CyclesDone;
+                                series.Commit(view.LocalFrame!);
+                                if (previous!=series.CyclesDone)
+                                {
+                                    localCycles++;
+                                    status(UiLang.Pick($"已执行 {localCycles} 轮 · 正在观察画面", $"Executed {localCycles} cycles · Watching"));
+                                    MotionTrace?.Invoke($"cycles={localCycles} actions={Count}");
+                                }
+                            }
                         }
+                        unobserved=0;
                         if (series!=null && i>0) misses=0;
+                        if (observationDoc!=null && (plan.State is "choose" or "setup" || series?.Finished==true))
+                            recent.Begin(target,view,observationDoc,ct);
                         if (plan.State != "setup") played = true;
                         else observedTab = null;
                         if (roundPoint) clicks.Record(state,s,view.LocalFrame!);
@@ -438,7 +539,17 @@ internal sealed partial class Agent
                         view = after;
                     }
                 }
-                if (series != null && Count>before)
+                if (series?.Dynamic==true && Count>before)
+                {
+                    if (series.Finished)
+                    {
+                        reviews=2;
+                        stopAfter=plan.StopAfter;
+                        finishWhen=plan.FinishWhen is {Length:>0 and <=200} ? plan.FinishWhen : null;
+                    }
+                    events.Add($"本机累计已执行 {localCycles} 轮规则，检查新图核实结果。不要再点启动或猜测已消失的位置。");
+                }
+                else if (series != null && Count>before)
                 {
                     int responses=Count-before-(plan.Start==null ? 0 : 1);
                     if (!series.Tracking && responses>0)
@@ -453,7 +564,7 @@ internal sealed partial class Agent
                 selection = null;
                 if (fresh) misses = 0;
                 events.Add("已派发上述操作，效果以新图为准。");
-                await Task.Delay(260, ct);
+                await Task.Delay(reviews>0 ? 1100 : 260, ct);
             }
         }
     }

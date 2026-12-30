@@ -387,14 +387,17 @@ public partial class MainWindow : Window
                   else CheckPanelOverlap();
               },
               RenewTimeout = () => cts.CancelAfter(TimeSpan.FromSeconds(120)) };
+        var foregroundWatch = new ForegroundWatch();
         var monitor = new DispatcherTimer { Interval = TimeSpan.FromMilliseconds(50) };
         monitor.Tick += (_, _) =>
         {
             if (!hiddenDuringControl) CheckPanelOverlap();
             var owner = agent.FocusOwner;
-            if (!owner.ExpectedFocusChange && !cts.IsCancellationRequested && (owner.ActiveTarget ?? target)?.Active == false)
+            if (owner.ExpectedFocusChange || cts.IsCancellationRequested || (owner.ActiveTarget ?? target) is not { } active) return;
+            var foreground = Native.GetForegroundWindow();
+            if (foregroundWatch.Lost(active, foreground, Environment.TickCount64))
             {
-                if (live && Native.GetForegroundWindow() == hwnd) PauseForEdit();
+                if (live && foreground == hwnd) PauseForEdit();
                 else { interrupted = UiLang.Pick("已停止，目标窗口失去焦点。", "Stopped. The target window lost focus."); cts.Cancel(); }
             }
         };
@@ -652,11 +655,13 @@ public partial class MainWindow : Window
                 target = PopupTracker.FindModal(target) ?? target;
             Inform(UiLang.Pick("正在操作 ", "Working in ") + target.AppLabel + "…");
             if (command != null) TestImageTarget = target;
+            var activationInput = Native.InputStamp();
             await target.Activate(cts.Token);
             if (!live) Hide();
             else BeginPanelControl(agent.TurnBased || agent.TrackMotion ? target.Handle : 0);
             agent.SharedPointer = new PointerWindow { Avoid = Avoid };
             agent.SharedPointer.Begin(target);
+            await target.CompleteHandoff(hwnd, activationInput, cts.Token);
             monitor.Start();
             if (workflow == null && agent.Document == null && !agent.TrackMotion && stages == null && tabClose == null && browser == null && target.Handle == previous?.Handle && target.Pid == previous.Pid)
                 browser = previousBrowser;

@@ -114,6 +114,7 @@ internal static partial class Acceptance
     }
     static void TurnChecks()
     {
+        VisualChangeChecks();
         LocalRepeatChecks();
         var gesture = new Step("drag", X: 300, Y: 720, EndX: 680, EndY: 260);
         if (Agent.CanvasAlternative([gesture], gesture) ||
@@ -229,6 +230,6 @@ internal static partial class Acceptance
         budget.Observe(100, true, () => renew++);
         if (!budget.NeedsRevision(100, 2, 100) || budget.NeedsRevision(100, 2, 100)) throw new Exception("revision");
         budget.Reserve(100, 2, 125);
-        File.WriteAllText("turn-test.txt", "ok=True grids=4,6,8,10 reverse=True padding=True variable=True blankRejected=True actions=100 stalledRenewalBlocked=True revised=True repeatedCue=True intermission=True noReplay=True");
+        File.WriteAllText("turn-test.txt", "ok=True grids=4,6,8,10 reverse=True padding=True variable=True blankRejected=True actions=100 stalledRenewalBlocked=True revised=True repeatedCue=True intermission=True noReplay=True visualChanges=True");
     }
 }

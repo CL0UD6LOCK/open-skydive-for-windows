@@ -208,7 +208,8 @@ internal sealed class Browser(Uri origin)
         var page = new PageInfo(address.IsFile ? "local" : address.Host, address.IsFile ? Path.GetFileName(address.LocalPath) :
             address.AbsolutePath[..Math.Min(100, address.AbsolutePath.Length)], title[..Math.Min(title.Length, 100)], media ? ReadClock(doc) : null);
         var view = Desktop.Scan(t, ct, vision, true, doc);
-        view = view with { Page = page, Location = address };
+        view = view with { Page = page, Location = address,
+            VisualDocument = vision ? boundDocument ?? string.Join(".", doc.GetRuntimeId()) : null };
         return vision ? WindowImage.Capture(t, view, ct) : view;
     }
     internal void CheckPagePoint(Target target, Native.Pt point)

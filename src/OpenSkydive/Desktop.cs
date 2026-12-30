@@ -58,6 +58,8 @@ internal record Snapshot(Box Bounds, List<ControlRef> Items, string? Image = nul
     internal int ReasoningRetries { get; init; }
     internal bool TimeCritical { get; init; }
     internal FrameWatch.Sample? LocalFrame { get; init; }
+    internal string? VisualDocument { get; init; }
+    internal VisualChangeSummary? VisualChanges { get; init; }
     internal object? Budget { get; init; }
     internal string? Application { get; init; }
     internal byte[]? Header { get; init; }

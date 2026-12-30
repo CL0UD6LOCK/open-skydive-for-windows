@@ -35,7 +35,7 @@ internal sealed partial class Agent
     // action nor a model request. A visual sample is only taken when the prior
     // observation already passed the screenshot checks.
     async Task<bool> WaitForUi(Target t, Browser? browser, Snapshot start, CancellationToken ct,
-        bool startup = false, int graceMs = 0)
+        bool startup = false, int graceMs = 0, VisualChanges? changes = null)
     {
         t.Guard(ct);
         long now = Environment.TickCount64;
@@ -56,7 +56,8 @@ internal sealed partial class Agent
         int polls = 0;
         status(startup ? "正在等应用启动完成…" : "正在等界面响应，不会重复点击…");
         if (frame != null && !startup && !start.Loading &&
-            await FrameWatch.WaitForPaint(t, start, Math.Min(deadline, now + 320), ct))
+            await FrameWatch.WaitForPaint(t, start, Math.Min(deadline, now + 320), ct,
+                changes == null ? null : changes.Observe))
         {
             // This is a re-observation signal only. The next round still reads
             // current controls and verifies origin, focus and any click target.
@@ -80,6 +81,7 @@ internal sealed partial class Agent
             if (frame != null && !current.Loading)
             {
                 var next = await FrameWatch.ReadLocal(t, current.Bounds, ct);
+                changes?.Observe(next);
                 evolving |= frame.Differs(next, null, true) || start.Feedback?.Tried.Any(p =>
                     frame.Differs(next, new Step("point", X: p[0], Y: p[1]), true)) == true;
                 frame = next;

@@ -161,6 +161,7 @@ internal sealed partial class DeepSeek
         示例 fragments 为 打开计时台 / 开始计时 / 然后在当前文档输入日期 / 最后停止计时 ，则 {"mode":"workflow","workflow":[{"op":"start","through":2,"app":"Timer","mention":"计时台"},{"op":"operate","through":3,"app":"current"},{"op":"stop","through":4,"reuse":1}]}。
         app 填应用正式名称，mention 为原话所提的应用名。任何阶段的 app=current 都指用户发出命令时的前台窗口，last 为对话上一次窗口。用户说当前浏览器/网页时用 app=current,browser=true，绝不新开站点。返回计划内某个阶段的窗口用 reuse（从1开始的阶段序号，不是片段编号）。仅打开用 open，成对启停用 start 和 stop，stop 必须 reuse 指向 start。其余用 operate，单独保留消息的收件人和内容。
         逐阶段指定交互能力。需要先看图时 visual=true。依次点击新出现的目标、打靶、按颜色或画面信号快速反应、轮流下棋、选牌等每一次都要观察一个新局面的活动用 turnBased=true；持续按键控制移动或躲避用 trackMotion=true。两者二选一，绘图用 drawing=true，新建文档用 newDocument=true。
+        需要观察局部信号、记住先后变化再响应的任务用 turnBased=true、visual=true。
         任务含多个阶段时，应用候选仅帮助识别名称，不要降级成单一 operate。截取当前页面或当前窗口并插入新文档合为一个阶段 {"op":"document","app":"文档编辑器的正式名称","mention":"原文应用名","through":文档的最后片段号}。来源是发指令时的窗口，app 是接收截图的编辑器。不要拆开截图和插入。单独的保存要求归入文档阶段，保存和后面的发送同属一个片段时可归入发送阶段。
         明确要求把本轮新产生的文件发送给某人时，单列 {"op":"deliver","through":末片段编号,"app":"接收应用","mention":"原文应用名","from":来源阶段号,"kind":"video或audio或image或document","recipient":"收件人原文"}。保存后发送新文档时，kind=document，from 指向 document 阶段，可以在其他操作停止之前交付。录制媒体来自前面已停止的操作，from 指向 start 阶段。不要把文档和录像混淆。不能查找旧文件或发文字代替，不要在其他阶段填写 from/kind/recipient。
         """;

@@ -816,6 +816,15 @@ internal sealed partial class Agent(IPlanner planner, Action<string> status, boo
         Step? lastPoint = null;
         FrameWatch.Sample? beforeDab = null;
         PointAttempts? attempts = null;
+        VisualChanges? pendingChanges = null;
+        VisualChanges? Watch(Snapshot view, string op) =>
+            autoVision && message == null ? VisualChanges.Begin(target, view, op) : null;
+        async Task Settle(int ms)
+        {
+            var delay = Task.Delay(ms, ct);
+            if (pendingChanges != null) await pendingChanges.SampleDuring(delay, ct);
+            await delay;
+        }
         bool requestedCorrection = false;
         var allowReaim = message == null && !PointAttempts.SingleAttempt(goal);
         bool repairing = false;
@@ -962,6 +971,10 @@ internal sealed partial class Agent(IPlanner planner, Action<string> status, boo
             for (int round = 0; ; round++)
             try
             {
+                // A controls-only round, privacy failure or target change consumes
+                // the opportunity to attach feedback from the previous action.
+                var priorChanges = pendingChanges;
+                pendingChanges = null;
                 if (webWork is { Submitted: true } submitted)
                 {
                     await VerifySubmission(submitted, browser, target, goal, ct);
@@ -1148,6 +1161,7 @@ internal sealed partial class Agent(IPlanner planner, Action<string> status, boo
                     var visualRecovery = browser == null && message == null && !view.InMenu && !view.InPopup &&
                         failed.LastOrDefault() is { Editable: false, Menu: null } missed && !IsSensitive(missed.Name);
                     var planned = PlanNext(goal, target, view with { Baseline = baseline,
+                        VisualChanges = priorChanges?.Finish(target, view),
                         ReasoningRetries = Math.Max(RecoveryLevel(), unchanged ? Math.Max(1, attemptedGestures.Count) : 0),
                         Drawing = Drawing && preparations < 4, PendingMark = pendingMark,
                         RecentStrokes = recentStrokes.Count==0 ? null : recentStrokes.Select(s=>s.Text).ToArray(),
@@ -1391,7 +1405,8 @@ internal sealed partial class Agent(IPlanner planner, Action<string> status, boo
                 }
                 if (plan.Actions is [{ Op: "wait" }])
                 {
-                    var updated = await WaitForUi(target, browser, view, ct);
+                    pendingChanges = Watch(view, "wait");
+                    var updated = await WaitForUi(target, browser, view, ct, changes: pendingChanges);
                     history.Add(updated ? "等待期间界面有变化，按最新状态继续未完成的步骤。" : "暂未观察到变化，若仍在加载可继续 wait，勿重放已完成动作。");
                     needImage = failed.Count > 0 || lastPoint != null || view.Image != null;
                     round--;
@@ -1513,7 +1528,8 @@ internal sealed partial class Agent(IPlanner planner, Action<string> status, boo
                         needImage = expectChange = true;
                         skippedSelections = preparations = 0;
                         pendingMark = null;
-                        await Task.Delay(180, ct);
+                        pendingChanges = Watch(view, action.Op);
+                        await Settle(180);
                         break;
                     }
                     if (action.Op == "timed")
@@ -1672,7 +1688,11 @@ internal sealed partial class Agent(IPlanner planner, Action<string> status, boo
                         if (message != null && action.Chat == "compose")
                             history.Add("上一步识别到的会话标题：" + message.To);
                         var recipient = action.Chat == "compose" ? message?.To : null;
-                        var nextWindow = follow ? await popups.AfterClick(target, ct, recipient) : null;
+                        pendingChanges = plan.Finish || plan.Actions.Length != 1 ? null : Watch(view, action.Op);
+                        var transitionCheck = follow ? popups.AfterClick(target, ct, recipient) : null;
+                        if (pendingChanges != null && transitionCheck != null)
+                            await pendingChanges.SampleDuring(transitionCheck, ct);
+                        var nextWindow = transitionCheck == null ? null : await transitionCheck;
                         if (!alreadyClosed && Closures.Used && nextWindow == null)
                             throw new InvalidOperationException(UiLang.Pick("已请求关闭弹窗，未确认返回原窗口。","Dialog dismissal not verified."));
                         if (follow && nextWindow == null && message == null)
@@ -1730,6 +1750,7 @@ internal sealed partial class Agent(IPlanner planner, Action<string> status, boo
                         }
                         if (nextWindow != null)
                         {
+                            pendingChanges = null;
                             target = ActiveTarget = nextWindow;
                             pendingInteraction = null;
                             history.Add(popups.InPopup ? "已进入上一步打开的弹窗。仅按新窗口的控件和画面继续，旧坐标已失效。" : "弹窗已关闭，已回到原窗口。");
@@ -1844,7 +1865,7 @@ internal sealed partial class Agent(IPlanner planner, Action<string> status, boo
                     {
                         history.Add("单次快捷键已派发，检查实际界面和图层、选区等反馈；不要重复已生效的操作。");
                         expectChange = needImage = true;
-                        await Task.Delay(220, ct);
+                        await Settle(220);
                         break;
                     }
                     if (action.Op == "hover")
@@ -1853,23 +1874,23 @@ internal sealed partial class Agent(IPlanner planner, Action<string> status, boo
                             (SystemMouse ? "" : "如未出现，可能该应用只接受系统鼠标。优先选择等效菜单、键盘或明确的展开按钮。"));
                         expectChange = true;
                         needImage = view.Image != null;
-                        if (browser == null) await Task.Delay(120, ct);
+                        if (browser == null) await Settle(120);
                         break;
                     }
                     if (action.Op is "scroll" or "rightClick")
                     {
                         expectChange = true;
                         needImage = action.Op == "scroll" && view.Image != null;
-                        if (action.Op == "scroll") await Task.Delay(180, ct);
+                        if (action.Op == "scroll") await Settle(180);
                         break;
                     }
-                    if (browser != null || action.Op is not ("point" or "click")) await Task.Delay(110, ct);
+                    if (browser != null || action.Op is not ("point" or "click")) await Settle(110);
                     if (Keypad(action))
                     {
                         beforeGesture = view.Image;
                         attemptedGestures.Add(action);
                         needImage = expectChange = true;
-                        await Task.Delay(190, ct);
+                        await Settle(190);
                         break;
                     }
                     if ((Document != null || VisualFirst && view.Image != null && browser == null && message == null && !plan.Finish) &&
@@ -1877,7 +1898,7 @@ internal sealed partial class Agent(IPlanner planner, Action<string> status, boo
                     {
                         needImage = autoVision;
                         expectChange = true;
-                        await Task.Delay(220,ct);
+                        await Settle(220);
                         break;
                     }
                     if (action.Op == "search" || MenuKey(action) || browser != null && (action.Op is "click" or "point" or "key"))
@@ -1921,6 +1942,7 @@ internal sealed partial class Agent(IPlanner planner, Action<string> status, boo
                 }
                 finally { Switching = false; }
                 prepared = last = null;
+                pendingChanges = null;
                 pendingInteraction = null;
                 attempts = null;
                 lastPoint = null;
