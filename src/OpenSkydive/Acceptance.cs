@@ -9,6 +9,21 @@ namespace OpenSkydive;
 
 public partial class MainWindow
 {
+    internal DeepSeek FixtureModel()
+    {
+        var api = CurrentApi();
+        return new DeepSeek(api.Key, turns) { Api = api };
+    }
+
+    // A chat follow-up in a shared editor must never route another desktop action.
+    internal async Task FixtureQuestion(string question, CancellationToken ct)
+    {
+        var choice = await FixtureModel().Decide(question, ct);
+        if (choice.Mode != "reply") throw new InvalidOperationException("追问未路由到对话，未执行其他操作。");
+        Message(question, true);
+        Reply(question, choice.Answer);
+    }
+
     internal async Task<string> CheckGlassResize()
     {
         if (glass == null || layer == null || shape == null) return "static";
@@ -54,7 +69,7 @@ public partial class MainWindow
     }
 }
 
-// Only test freshly created windows using synthetic data.
+// Only test freshly created windows or uniquely identified fixture tabs.
 internal static partial class Acceptance
 {
     internal static int Run(Application app, string mode)
@@ -240,10 +255,61 @@ internal static partial class Acceptance
         }
         finally { pointer.Close(); await Task.Run(() => Calculator.CloseTestWindow(calc)); }
     }
-    // Never inspect an existing Notepad session. The live fixture only uses synthetic data.
+    // Restrict the live planner to the fixture document when there are other
+    // tabs. Only expose that editor, never the titles of adjacent documents.
+    sealed class FixturePlanner(DeepSeek model, Target window, string id) : IPlanner
+    {
+        public async Task<Plan> Next(string goal, Target target, Snapshot snapshot, List<string> history, CancellationToken ct)
+        {
+            if (target.Handle != window.Handle || target.Pid != window.Pid ||
+                Agent.BodyOf(snapshot) is not { Role: "Document" } body)
+                throw new InvalidOperationException("未定位到测试正文。");
+            var tab = await Task.Run(() => FixtureTab(window, id, ct), ct);
+            var plan = await model.Next(goal, target, new Snapshot(snapshot.Bounds, [body]), history, ct);
+            var current = await Task.Run(() => FixtureTab(window, id, ct), ct);
+            if (tab.Id != current.Id || plan.Actions.Any(a => a.Op != "wait" &&
+                (a.Op is not ("click" or "type") || a.Id != body.Id)))
+                throw new InvalidOperationException("测试期间仅允许操作临时标签的正文。");
+            return plan;
+        }
+    }
+    static Agent.TabEntry FixtureTab(Target window, string id, CancellationToken ct)
+    {
+        var tabs = Agent.ReadStrip(window, ct).Tabs;
+        if (Pid(window.Handle) != window.Pid || !Title(window.Handle).Contains(id) ||
+            tabs.Where(t => t.Selected).ToArray() is not [var tab] || !tab.Name.Contains(id))
+            throw new InvalidOperationException("未核实临时文件标签，未继续。");
+        return tab;
+    }
+    static bool CloseFixtureTab(Target window, string id, bool shared)
+    {
+        // Never close a window or send Ctrl+W. Invoke the fixture's own
+        // close button once, or leave the test tab in place.
+        using var timeout = new CancellationTokenSource(2500);
+        var ct = timeout.Token;
+        var before = Agent.ReadStrip(window, ct);
+        if (shared && before.Tabs.Length < 2) return false;
+        var tab = FixtureTab(window, id, ct);
+        var buttons = tab.Element.FindAll(TreeScope.Descendants, new PropertyCondition(
+            AutomationElement.ControlTypeProperty, ControlType.Button)).Cast<AutomationElement>()
+            .Where(b => b.Current.IsEnabled && (CloseBudget.IsClose(b.Current.Name) ||
+                b.Current.AutomationId == "TabCloseButton")).ToArray();
+        if (buttons is not [var button] ||
+            !button.TryGetCurrentPattern(InvokePattern.Pattern, out var pattern) ||
+            !before.Same(Agent.ReadStrip(window, ct)) || FixtureTab(window, id, ct).Id != tab.Id ||
+            Title(window.Handle).Contains('*')) return false;
+        ((InvokePattern)pattern).Invoke();
+        for (int i = 0; i < 15; i++)
+        {
+            Thread.Sleep(80);
+            if (Pid(window.Handle) != window.Pid) return !shared;
+            if (window.Active && before.RemovedOnly(Agent.ReadStrip(window, ct), tab.Id)) return true;
+        }
+        return false;
+    }
     static async Task Notepad(MainWindow? main = null, string mode = "--notepad-test")
     {
-        if (Process.GetProcessesByName("notepad").Length != 0) throw new InvalidOperationException("记事本正在使用，已跳过。");
+        bool shared = Process.GetProcessesByName("notepad").Length != 0;
         var id = "sky-mvp-" + Guid.NewGuid().ToString("N");
         var file = Path.Combine(Path.GetTempPath(), id + ".txt");
         string sample = "光标二号 · Windows 2026";
@@ -253,36 +319,56 @@ internal static partial class Acceptance
         var ct = timeout.Token;
         var t = await MainWindow.LaunchNotepad(ct, file);
         bool Own() => Pid(t.Handle) == t.Pid && Title(t.Handle).Contains(id);
+        void RequireFixture(string stage)
+        {
+            // A new tab may reuse the original HWND and PID. Never save it or
+            // include its (potentially unrelated) title in the test report.
+            if (Pid(t.Handle) != t.Pid) throw new InvalidOperationException($"{stage}：测试窗口已关闭或被替换。");
+            if (!Title(t.Handle).Contains(id)) throw new InvalidOperationException($"{stage}：当前标签不再是临时文件。");
+        }
         var pointer = new PointerWindow();
         try
         {
             await Task.Delay(450, ct);
-            if (!Own()) throw new InvalidOperationException("标识已变更");
+            RequireFixture("启动后");
             await Task.Run(() => AutomationElement.FromHandle(t.Handle).SetFocus(), ct);
             await t.Activate(ct);
+            // A cold launch may restore previous unsaved tabs.
+            shared |= await Task.Run(() => Agent.ReadStrip(t, ct).Tabs.Length > 1, ct);
+            if (shared) await Task.Run(() => FixtureTab(t, id, ct), ct);
             if (main != null)
             {
                 var posBefore = Pointer();
-                if (mode == "--calc-test") main.SelectTarget(t);
-                var command = "在计算器里面计算根号30的值，保留3位小数。然后把结果写入到记事本里面。";
+                if (mode == "--calc-test" || shared) main.SelectTarget(t);
+                // The file readback requires the existing document.
+                var command = "在计算器里面计算根号30的值，保留3位小数。然后把结果写入已打开的记事本文档，不要新建。";
                 if (mode == "--calc-live") command += "同时在后面加上当前的年月日星期时间，精确到分钟。然后输出一段约80字的中文测试文字。最后输出100-150中最小和最大的质数。所有内容放在同一行，用空格隔开。";
-                await main.Start(command, mode == "--calc-test" ? new RepeatProbe() : null);
-                if (main.TestCalculator == null || !main.LastNotice.Contains("√30 = 5.477"))
+                RequireFixture("计算前");
+                IPlanner? planner = mode == "--calc-test" ? new RepeatProbe() :
+                    shared ? new FixturePlanner(main.FixtureModel(), t, id) : null;
+                await main.Start(command, planner);
+                if (main.TestError != null || main.TestCalculator == null || !main.LastNotice.Contains("√30 = 5.477"))
                     throw new InvalidOperationException(main.LastNotice);
+                if (main.TestImageTarget is not { } target || target.Handle != t.Handle || target.Pid != t.Pid)
+                    throw new InvalidOperationException("计算任务未定位到原记事本窗口。");
+                RequireFixture("写入后");
                 var report = main.LastNotice;
                 if (mode == "--calc-live")
                 {
-                    await main.Start("我们刚才求的平方根保留三位小数是多少？只回答数字，不要操作电脑。");
-                    if (!main.LastNotice.Contains("5.477") || main.Completed != 0)
+                    const string question = "我们刚才求的平方根保留三位小数是多少？只回答数字，不要操作电脑。";
+                    if (shared) await main.FixtureQuestion(question, ct);
+                    else await main.Start(question);
+                    if (main.TestError != null || !main.LastNotice.Contains("5.477") || !shared && main.Completed != 0)
                         throw new InvalidOperationException("对话追问失败 " + main.LastNotice);
+                    RequireFixture("追问后");
                     main.RenderTo("conversation.png");
                 }
                 main.Hide();
-                if (!Own()) throw new InvalidOperationException("记事本目标改变");
                 await Task.Run(() => AutomationElement.FromHandle(t.Handle).SetFocus(), ct);
                 await t.Activate(ct);
                 var entry = await Task.Run(() => Desktop.Inspect(t, ct).Items.First(c => c.Role == "Document"), ct);
                 await Task.Run(() => Desktop.CheckKeyboard(t, entry, ct), ct);
+                RequireFixture("保存前");
                 t.Guard(ct);
                 Key("ctrl+s");
                 await Task.Delay(750, ct);
@@ -290,7 +376,7 @@ internal static partial class Acceptance
                 bool ok = mode == "--calc-test" ? sample == "5.477" :
                     sample.StartsWith("5.477 ") && Regex.IsMatch(sample, @"\d{2}:\d{2}(?!:)") && sample.Contains("101") && sample.Contains("149");
                 if (!ok) throw new InvalidOperationException("保存后内容错误 " + sample[..Math.Min(60, sample.Length)]);
-                File.WriteAllText(mode[2..] + ".txt", $"ok=True primaryUnchanged={posBefore == Pointer()} fileVerified=True {report} chars={sample.Length} prefix={sample[..Math.Min(36, sample.Length)]}");
+                File.WriteAllText(mode[2..] + ".txt", $"ok=True shared={shared} primaryUnchanged={posBefore == Pointer()} fileVerified=True {report} chars={sample.Length} prefix={sample[..Math.Min(36, sample.Length)]}");
                 return;
             }
             var view = await Task.Run(() => Desktop.Inspect(t, ct), ct);
@@ -298,15 +384,15 @@ internal static partial class Acceptance
                 ?? throw new InvalidOperationException("找不到文档编辑区。");
             var pos = Pointer();
             await pointer.Move(edit.Rect.Center, view.Bounds, ct);
-            if (!Own()) throw new InvalidOperationException("测试窗口已更改");
+            RequireFixture("点击前");
             await pointer.Click(t, edit, ct);
             await Task.Run(() => Desktop.CheckKeyboard(t, edit, ct), ct);
-            if (!Own()) throw new InvalidOperationException("测试窗口已更改");
+            RequireFixture("输入前");
             t.Guard(ct);
             await Agent.SendText(t, edit, sample, ct);
             await Task.Delay(180, ct);
             await Task.Run(() => Desktop.CheckKeyboard(t, edit, ct), ct);
-            if (!Own()) throw new InvalidOperationException("测试窗口已更改");
+            RequireFixture("保存前");
             t.Guard(ct); Key("ctrl+s");
             await Task.Delay(900, ct);
             var saved = (await File.ReadAllTextAsync(file, ct)).Replace("\r\n", "\n");
@@ -318,15 +404,26 @@ internal static partial class Acceptance
         {
             pointer.Close();
             if (main?.TestCalculator is { } calc) await Task.Run(() => Calculator.CloseTestWindow(calc));
+            var cleaned = false;
             if (Own() && !Title(t.Handle).Contains('*'))
             {
                 var content = File.ReadAllText(file);
-                if (content.Replace("\r\n", "\n") == sample || content == "")
+                if (content.Length > 0 && content.Replace("\r\n", "\n") == sample)
                 {
-                    using var child = Process.GetProcessById(t.Pid);
-                    if (child.MainWindowHandle == t.Handle && child.CloseMainWindow() && child.WaitForExit(1800)) File.Delete(file);
+                    try
+                    {
+                        cleaned = await Task.Run(() => CloseFixtureTab(t, id, shared));
+                        if (cleaned) File.Delete(file);
+                    }
+                    catch (Exception ex) when (ex is InvalidOperationException or OperationCanceledException or
+                        ElementNotAvailableException or System.Runtime.InteropServices.COMException or IOException)
+                    {
+                        // Never fall back to window closure if UIA changes during cleanup.
+                    }
                 }
             }
+            var log = mode[2..] + ".txt";
+            if (File.Exists(log)) File.AppendAllText(log, $" tabClosed={cleaned}");
         }
     }
     sealed class RepeatProbe : IPlanner

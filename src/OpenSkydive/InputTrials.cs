@@ -13,7 +13,7 @@ internal sealed class InputTrials
     {
         if (step.Op == "key" && step.Key.ToLowerInvariant() is "menu" or "pageup" or "pagedown")
             return step.Key.ToLowerInvariant();
-        if (step.Op is not ("rightClick" or "scroll")) return null;
+        if (step.Op is not ("rightClick" or "scroll" or "hover")) return null;
         var area = step.Id > 0 ? view.Get(step.Id).Rect.ToString() : $"{step.X / 50},{step.Y / 50}";
         return $"{step.Op}:{step.Direction}:{area}";
     }

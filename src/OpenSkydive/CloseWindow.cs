@@ -88,7 +88,6 @@ internal sealed partial class Agent
 
     async Task FinishClose(Target parent, string goal, PointerWindow pointer, CancellationToken ct)
     {
-        pointer.Hide();
         var discard = SavePrompt.DiscardRequested(goal);
         var answered = false;
         var deadline = Environment.TickCount64 + 5500;
@@ -139,7 +138,6 @@ internal sealed partial class Agent
             Count++;
             answered = true;
             Dispatched.Add("已在本次关闭的保存提示中选择不保存");
-            pointer.Hide();
             deadline = Environment.TickCount64 + 4500;
         }
         throw new InvalidOperationException(answered ? "已选「不保存」，未能确认原窗口关闭，未重复操作。" :

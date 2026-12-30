@@ -244,7 +244,20 @@ internal sealed partial class DeepSeek
                 "本轮用 end 代替 text 和 part。spans 是按顺序编号的原文片段。每步 end 为该步最后一个片段编号（含），下步从下一编号开始，严格递增，末步覆盖到最后。title 和 question 仍需保留。";
             choice = (await Request<Decision>(StageInstructions + "\n上一份计划尚未执行，error 只是校验反馈。" + format, repair, ct)).Value;
             if (choice.Mode is "reply" or "unsupported") return choice;
-            stages = TaskStage.Validate(goal, choice, pending);
+            try { stages = TaskStage.Validate(goal, choice, pending); }
+            catch (InvalidOperationException invalid) when (spans != null)
+            {
+                // Long mixed-language clauses can cause token-count errors.
+                // Show the model the failed boundaries and its original goal.
+                // Re-ground from scratch before any side effect is allowed.
+                pending.Clear();
+                var previous = choice.Stages?.Select(s => new { op = s?.Op, end = s?.End, text = s?.Text });
+                var feedback = JsonSerializer.Serialize(new { goal, previous, error = invalid.Message }, Json);
+                choice = (await Request<Decision>(StageInstructions +
+                    "\n编号方案未通过，未执行任何动作。不要再数编号。只用 text，逐步复制 goal 连续原话，使每步 text 顺序拼接后覆盖整句，保留连接词。previous 仅用于纠错。", feedback, ct)).Value;
+                if (choice.Mode is "reply" or "unsupported") return choice;
+                stages = TaskStage.Validate(goal, choice, pending);
+            }
         }
         if (pending.Count != 0)
         {

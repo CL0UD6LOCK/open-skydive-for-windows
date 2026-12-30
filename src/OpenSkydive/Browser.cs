@@ -211,6 +211,12 @@ internal sealed class Browser(Uri origin)
         view = view with { Page = page, Location = address };
         return vision ? WindowImage.Capture(t, view, ct) : view;
     }
+    internal void CheckPagePoint(Target target, Native.Pt point)
+    {
+        var doc = Page(target);
+        if (doc == null || !Desktop.ToBox(doc.Current.BoundingRectangle).Contains(point))
+            throw new TargetUnavailableException("落点不在网页内容区域。");
+    }
     internal void Check(Target target, Snapshot view, ControlRef? item)
     {
         var doc = Page(target);

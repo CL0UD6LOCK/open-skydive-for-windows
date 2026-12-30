@@ -7,7 +7,12 @@ internal sealed partial class Agent
     // Only a verified minimize may leave our bound window in the background.
     // Other focus changes retain the usual stop-on-user-takeover behavior.
     Target? minimized;
-    internal bool ExpectedFocusChange => Switching || minimized is { } t &&
+    Target? followFrom;
+    long followUntil;
+    internal bool ExpectedFocusChange => Switching ||
+        followUntil > Environment.TickCount64 && followFrom is { } parent &&
+            popups.NewOwnedDialog(GetForegroundWindow(), parent) ||
+        minimized is { } t &&
         Pid(t.Handle) == t.Pid && IsIconic(t.Handle);
 
     internal async Task<string> SetWindowState(Target target, string op, CancellationToken ct)

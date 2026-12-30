@@ -74,7 +74,6 @@ internal sealed partial class Agent
                     }
                     catch (FocusPendingException) { /* The focus hint was stale. */ }
                 }
-                pointer.Hide();
                 Avoid?.Invoke(box.Rect.Center);
                 try
                 {
@@ -89,7 +88,6 @@ internal sealed partial class Agent
                     if (!FullScreen(target.Handle) && await ExpandIfPossible(target, view.Bounds, ct))
                         status(UiLang.Pick("输入框被遮挡，已最大化并重新定位…", "Maximized to locate hidden input…"));
                 }
-                finally { pointer.Hide(); }
             }
             catch (Exception ex) when (ex is ElementNotAvailableException or FocusPendingException)
             {

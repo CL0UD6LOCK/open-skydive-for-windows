@@ -90,7 +90,7 @@ internal static class UiLang
         ("UiSystemDrag", "拖动时借用主鼠标 · 记住选择", "Use primary mouse for drags · Remember"),
         ("UiDragHelp", "适合需要持续按住鼠标的游戏和画布。松开后归位，移动鼠标或按 Esc 可打断。", "For games and canvases that poll button state. The pointer returns after release. Move it or press Esc to interrupt."),
         ("UiSystemMouse", "系统鼠标兼容模式 · 本次启动", "Full mouse compatibility · This session"),
-        ("UiMouseHelp", "拖动、双击、右键和滚轮等都可借用主鼠标，正常结束后归位。手动移动或按 Esc 会打断。", "Use the primary mouse for drags, double-clicks, right-clicks and scrolling. Move it or press Esc to interrupt."),
+        ("UiMouseHelp", "悬停展开菜单、拖动、双击、右键和滚轮可借用主鼠标，正常结束后归位。手动移动或按 Esc 会打断。", "Use the primary mouse for hovering, drags, double-clicks, right-clicks and scrolling. Move it or press Esc to interrupt."),
         ("UiAloud", "朗读语音提问的回复", "Read voice replies aloud"),
         ("UiManage", "管理记忆   ·   偏好与别称", "Manage memory   ·   Preferences and aliases"),
         ("UiPrivacy", "听写在本机完成。当前服务会收到近期对话、已启用的记忆和控件信息。自动视觉可能发送目标窗口截图。", "Dictation runs locally. The provider receives recent messages, enabled memories and control details. Vision can send window images."),

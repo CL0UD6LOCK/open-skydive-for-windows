@@ -226,21 +226,26 @@ internal static partial class Acceptance
             {
                 var root = AutomationElement.FromHandle(t.Handle);
                 var query = new PropertyCondition(AutomationElement.ControlTypeProperty, ControlType.Document);
-                var doc = root.FindFirst(TreeScope.Descendants, query);
-                for (int i = 0; doc == null && i < 10; i++)
+                // The document can exist before its body (or expose only
+                // plain text). Poll for the field as well as its container.
+                for (int i = 0; !t.Active && i < 10; i++)
                 {
+                    ct.ThrowIfCancellationRequested();
+                    var doc = root.FindFirst(TreeScope.Descendants, query);
+                    var control = doc?.FindFirst(TreeScope.Descendants,
+                        new PropertyCondition(AutomationElement.IsKeyboardFocusableProperty, true));
+                    if (control != null && Pid(t.Handle) == t.Pid)
+                    {
+                        control.SetFocus();
+                        break;
+                    }
                     await Task.Delay(150, ct);
-                    doc = root.FindFirst(TreeScope.Descendants, query);
                 }
-                var control = doc?.FindFirst(TreeScope.Descendants,
-                    new PropertyCondition(AutomationElement.IsKeyboardFocusableProperty, true));
-                ct.ThrowIfCancellationRequested();
-                if (control != null && Pid(t.Handle) == t.Pid) control.SetFocus();
-                else throw new InvalidOperationException($"{t.Process} 测试页面尚不可用。");
             }, ct).WaitAsync(TimeSpan.FromSeconds(4), ct);
             await Task.Delay(230, ct);
         }
-        if (!t.Active) await Task.Run(() => AutomationElement.FromHandle(t.Handle).SetFocus(), ct).WaitAsync(TimeSpan.FromSeconds(4), ct);
+        // Chromium's top-level window may reject UIA focus even when
+        // its document will accept it. Let the production activator choose.
         await t.Activate(ct);
         await Task.Delay(350, ct);
     }

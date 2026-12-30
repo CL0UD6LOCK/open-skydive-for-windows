@@ -40,6 +40,30 @@ internal static partial class LegacyCheck
 
     internal static bool Usable(int state) => (state & (Protected | 0x18001)) == 0;
 
+    // Reacquire from the actual point for every read. In some hosts the UIA
+    // focus is the whole page, while MSAA exposes the active child reliably.
+    // Values are used only for local readback, never included in Describe.
+    internal static string? ReadQuery(Target t, LegacyTarget field, CancellationToken ct)
+    {
+        t.Guard(ct);
+        var point = field.Rect.Center;
+        if (field.Role is not (42 or 46) || !Desktop.IsSearch(field.OriginalLabel) || !Hit(t.Handle, point)) return null;
+        try
+        {
+            if (AccessibleObjectFromPoint(point, out var node, out var child) != 0 || child is not int id || id < 0 ||
+                node.get_accState(id) is not int state || !QueryFocus(state) ||
+                node.get_accRole(id) is not int role || role != field.Role || Describe(node, id, role) != field)
+                return null;
+            var value = node.get_accValue(id);
+            t.Guard(ct);
+            return Hit(t.Handle, point) && node.get_accState(id) is int after && QueryFocus(after) ? value : null;
+        }
+        catch (COMException) { return null; }
+    }
+
+    // STATE_SYSTEM_FOCUSED required, STATE_SYSTEM_READONLY rejected.
+    internal static bool QueryFocus(int state) => Usable(state) && (state & 0x44) == 4;
+
     static LegacyTarget Describe(IAccessible node, int id, int role)
     {
         node.accLocation(out int left, out int top, out int width, out int height, id);
@@ -54,6 +78,10 @@ internal static partial class LegacyCheck
     internal static List<ControlRef> ReadVisible(Target t, CancellationToken ct, int budgetMs)
     {
         var until = Environment.TickCount64 + budgetMs;
+        // Some hosts enumerate an entire shell before entering a nested
+        // document. A timed-out toolbar alone is a misleading action list.
+        bool InBudget(List<ControlRef> controls) => Environment.TickCount64 < until ||
+            (controls.Count < 12 && !controls.Any(c => c.SearchField) && Environment.TickCount64 < until + 1100);
         var bounds = Bounds(t.Handle);
         var root = UI.FromHandle(t.Handle);
         var surfaces = new List<nint>();
@@ -70,7 +98,7 @@ internal static partial class LegacyCheck
                 queue.Enqueue((client, 0));
         }
         int remaining = 1200;
-        while (queue.TryDequeue(out var entry) && remaining-- > 0 && items.Count < 64 && Environment.TickCount64 < until)
+        while (queue.TryDequeue(out var entry) && remaining-- > 0 && items.Count < 64 && InBudget(items))
         {
             ct.ThrowIfCancellationRequested();
             var (node, id) = entry;
@@ -83,8 +111,8 @@ internal static partial class LegacyCheck
                     var rect = label.Rect;
                     if (label.Name.Length > 0 && rect.Width >= 6 && rect.Height >= 6 &&
                         bounds.Contains(rect.Center) && Hit(t.Handle, rect.Center) && seen.Add(label))
-                        items.Add(new(items.Count + 1, kind, label.Name, rect, root, false, false)
-                            { Legacy = label, SearchField = kind == "Input" && Desktop.IsSearch(label.Name) });
+                        items.Add(new(items.Count + 1, kind, label.Name, rect, root, kind == "Input" && (state & 4) != 0, false)
+                            { Legacy = label, SearchField = kind == "Input" && (state & 0x40) == 0 && Desktop.IsSearch(label.Name) });
                 }
                 if (id != 0) continue;
                 var count = Math.Min(node.accChildCount, 128);

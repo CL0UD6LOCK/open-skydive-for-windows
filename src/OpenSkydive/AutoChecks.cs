@@ -306,6 +306,7 @@ internal static partial class Acceptance
             throw new InvalidOperationException("设置未阻止截图");
         }
         catch (InvalidOperationException ex) when (ex.Message.Contains("已关闭自动视觉") && off.Calls == 1) { }
+        await CheckStaleControls(t, ct);
         await CheckTimeouts(t, ct);
         var password = new Window { Width = 320, Height = 140, Content = new System.Windows.Controls.PasswordBox { Margin = new Thickness(20) } };
         File.AppendAllText("auto-trace.txt", "checking password field\n");
@@ -327,7 +328,7 @@ internal static partial class Acceptance
         }
         finally { password.Close(); }
         await CheckPopups(ct);
-        File.WriteAllText("auto-test.txt", "ok=True windowMatch=True activated=True controlsFirst=True visualRounds=1 resumedControls=True noReplay=True optOut=True passwordBlocked=True ownedPopup=True lateOwner=True existingBlocked=True siblingBlocked=True timeoutFallback=True delayedScan=True delayedPasswordBlocked=True privacyRetry=True privacyFallbackVision=True privacyRetryBlocked=True boundedPrivacyRetry=True lateClickBlocked=True inFlightNotRetried=True");
+        File.WriteAllText("auto-test.txt", "ok=True windowMatch=True activated=True controlsFirst=True visualRounds=1 resumedControls=True noReplay=True optOut=True passwordBlocked=True ownedPopup=True lateOwner=True existingBlocked=True siblingBlocked=True timeoutFallback=True delayedScan=True delayedPasswordBlocked=True privacyRetry=True privacyFallbackVision=True privacyRetryBlocked=True boundedPrivacyRetry=True lateClickBlocked=True inFlightNotRetried=True staleBatch=True staleBounded=True");
     }
 
     sealed class ObservationComplete : Exception;

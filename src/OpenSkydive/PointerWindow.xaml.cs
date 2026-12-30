@@ -16,6 +16,20 @@ public partial class PointerWindow : Window
         InitializeComponent();
         SourceInitialized += (_, _) => { handle = new WindowInteropHelper(this).Handle; Overlay(handle); };
     }
+    // This is a separate non-activating, click-through HWND. PrintWindow
+    // captures the target HWND only, so keep the pointer visible even during
+    // observation. Moving an overlay unnecessarily can dismiss a hover menu.
+    internal void Begin(Target target)
+    {
+        var b = Bounds(target.Handle);
+        var screen = VirtualScreen();
+        int left = Math.Max(b.Left, screen.Left), top = Math.Max(b.Top, screen.Top);
+        int width = Math.Min(b.Right, screen.Right) - left;
+        int height = Math.Min(b.Bottom, screen.Bottom) - top;
+        if (width <= 0 || height <= 0) return;
+        if (IsVisible && last is { } p && b.Contains(p) && screen.Contains(p)) return;
+        Place(new Pt(left + Math.Min(70, width / 4), top + Math.Min(60, height / 4)));
+    }
     internal void Place(Pt p)
     {
         if (!IsVisible) { Opacity = 0; Show(); }
@@ -74,7 +88,6 @@ public partial class PointerWindow : Window
             }
             catch (MovedPointException) when (Volatile.Read(ref dispatched) == 0 && attempt < 4 && control.Menu == null)
             {
-                Hide();
                 verifiedPoint = null;
                 retrying?.Invoke();
                 await Task.Delay(80 << attempt, ct);

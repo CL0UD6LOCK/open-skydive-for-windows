@@ -1,6 +1,7 @@
 using System.Diagnostics;
 using System.Runtime.InteropServices;
 using System.Text;
+using System.Windows.Automation;
 
 namespace OpenSkydive;
 
@@ -73,6 +74,14 @@ internal static class Native
     [DllImport("user32.dll")] internal static extern bool ShowWindowAsync(nint h, int cmd);
     [DllImport("user32.dll")] internal static extern bool SetForegroundWindow(nint h);
     [DllImport("user32.dll")] internal static extern nint GetForegroundWindow();
+    [StructLayout(LayoutKind.Sequential)]
+    struct LastInput { public uint Size, Time; }
+    [DllImport("user32.dll")] static extern bool GetLastInputInfo(ref LastInput info);
+    internal static uint? InputStamp()
+    {
+        var info = new LastInput { Size = (uint)Marshal.SizeOf<LastInput>() };
+        return GetLastInputInfo(ref info) ? info.Time : null;
+    }
     [DllImport("user32.dll")] internal static extern nint GetAncestor(nint h, int flags);
     [DllImport("user32.dll")] internal static extern nint GetWindow(nint h, uint command);
     [DllImport("user32.dll")] internal static extern nint WindowFromPoint(Pt p);
@@ -200,6 +209,27 @@ internal static class Native
         }
         finally { Send([K(vk,0,3)]); }
     }
+    // Single desktop editing chords. The browser, system shortcuts and
+    // text entry have separate action paths. Never leave modifiers held.
+    internal static bool EditingChord(string? name)
+    {
+        if (name == null || Keys.ContainsKey(name)) return false;
+        var parts = name.ToLowerInvariant().Split('+');
+        if (parts is not (["ctrl", _] or ["ctrl", "shift", _]) || parts[^1].Length != 1) return false;
+        var key = parts[^1][0];
+        return char.IsAsciiLetterOrDigit(key) && !"dopqswxvc".Contains(key);
+    }
+
+    internal static void PressEditingChord(string name)
+    {
+        if (!EditingChord(name)) throw new ArgumentException(nameof(name));
+        ushort key = char.ToUpperInvariant(name[^1]);
+        if (ModifierHeld() || Held(key)) throw new InvalidOperationException("检测到手动按键，已让出控制。");
+        var shift = name.Count(c => c == '+') == 2;
+        Send(shift
+            ? [K(17,0,0), K(16,0,0), K(key,0,0), K(key,0,2), K(16,0,2), K(17,0,2)]
+            : [K(17,0,0), K(key,0,0), K(key,0,2), K(17,0,2)]);
+    }
     public static void Key(string name)
     {
         var vk = Keys[name];
@@ -242,6 +272,8 @@ internal static class Native
     ]);
 }
 
+internal sealed class ForegroundChangedException() : InvalidOperationException("已停止，目标窗口失去焦点。");
+
 internal record Target(nint Handle, int Pid, string Process, string Title)
 {
     // Use the product name for display when the window title is the short
@@ -254,39 +286,66 @@ internal record Target(nint Handle, int Pid, string Process, string Title)
     {
         ct.ThrowIfCancellationRequested();
         if (Native.Held(27)) throw new InvalidOperationException("按下了 Esc，已停止。");
-        if (!Active) throw new InvalidOperationException("已停止，目标窗口失去焦点。");
+        if (!Active) throw new ForegroundChangedException();
         if (Native.ModifierHeld() || Native.Held(1) || Native.Held(2)) throw new InvalidOperationException("检测到手动操作，已停止。");
     }
     public async Task Activate(CancellationToken ct)
     {
         ct.ThrowIfCancellationRequested();
         if (Native.Pid(Handle) != Pid) throw new InvalidOperationException("目标窗口已关闭，未切换到其他窗口。");
-        if (Native.IsIconic(Handle)) { Native.ShowWindowAsync(Handle, 9); await Task.Delay(160, ct); }
         var previous = Native.GetForegroundWindow();
-        if (!Active) Native.SetForegroundWindow(Handle);
+        var input = Native.InputStamp();
+        bool CanRequest() => !ct.IsCancellationRequested && Native.GetForegroundWindow() == previous &&
+            Native.Pid(Handle) == Pid && Native.IsWindowEnabled(Handle) && Native.IsWindowVisible(Handle) &&
+            !Native.Held(1) && !Native.Held(2) && !Native.Held(27) && !Native.ModifierHeld() &&
+            input != null && Native.InputStamp() == input;
+        if (Native.IsIconic(Handle) && CanRequest()) { Native.ShowWindowAsync(Handle, 9); await Task.Delay(160, ct); }
+        if (!Active && CanRequest()) Native.SetForegroundWindow(Handle);
         for (int i = 0; i < 24; i++)
         {
-            if (Active && !Native.ModifierHeld() && !Native.Held(1)) return;
-            // Foreground activation may be delayed or denied by the window
-            // manager. Focus the same root only while the previous app is still
-            // in front. Never click an arbitrary client-area point.
-            if (i == 4 && !Active && Native.GetForegroundWindow() == previous &&
-                Native.IsWindowEnabled(Handle) && Native.IsWindowVisible(Handle) && !Native.Held(1) && !Native.ModifierHeld())
+            if (Active && !Native.ModifierHeld() && !Native.Held(1) && !Native.Held(2)) return;
+            if (i is 4 or 9 && !Active && CanRequest())
             {
+                // A frame can be ready before its renderer. On retry prefer
+                // the window's own last focus, then a visible document surface.
+                // A late UIA lookup must never take focus after our deadline.
+                bool retry = i == 9;
+                if (retry && Native.SetForegroundWindow(Handle)) continue;
+                using var attempt = CancellationTokenSource.CreateLinkedTokenSource(ct);
+                attempt.CancelAfter(retry ? 800 : 500);
+                var token = attempt.Token;
                 try
                 {
                     await Task.Run(() =>
                     {
-                        var root = System.Windows.Automation.AutomationElement.FromHandle(Handle);
-                        if (!ct.IsCancellationRequested && Native.GetForegroundWindow() == previous &&
-                            Native.Pid(Handle) == Pid && !Native.Held(1) && !Native.ModifierHeld()) root.SetFocus();
-                    }, ct).WaitAsync(TimeSpan.FromMilliseconds(500), ct);
+                        var root = AutomationElement.FromHandle(Handle);
+                        var surface = root;
+                        if (retry)
+                        {
+                            var owner = Native.FocusOwner(Handle);
+                            if (owner != 0 && owner != Handle && Native.IsWindowVisible(owner))
+                                surface = AutomationElement.FromHandle(owner);
+                            else
+                                surface = root.FindFirst(TreeScope.Descendants, new AndCondition(
+                                    new PropertyCondition(AutomationElement.ControlTypeProperty, ControlType.Document),
+                                    new PropertyCondition(AutomationElement.IsKeyboardFocusableProperty, true),
+                                    new PropertyCondition(AutomationElement.IsOffscreenProperty, false))) ?? root;
+                            if (!surface.Current.IsEnabled || surface.Current.IsPassword ||
+                                owner != 0 && owner != Handle && Native.FocusOwner(Handle) != owner) return;
+                        }
+                        if (!token.IsCancellationRequested && CanRequest()) surface.SetFocus();
+                    }, token).WaitAsync(token);
                 }
-                catch (Exception e) when (e is InvalidOperationException or System.Windows.Automation.ElementNotAvailableException
-                    or TimeoutException or System.Runtime.InteropServices.COMException) { }
+                catch (OperationCanceledException) when (!ct.IsCancellationRequested) { }
+                catch (Exception e) when (e is InvalidOperationException or ElementNotAvailableException
+                    or ArgumentException or COMException) { }
             }
             await Task.Delay(45, ct);
         }
+#if DEVTOOLS
+        System.IO.File.AppendAllText("activation-trace.txt",
+            $"stableWindow={Native.GetForegroundWindow()==previous} stableInput={Native.InputStamp()==input} enabled={Native.IsWindowEnabled(Handle)} ready={CanRequest()} focusOwner={Native.FocusOwner(Handle)!=0}\n");
+#endif
         throw new InvalidOperationException("未能切到目标。请先打开该窗口，再唤出助手。");
     }
 }

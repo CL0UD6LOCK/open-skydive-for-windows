@@ -11,7 +11,7 @@ internal static partial class Acceptance
     sealed class SearchCheck(Browser site) : IPlanner
     {
         public bool Found;
-        bool submitted;
+        int requested;
         public async Task<Plan> Next(string goal, Target target, Snapshot view, List<string> history, CancellationToken ct)
         {
             var edits = view.Items.Where(c => c.Role == "Edit" && c.Editable).OrderBy(c => c.Rect.Top).ToArray();
@@ -31,13 +31,22 @@ internal static partial class Acceptance
                 Found = true;
                 return new Plan([], true);
             }
-            if (!submitted && view.Location?.Host == "www.bilibili.com" && edits.Length > 0)
+            if (!history.Any(h=>h.Contains("已提交搜索") || h.Contains("Search submitted")) &&
+                requested < 3 && view.Location?.Host == "www.bilibili.com" && edits.Length > 0)
             {
+                foreach (var e in edits)
+                {
+                    var pt = e.Rect.Center;
+                    var at = await Task.Run(() => System.Windows.Automation.AutomationElement.FromPoint(
+                        new System.Windows.Point(pt.X,pt.Y)).Current.ControlType.ProgrammaticName,ct);
+                    File.AppendAllText("site-trace.txt", $"field={e.Id} search={e.SearchField} xy={pt.X-view.Bounds.Left},{pt.Y-view.Bounds.Top} at={at}\n");
+                }
                 var input = edits.FirstOrDefault(c => c.Name.Contains("搜"));
                 if (input == null) throw new InvalidOperationException("测试未定位搜索框。");
-                var p = await Task.Run(() => Desktop.Locate(target, input, ct), ct);
-                File.AppendAllText("site-trace.txt", $"editCenter={p == input.Rect.Center} searchLabel={input.Name.Contains("搜")}\n");
-                submitted = true;
+                // Exercise normal location and recovery in Agent.Dispatch.
+                // The read-only preflight used to abort before the agent could
+                // reobserve. Never mark a planned search as already submitted.
+                requested++;
                 return new Plan([new Step("search", input.Id, Term)], false);
             }
             return new Plan([new Step("wait")], false);
@@ -59,7 +68,7 @@ internal static partial class Acceptance
             await site.WaitReady(t, ct);
             await Task.Delay(2400, ct);
             var check = new SearchCheck(site);
-            var agent = new Agent(check, _ => { });
+            var agent = new Agent(check, msg => File.AppendAllText("site-trace.txt", msg+"\n"));
             var pos = Pointer();
             await agent.Run(t, "搜索" + Term, ct, site);
             if (!check.Found || agent.Count != 1) throw new InvalidOperationException("未验证搜索结果。");

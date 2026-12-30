@@ -58,7 +58,6 @@ internal sealed partial class Agent
         }
         async Task<Snapshot> Capture()
         {
-            pointer.Hide();
             Check();
             if (lockedDocument != null && lockedDocument != await Read(CurrentDocument, ct))
                 throw new InvalidOperationException("当前页面已切换，未继续。");
@@ -267,7 +266,6 @@ internal sealed partial class Agent
                         else Retry(e.Message);
                         completed = false; break;
                     }
-                    finally { pointer.Hide(); }
                     await Task.Delay(180, ct);
                     if (grid != null && i == 0 && selection == null)
                     {

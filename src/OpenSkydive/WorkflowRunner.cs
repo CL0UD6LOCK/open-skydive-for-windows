@@ -24,6 +24,9 @@ internal sealed partial class DeepSeek
 internal sealed partial class Agent
 {
     Agent? phaseWorker;
+    // The outer operation owns the pointer across all child agents and
+    // closes it once, including on pause, cancellation or an exception.
+    internal PointerWindow? SharedPointer { get; set; }
     internal Agent FocusOwner => phaseWorker ?? this;
     internal Agent? LastWorker { get; private set; }
     internal WorkflowPause? PausedWorkflow { get; private set; }
@@ -63,7 +66,7 @@ internal sealed partial class Agent
         throw new InvalidOperationException(UiLang.Pick("未找到可核实开关状态的开始按钮，未切换。", "No verifiable start control. Left unchanged."));
     }
 
-    async Task<string> OperatePhase(Target target, WorkPhase phase, CancellationToken ct)
+    async Task<string> OperatePhase(Target target, WorkPhase phase, PointerWindow pointer, CancellationToken ct)
     {
         // A fresh action loop prevents popup stacks, budgets, completion flags,
         // and stale item identifiers from following us across applications.
@@ -71,7 +74,7 @@ internal sealed partial class Agent
         {
             Avoid = Avoid, Reveal = Reveal, SystemMouse = SystemMouse, SystemDragOnly = SystemDragOnly,
             Closures = Closures, RenewTimeout = RenewTimeout, VisualFirst = phase.Visual,
-            NewDocument = phase.NewDocument, Controls = Controls, ActiveTarget = target
+            NewDocument = phase.NewDocument, Controls = Controls, ActiveTarget = target, SharedPointer = pointer
         };
         phaseWorker = LastWorker = child;
         try
@@ -109,7 +112,7 @@ internal sealed partial class Agent
         var pinned = resume?.CompletedTargets.ToList() ?? [];
         var sessions = resume?.Sessions ?? [];
         var done = resume?.Results.ToList() ?? [];
-        var pointer = new PointerWindow { Avoid = Avoid };
+        var pointer = SharedPointer ?? new PointerWindow { Avoid = Avoid };
         int index = done.Count;
         int checkpoint = Count;
         ActiveTarget = first;
@@ -126,6 +129,7 @@ internal sealed partial class Agent
                 if (!from.Active && !destination.Active)
                     throw new InvalidOperationException(UiLang.Pick("切换期间前台已变化。", "Foreground changed during handoff."));
                 await SwitchTo(from, destination, ct);
+                pointer.Begin(destination);
                 return destination;
             }
             finally { Switching = false; }
@@ -145,6 +149,7 @@ internal sealed partial class Agent
 
         try
         {
+            pointer.Begin(first);
             for (; index < phases.Length; index++)
             {
                 checkpoint = Count;
@@ -163,7 +168,6 @@ internal sealed partial class Agent
                         await pair.Start(pointer, () => Mark(UiLang.Pick("已派发开始 · ", "Start dispatched · ") + pair.Label), ct);
                         sessions.Add(index + 1, pair);
                         done.Add(UiLang.Pick("已核实启动 · ", "Started · ") + pair.Label);
-                        pointer.Hide();
                         Reveal?.Invoke();
                         break;
                     case "stop":
@@ -175,7 +179,7 @@ internal sealed partial class Agent
                         Mark(done[^1]);
                         break;
                     default:
-                        done.Add(await OperatePhase(target!, part, ct));
+                        done.Add(await OperatePhase(target!, part, pointer, ct));
                         pinned[index] = LastWorker?.ContextTarget ?? ActiveTarget!;
                         break;
                 }
@@ -218,6 +222,6 @@ internal sealed partial class Agent
             throw new InvalidOperationException(UiLang.Pick($"第 {index + 1}/{phases.Length} 阶段未完成。", $"Phase {index + 1}/{phases.Length} incomplete. ") +
                 reason + " " + string.Join(" ", cleanup), ex);
         }
-        finally { pointer.Close(); Reveal?.Invoke(); }
+        finally { if (SharedPointer == null) pointer.Close(); Reveal?.Invoke(); }
     }
 }

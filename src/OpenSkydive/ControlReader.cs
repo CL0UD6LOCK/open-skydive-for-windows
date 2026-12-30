@@ -80,15 +80,18 @@ internal sealed class ControlReader
             try
             {
                 var items = await Task.Run(() => LegacyCheck.ReadVisible(target, token, 1500), token)
-                    .WaitAsync(TimeSpan.FromMilliseconds(1700), ct);
+                    .WaitAsync(TimeSpan.FromMilliseconds(2800), ct);
                 target.Guard(ct);
                 if (Bounds(target.Handle) == bounds && items.Count > 0)
                 {
                     // Keep search results visible while the editor retains
-                    // focus. Only the UIA editor can receive text.
+                    // focus. Keep its search semantics if UIA omitted the label.
                     if (focused?.Bounds == bounds && focused.Items.FirstOrDefault() is { } field)
                     {
-                        items.RemoveAll(c => c.Role == "Input" && c.Rect.Contains(field.Rect.Center));
+                        var overlapping = items.Where(c => c.Role == "Input" && c.Rect.Contains(field.Rect.Center)).ToArray();
+                        if (overlapping is [{ SearchField: true }] && field.Role == "Edit")
+                            field = field with { SearchField = true };
+                        items.RemoveAll(c => overlapping.Contains(c));
                         items.Insert(0, field);
                         for (var i = 0; i < items.Count; i++) items[i] = items[i] with { Id = i + 1 };
                     }

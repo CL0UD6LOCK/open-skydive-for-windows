@@ -26,12 +26,15 @@ internal sealed partial class Agent(IPlanner planner, Action<string> status, boo
     internal long ObserveMs { get; private set; }
     internal long CaptureMs { get; private set; }
     internal long ModelMs { get; private set; }
+    (nint Handle, int Pid, string Name)? boundApplication;
 
     async Task<Plan> PlanNext(string goal, Target target, Snapshot view, List<string> history, CancellationToken ct)
     {
         var start = Environment.TickCount64;
         ModelCalls++;
-        try { return await planner.Next(goal, target, view with { Budget = budget.Context(Count) }, history, ct); }
+        var app = boundApplication is { } known && known.Handle == target.Handle && known.Pid == target.Pid
+            ? known.Name : target.AppLabel;
+        try { return await planner.Next(goal, target, view with { Budget = budget.Context(Count), Application = app }, history, ct); }
         finally { ModelMs += Environment.TickCount64 - start; }
     }
     readonly PopupTracker popups = new();
@@ -42,11 +45,16 @@ internal sealed partial class Agent(IPlanner planner, Action<string> status, boo
     public bool DidWrite { get; private set; }
     public string? CalculationReport { get; private set; }
     public string Progress { get; private set; } = "";
+    // A keyboard Invoke may move focus away from a transient web menu.
+    // Remember only the immediately preceding hover in the same document.
+    (nint Handle, int Pid, Uri? Page)? lastHover;
     int writesStarted;
     bool verifiedWrite;
     WebWork? webWork;
     readonly Dictionary<string, string> written = [];
-    static string Identity(ControlRef c) => string.Join(".", c.Element.GetRuntimeId());
+    (nint Handle, int Pid, string Query)? lastQuery;
+    static string Identity(ControlRef c) => c.Legacy is { } field
+        ? $"embedded:{field.Role}:{field.Rect.Center}:{field.OriginalLabel}" : string.Join(".", c.Element.GetRuntimeId());
     static string Normalize(string text) => text.Replace("\r\n", "\n").Replace('\r', '\n');
     internal static bool MatchesTemplate(string? before, string? expected)
     {
@@ -66,7 +74,7 @@ internal sealed partial class Agent(IPlanner planner, Action<string> status, boo
         if (!string.IsNullOrWhiteSpace(plan.Problem)) throw new InvalidOperationException("无法继续 · " + plan.Problem[..Math.Min(plan.Problem.Length, 140)]);
         if (plan.Actions is null || plan.Actions.Length > 10 ||
            (plan.Actions.Length == 0 && (history.Count == 0 || !plan.Finish))) throw new InvalidOperationException("没有可安全执行的动作。");
-        if (screen.InMenu && plan.Actions.Length != 0 && plan.Actions is not [{ Op: "click" or "wait" }])
+        if (screen.InMenu && plan.Actions.Length != 0 && plan.Actions is not [{ Op: "click" or "wait" or "hover" }])
             throw new InvalidPlanException();
         foreach (var s in plan.Actions)
         {
@@ -74,16 +82,21 @@ internal sealed partial class Agent(IPlanner planner, Action<string> status, boo
             switch (s.Op)
             {
                 case "click": screen.Get(s.Id); break;
+                case "hover" when plan.Actions.Length == 1 && !s.Retry &&
+                    (s.Id > 0 ? !screen.Get(s.Id).KeyboardOnly :
+                        s.Id == 0 && screen.Image != null && !screen.InMenu &&
+                        s.X is >= 0 and <= 1000 && s.Y is >= 0 and <= 1000 &&
+                        s.Text is { Length: > 0 and <= 100 } && !s.Text.Any(char.IsControl)): break;
                 case "rightClick" or "scroll" when plan.Actions.Length == 1 && !s.Retry &&
                     (s.Op == "rightClick" ? screen.Page == null :
                         s.Direction is "up" or "down" && s.Notches is >= 1 and <= 5) &&
-                    (s.Id > 0 ? screen.Items.Any(i => i.Id == s.Id && i.Menu == null) :
+                    (s.Id > 0 ? screen.Get(s.Id).Menu == null :
                         s.Id == 0 && screen.Image != null && screen.Page == null &&
                         s.X is >= 0 and <= 1000 && s.Y is >= 0 and <= 1000 &&
                         s.Text is { Length: > 0 and <= 100 } && !s.Text.Any(char.IsControl)): break;
                 case "doubleClick" when screen.Page == null && plan.Actions.Length == 1 &&
                     screen.Get(s.Id).CanActivate && !s.Retry && s.Purpose is null or "open" or "play": break;
-                case "drag" when screen.Image != null && (screen.Page == null || turnGesture) && plan.Actions.Length == 1 &&
+                case "drag" when screen.Image != null && (screen.Page == null || screen.Location != null || turnGesture) && plan.Actions.Length == 1 &&
                     s.Mouse is "left" or "middle" && s.X is >= 0 and <= 1000 && s.Y is >= 0 and <= 1000 &&
                     s.EndX is >= 0 and <= 1000 && s.EndY is >= 0 and <= 1000 && (s.X != s.EndX || s.Y != s.EndY) &&
                     s.Text is { Length: > 0 and <= 100 } && !s.Text.Any(char.IsControl): break;
@@ -92,7 +105,10 @@ internal sealed partial class Agent(IPlanner planner, Action<string> status, boo
                 case "wait" or "maximize" or "restore" when plan.Actions.Length == 1: break;
                 case "minimize" when plan.Actions.Length == 1 && plan.Finish: break;
                 case "switch" when plan.Actions.Length == 1 && s.Text is { Length: > 0 and <= 64 }: break;
-                case "search" when plan.Actions.Length == 1 && screen.Get(s.Id).Editable &&
+                case "type" when plan.Actions.Length == 1 && screen.Get(s.Id).EmbeddedSearch && !s.Append &&
+                    string.IsNullOrEmpty(s.Chat) && s.Text is { Length: > 0 and <= 200 } && !s.Text.Any(char.IsControl):
+                    break;
+                case "search" when plan.Actions.Length == 1 && (screen.Get(s.Id).Editable || screen.Get(s.Id).EmbeddedSearch) &&
                     (screen.Page != null || screen.Get(s.Id).SearchField) &&
                     s.Text is { Length: > 0 and <= 200 } && !s.Text.Any(char.IsControl):
                     break;
@@ -100,10 +116,17 @@ internal sealed partial class Agent(IPlanner planner, Action<string> status, boo
                 case "type" when screen.Get(s.Id).Editable && s.Text is { Length: > 0 and <= 4096 } &&
                     !s.Text.Any(c => char.IsControl(c) && c != '\n' && c != '\r' && !(c == '\t' && screen.Page != null)):
                     break;
+                case "key" when EditingChord(s.Key) && screen.Page == null && screen.Image != null &&
+                    plan.Actions.Length == 1 && !screen.InMenu && !screen.InPopup &&
+                    screen.Items.All(c => !c.Focused || !c.Editable): break;
                 case "key" when s.Key != null && Keys.ContainsKey(s.Key) &&
                     (!MenuKey(s) || !plan.Finish && plan.Actions.Length == 1 && screen.Page == null &&
-                        screen.Items.Any(i => i.Id == s.Id && i.Focused && !i.Editable)) &&
-                    (!Keypad(s) || plan.Actions.Length == 1 && screen.Image != null && screen.Page == null): break;
+                        screen.Get(s.Id) is { Focused: true, Editable: false }) &&
+                    (!Keypad(s) || plan.Actions.Length == 1 && screen.Image != null && screen.Page == null):
+                    if (s.Key.Equals("enter", StringComparison.OrdinalIgnoreCase) &&
+                        screen.Interaction is { SelectionOnly: true, CurrentId: int selectedId })
+                        screen.Get(selectedId);
+                    break;
                 default: throw new InvalidPlanException();
             }
         }
@@ -299,7 +322,6 @@ internal sealed partial class Agent(IPlanner planner, Action<string> status, boo
         if (!selected)
         {
             calc.Guard(ct);
-            pointer.Hide();
             Switching = true;
             try { await SwitchTo(calc, target, ct); }
             finally { Switching = false; }
@@ -309,11 +331,14 @@ internal sealed partial class Agent(IPlanner planner, Action<string> status, boo
     async Task<string?> Dispatch(Target target, string goal, Browser? browser, Snapshot view, Step action, List<string> history,
         PointerWindow pointer, PointAttempts? attempts, CancellationToken ct)
     {
+        HoverInput.CheckTakeover();
+        var fromHover = lastHover == (target.Handle, target.Pid, view.Location);
+        var followMenu = fromHover && !SystemMouse && browser != null && action.Op == "click";
         var search = action.Op == "search";
         var s = search ? action with { Op = "type", Append = false } : action;
         target.Guard(ct);
         if (Bounds(target.Handle) != view.Bounds) throw new MovedPointException();
-        bool visualTarget = s.Op == "point" || s.Id == 0 && s.Op is "rightClick" or "scroll";
+        bool visualTarget = s.Op == "point" || s.Id == 0 && s.Op is "rightClick" or "scroll" or "hover";
         var control = s.Op == "key" || visualTarget ? null : view.Get(s.Id);
         if (control?.KeyboardOnly == true && s.Op != "type") throw new TargetUnavailableException("该输入框已聚焦，直接使用 type。");
         var id = s.Op == "type" ? target.Handle + ":" + Identity(control!) : "";
@@ -329,10 +354,10 @@ internal sealed partial class Agent(IPlanner planner, Action<string> status, boo
             }
             else s = s with { Text = Remainder(previous, Normalize(s.Text)), Append = s.Append || previous.Length > 0 };
         }
-        if (search && !goal.Contains(s.Text, StringComparison.OrdinalIgnoreCase) &&
-            (browser != null || s.Text.Split(' ', StringSplitOptions.RemoveEmptyEntries) is not { Length: >= 1 and <= 6 } parts ||
-                parts.Any(part => !goal.Contains(part, StringComparison.OrdinalIgnoreCase))))
-            throw new InvalidOperationException("搜索词与原指令不一致，未提交。");
+        if ((search || control?.EmbeddedSearch == true && s.Op == "type") &&
+            !QueryMatches(goal, action with { Text = s.Text }, browser == null && control!.SearchField,
+                lastQuery is { } q && q.Handle == target.Handle && q.Pid == target.Pid ? q.Query : null))
+            throw new QueryMismatchException();
         var label = control == null ? (visualTarget ? s.Text : s.Key) : string.IsNullOrEmpty(control.Name) ? control.Role : control.Name;
         if (s.Op == "click" && Regex.IsMatch(label, @"^(确认(输入)?|确定|提交|发送|OK|Confirm|Submit|Send)$", RegexOptions.IgnoreCase)
             && !Regex.IsMatch(goal, @"确认|确定|提交|发送|\b(ok|confirm|submit|send)\b", RegexOptions.IgnoreCase)
@@ -342,6 +367,7 @@ internal sealed partial class Agent(IPlanner planner, Action<string> status, boo
         {
             "click" => "Click " + label,
             "doubleClick" => "Double-click " + label,
+            "hover" => "Hover over " + label,
             "rightClick" => "Right-click " + label,
             "scroll" => $"Scroll {s.Direction} {s.Notches} · {label}",
             "type" when search => $"Search {label} for “{s.Text}” and press Enter",
@@ -352,6 +378,7 @@ internal sealed partial class Agent(IPlanner planner, Action<string> status, boo
         {
             "click" => "点按 " + label,
             "doubleClick" => "双击 " + label,
+            "hover" => "悬停在 " + label,
             "rightClick" => "右键点按 " + label,
             "scroll" => $"在「{label}」向{(s.Direction == "up" ? "上" : "下")}滚动 {s.Notches} 格",
             "type" when search => $"在{label}中搜索「{s.Text}」并按 Enter",
@@ -360,7 +387,7 @@ internal sealed partial class Agent(IPlanner planner, Action<string> status, boo
             _ => "按键 " + label
         };
         var point = visualTarget ? WindowImage.PointFor(view.Bounds, s) : default;
-        bool hasFocus = s.Op == "type" && control is { Focused: true, Editable: true };
+        bool hasFocus = s.Op == "type" && control is { Focused: true } && (control.Editable || control.EmbeddedSearch);
         string? button = null;
         if (visualTarget)
         {
@@ -381,10 +408,11 @@ internal sealed partial class Agent(IPlanner planner, Action<string> status, boo
         }
         else if (control != null && !hasFocus)
         {
-            pointer.Hide();
             Avoid?.Invoke(control.Rect.Center);
             point = await ControlReader.Locate(target, control, ct);
-            await pointer.Move(point, view.Bounds, ct);
+            // Repositioning a topmost overlay provokes Windows to send a
+            // fresh real-pointer move. Keep it still until the submenu click.
+            if (!followMenu) await pointer.Move(point, view.Bounds, ct);
         }
         if (s.Button != null && !string.IsNullOrEmpty(button) && s.Button.Name != button)
             throw new TargetUnavailableException("目标按钮上方存在其他控件，未点击。");
@@ -418,7 +446,16 @@ internal sealed partial class Agent(IPlanner planner, Action<string> status, boo
         }
         status($"{Count + 1}  ·  {msg}");
         void Attempted() => Progress = $" 已开始执行「{msg}」，结果未核实，请勿重复。";
-        if (s.Op == "point")
+        if (s.Op == "hover")
+        {
+            await PointerWindow.DispatchOnce(target, commit =>
+            {
+                browser?.Check(target, view, null);
+                if (browser != null && control == null) browser.CheckPagePoint(target, point);
+                HoverInput.Move(target, control, view, point, SystemMouse, commit, ct).GetAwaiter().GetResult();
+            }, TimeSpan.FromSeconds(3), ct);
+        }
+        else if (s.Op == "point")
         {
             // A painted target can still expose a native editor. Some UI
             // frameworks ignore posted mouse clicks when moving text focus.
@@ -446,6 +483,33 @@ internal sealed partial class Agent(IPlanner planner, Action<string> status, boo
             await PointerWindow.DispatchOnce(target, commit =>
                 WindowImage.PointerGesture(target, control, view, s, point, SystemMouse, commit, Attempted, ct),
                 TimeSpan.FromSeconds(3), ct);
+        }
+        else if (followMenu && browser != null &&
+            control is { Role: "Button" or "Hyperlink" or "MenuItem", Editable: false, Menu: null })
+        {
+            // Keep the menu open by moving directly to the new child. Recheck
+            // the exact live element after its own hover styles have settled.
+            await PointerWindow.DispatchOnce(target, commit =>
+            {
+                void Verify()
+                {
+                    browser.Check(target, view, control);
+                    try { Desktop.CheckPointerTarget(target, control, point, ct); }
+                    catch (System.Windows.Automation.ElementNotAvailableException) { throw new MovedPointException(); }
+                }
+                Verify();
+                WindowImage.Click(target, view.Bounds, point, ct, commit: commit,
+                    attempted: Attempted, beforeDown: Verify);
+            }, TimeSpan.FromSeconds(3), ct);
+            pointer.Place(point);
+        }
+        else if (s.Op == "type" && control?.EmbeddedSearch == true)
+        {
+            if (!hasFocus)
+                await pointer.Click(target, control, ct, point, Attempted, null,
+                    () => status(UiLang.Pick("正在定位搜索框", "Locating search field")));
+            await WriteQuery(target, control.Legacy!, s.Text, id, search, ct);
+            if (search) msg = UiLang.Pick("已提交搜索", "Search submitted");
         }
         else if (control != null)
         {
@@ -477,6 +541,15 @@ internal sealed partial class Agent(IPlanner planner, Action<string> status, boo
                 }
             }
         }
+        else if (s.Op == "key" && EditingChord(s.Key))
+        {
+            if (browser != null || TabCloseRequest.BrowserWindow(target) || DirectMessage.Parse(goal) != null)
+                throw new InvalidPlanException();
+            await EnsureKeyboard(target, ct);
+            target.Guard(ct);
+            Attempted();
+            PressEditingChord(s.Key);
+        }
         else if (Keypad(s))
         {
             Pt? hover = null;
@@ -499,6 +572,8 @@ internal sealed partial class Agent(IPlanner planner, Action<string> status, boo
             else await EnsureKeyboard(target, ct, canvas: TurnBased);
             target.Guard(ct); Key(s.Key);
         }
+        lastHover = s.Op == "hover" ? (target.Handle, target.Pid, view.Location) : null;
+        if (search) lastQuery = (target.Handle, target.Pid, s.Text);
         Count++;
         Progress = "";
         history.Add(msg + (control?.Function is { } hint ? $"（{hint}）" : "") +
@@ -530,6 +605,13 @@ internal sealed partial class Agent(IPlanner planner, Action<string> status, boo
                     await Read(() => Desktop.OwnedMenu(t, surface, ct), ct) is { } menu) return menu;
                 current = browser == null ? await Controls.Observe(t, autoVision, status, ct) :
                     await Read(() => browser.Inspect(t, ct, false, media), ct);
+                if (afterSearch && Controls.UsesLegacy(t) && !current.Loading && current.Items.Count == 0)
+                {
+                    // A navigation can temporarily detach the document. Allow
+                    // one local re-read before incurring an image round trip.
+                    await Task.Delay(215, ct);
+                    current = await Controls.Observe(t, autoVision, status, ct);
+                }
                 if (current.Loading || Controls.UsesImages(t)) break;
                 if (autoVision && browser == null && (!expectChange || last == null) && current.Items.Count == 0) break;
                 if (last is { Image: not null } && !expectChange) break;
@@ -611,6 +693,7 @@ internal sealed partial class Agent(IPlanner planner, Action<string> status, boo
         int imageTimeouts = 0;
         bool tryNewControls = false;
         List<string> history = [];
+        boundApplication = opened == null ? null : (target.Handle, target.Pid, opened.Name);
         if (opened != null)
             history.Add($"已定位并激活目标应用「{opened.Name}」，来源「{opened.Source}」，对应当前进程 {target.Process}。可用控件已出现时直接继续，仅有明确加载迹象时等待，不要重复打开或切回启动器。");
         var message = DirectMessage.Parse(goal);
@@ -618,7 +701,8 @@ internal sealed partial class Agent(IPlanner planner, Action<string> status, boo
         int composerMisses = 0;
         bool preparedMedia = false;
         bool detail = false;
-        var pointer = new PointerWindow { Avoid = Avoid };
+        using var hoverSession = HoverInput.BeginSession();
+        var pointer = SharedPointer ?? new PointerWindow { Avoid = Avoid };
         var first = target;
         var firstBrowser = browser;
         Snapshot? last = null;
@@ -631,6 +715,7 @@ internal sealed partial class Agent(IPlanner planner, Action<string> status, boo
         bool requestedCorrection = false;
         var allowReaim = message == null && !PointAttempts.SingleAttempt(goal);
         bool repairing = false;
+        int missingAtStep = -1, missingRetries = 0;
         VisualCounter? baseline = null;
         int unreadable = 0;
         bool media = Regex.IsMatch(goal, "播放|看视频|play video", RegexOptions.IgnoreCase);
@@ -652,6 +737,7 @@ internal sealed partial class Agent(IPlanner planner, Action<string> status, boo
         long retryAfter = 0;
         try
         {
+            pointer.Begin(target);
             if (planner is DeepSeek sender && sender.TakePendingSend(goal) is { } draft)
             {
                 if (target.Handle != draft.Window.Handle || target.Pid != draft.Window.Pid)
@@ -740,9 +826,10 @@ internal sealed partial class Agent(IPlanner planner, Action<string> status, boo
             int incomplete = 0;
             int stagnant = 0;
             var observed = new HashSet<int>();
+            followUntil = 0;
             for (int round = 0; ; round++)
+            try
             {
-                pointer.Hide();
                 if (webWork is { Submitted: true } submitted)
                 {
                     await VerifySubmission(submitted, browser, target, goal, ct);
@@ -755,6 +842,11 @@ internal sealed partial class Agent(IPlanner planner, Action<string> status, boo
                     expectChange && previousAction?.StartsWith("search:") == true);
                 prepared = null;
                 ObserveMs += Environment.TickCount64 - observedAt;
+                // A registered launcher may have returned an existing host. Its
+                // verified search field is already usable. Avoid throwing away
+                // this snapshot and walking the entire provider twice more.
+                if (starting && !view.Loading && view.Items.Any(c => c.EmbeddedSearch) && !JustStarted(target))
+                    starting = false;
                 if (starting || view.Loading)
                 {
                     await WaitForUi(target, browser, view, ct, startup: starting && !view.Loading);
@@ -820,14 +912,14 @@ internal sealed partial class Agent(IPlanner planner, Action<string> status, boo
                 }
                 needImage = false;
                 target.Guard(ct);
-                if (view.InMenu && (plan.NeedVision || plan.Actions is [{ Op: not ("click" or "wait") }]))
+                if (view.InMenu && (plan.NeedVision || plan.Actions is [{ Op: not ("click" or "wait" or "hover") }]))
                 {
                     if (repairing) throw new InvalidOperationException("未能确定菜单命令，已保留菜单。");
                     repairing = true;
                     history.Add("菜单在独立窗口中，只能从本轮菜单项里按名称选 click，不要使用主窗口坐标。");
                     continue;
                 }
-                if (plan.NeedVision || plan.Actions is [{ Op: "point" or "drag" } or { Op: "scroll" or "rightClick", Id: 0 }] || plan.Actions is [var hotkey] && Keypad(hotkey) ||
+                if (plan.NeedVision || plan.Actions is [{ Op: "point" or "drag" } or { Op: "scroll" or "rightClick" or "hover", Id: 0 }] || plan.Actions is [var hotkey] && (Keypad(hotkey) || hotkey.Op == "key" && EditingChord(hotkey.Key)) ||
                     (autoVision && !controlsOnly && waitCount >= 2 && plan.Actions is [{ Op: "wait" }]))
                 {
                     if (inMenu) throw new InvalidOperationException("未能确定菜单命令，已保留菜单。");
@@ -895,7 +987,7 @@ internal sealed partial class Agent(IPlanner planner, Action<string> status, boo
                         continue;
                     }
                     if (changed && (baseline != null || plan.Counter != null ||
-                        plan.Actions is [{ Op: "point" or "drag" or "wait" or "scroll" or "rightClick" }] || plan.Actions is []))
+                        plan.Actions is [{ Op: "point" or "drag" or "wait" or "scroll" or "rightClick" or "hover" }] || plan.Actions is []))
                     {
                         await WaitForUi(target, browser, view, ct);
                         history.Add("窗口画面发生变化，本轮动作未执行，请重新判断。");
@@ -931,20 +1023,6 @@ internal sealed partial class Agent(IPlanner planner, Action<string> status, boo
                 else last = view;
                 target.Guard(ct);
                 if (plan.Actions == null) throw new InvalidPlanException();
-                if (webWork != null && string.IsNullOrWhiteSpace(plan.Problem))
-                {
-                    bool submitting = plan.Actions.Any(s => s != null && WebWork.IsSubmission(s, view));
-                    if (submitting && (!webWork.MaySubmit || plan.Actions.Length != 1) ||
-                        webWork.Pending && plan is { Actions.Length: 0, Finish: true })
-                    {
-                        if (++incomplete > 2) throw new InvalidOperationException(webWork.Missing);
-                        history.Add(webWork.Reminder);
-                        status(UiLang.Pick("正在核对未完成的步骤…", "Checking remaining steps…"));
-                        needImage = autoVision;
-                        continue;
-                    }
-                    if (webWork.Pending || submitting) plan = plan with { Finish = false };
-                }
                 if (baseline != null)
                 {
                     if (view.Image == null || target != first)
@@ -984,12 +1062,25 @@ internal sealed partial class Agent(IPlanner planner, Action<string> status, boo
                 }
                 try
                 {
+                    // Submission classification also resolves control IDs. Keep
+                    // all lookups for a proposed batch on the pre-dispatch side.
+                    if (webWork != null && string.IsNullOrWhiteSpace(plan.Problem))
+                    {
+                        bool submitting = plan.Actions.Any(s => s != null && WebWork.IsSubmission(s, view));
+                        if (submitting && (!webWork.MaySubmit || plan.Actions.Length != 1) ||
+                            webWork.Pending && plan is { Actions.Length: 0, Finish: true })
+                        {
+                            if (++incomplete > 2) throw new InvalidOperationException(webWork.Missing);
+                            history.Add(webWork.Reminder);
+                            status(UiLang.Pick("正在核对未完成的步骤…", "Checking remaining steps…"));
+                            needImage = autoVision;
+                            continue;
+                        }
+                        if (webWork.Pending || submitting) plan = plan with { Finish = false };
+                    }
                     if (plan.Actions is [] && plan.Finish && string.IsNullOrWhiteSpace(plan.Problem) &&
                         (failed.Count != 0 || Count == 0 && browser == null && result == null))
                         throw new InvalidOperationException("尚未完成目标操作，请检查当前界面。");
-                    if (failed.Count != 0 && plan.Actions is { } actions &&
-                        actions.Any(a => a?.Op is "click" or "doubleClick" or "type" or "search" && !view.Items.Any(i => i.Id == a.Id)))
-                        throw new InvalidPlanException();
                     Validate(plan, view, history);
                     if (newBody != null || result != null) CheckWriteDestination(plan, target, view);
                     if (plan.Actions is [{ Op: "rightClick" or "scroll" }] && message != null)
@@ -1010,6 +1101,21 @@ internal sealed partial class Agent(IPlanner planner, Action<string> status, boo
                         if (!preparedMedia) next = await PreparePicker(message, next, view, ct);
                         plan = plan with { Actions = [next], Finish = false };
                     }
+                }
+                catch (MissingControlException ex)
+                {
+                    // A new observation may renumber every item. Never substitute a
+                    // guessed ID, replay the batch, or clear prior dispatch evidence.
+                    if (missingAtStep != Count) { missingAtStep = Count; missingRetries = 0; }
+                    if (++missingRetries > 3) throw;
+                    Controls.Reconsider(target);
+                    needImage = autoVision && !inMenu && (view.Image != null || missingRetries >= 2);
+                    history.Add($"上一批引用了当前 controls 中不存在的 id={ex.Id}，整批未执行。此前已执行 {Count} 步，不要重做。" +
+                        "只按最新 controls 的角色、名称和焦点重新选择 id，禁止猜编号。只规划剩余目标的下一步。" +
+                        (inMenu ? "只选当前菜单项。" : "普通输入用 editable=true，搜索也可用 canSearch=true。目标未出现时可等待界面更新或换用可见入口。"));
+                    status(UiLang.Pick("正在重新定位目标控件", "Locating the control again"));
+                    await Task.Delay(75 * missingRetries, ct);
+                    continue;
                 }
                 catch (InvalidPlanException) when (!repairing)
                 {
@@ -1041,6 +1147,9 @@ internal sealed partial class Agent(IPlanner planner, Action<string> status, boo
                     needImage = view.Image != null;
                     continue;
                 }
+                // Late modal recovery is restricted to observation. Never
+                // treat a partially delivered key or click as safe to repeat.
+                followUntil = 0;
                 budget.Reserve(Count, cost, plan.StepBudget);
                 // Replan only if nothing has been dispatched yet. An exception after
                 // a click or keystroke cannot safely imply that the action failed.
@@ -1123,11 +1232,11 @@ internal sealed partial class Agent(IPlanner planner, Action<string> status, boo
                         throw new InvalidOperationException("已操作该开关一次，未重复切换。");
                     if (action.Op == "drag")
                     {
-                        if (browser != null || message != null || Sensitive.IsMatch(action.Text) || SendIntent.IsMatch(goal))
+                        if (message != null || Sensitive.IsMatch(action.Text) || SendIntent.IsMatch(goal))
                             throw new InvalidOperationException("该目标不支持画布拖动。");
                         if (lastPoint is { Op: "drag" } && SameTurnGesture(action, lastPoint))
                             throw new InvalidOperationException("已在此处拖动，未重复执行。");
-                        try { await DispatchDrag(target, view, action, history, pointer, ct); }
+                        try { await DispatchDrag(target, view, action, history, pointer, ct, browser); }
                         finally { Reveal?.Invoke(); }
                         beforeGesture = view.Image;
                         attemptedGestures.Add(action);
@@ -1227,9 +1336,12 @@ internal sealed partial class Agent(IPlanner planner, Action<string> status, boo
                             !view.InPopup && MessageEvidence.ConflictingRecipient(view, message))
                             throw new ComposerFocusException(UiLang.Pick("列表中选中的会话与收件人不符。", "A different conversation is selected."));
                         bool verifyPoint = allowReaim && PointAttempts.Eligible(action);
-                        if (verifyPoint || inspect || action.Op is "scroll" or "rightClick") plan = plan with { Finish = false };
+                        bool dialogKey = browser == null && message == null && action.Op == "key" && plan.Actions.Length == 1 &&
+                            (action.Key.StartsWith("ctrl+", StringComparison.OrdinalIgnoreCase) || popups.InPopup && action.Key=="enter");
+                        if (verifyPoint || inspect || action.Op is "scroll" or "rightClick" or "hover")
+                            plan = plan with { Finish = false };
                         var follow = (!plan.Finish || popups.InPopup) && browser == null &&
-                            (action.Op is "click" or "point" or "doubleClick" or "rightClick" || MenuKey(action));
+                            (action.Op is "click" or "point" or "doubleClick" or "rightClick" or "hover" || dialogKey || MenuKey(action));
                         if (follow)
                         {
                             popups.BeforeClick(target);
@@ -1283,6 +1395,11 @@ internal sealed partial class Agent(IPlanner planner, Action<string> status, boo
                             history.Add("上一步识别到的会话标题：" + message.To);
                         var recipient = action.Chat == "compose" ? message?.To : null;
                         var nextWindow = follow ? await popups.AfterClick(target, ct, recipient) : null;
+                        if (follow && nextWindow == null && message == null)
+                        {
+                            followFrom = target;
+                            followUntil = Environment.TickCount64 + 2500;
+                        }
                         if (message != null)
                         {
                             if (action.Chat == "navigate") { conversation = null; preparedMedia = false; }
@@ -1323,7 +1440,7 @@ internal sealed partial class Agent(IPlanner planner, Action<string> status, boo
                         {
                             target = ActiveTarget = nextWindow;
                             pendingInteraction = null;
-                            history.Add(popups.InPopup ? "已进入本次点击打开的弹窗。仅按新窗口的控件和画面继续，旧坐标已失效。" : "弹窗已关闭，已回到原窗口。");
+                            history.Add(popups.InPopup ? "已进入上一步打开的弹窗。仅按新窗口的控件和画面继续，旧坐标已失效。" : "弹窗已关闭，已回到原窗口。");
                             status(popups.InPopup ? UiLang.Pick("正在观察应用弹窗", "Checking the app dialog") : UiLang.Pick("已回到原窗口", "Back in the original window"));
                             last = null;
                             lastPoint = null;
@@ -1331,6 +1448,7 @@ internal sealed partial class Agent(IPlanner planner, Action<string> status, boo
                             previousAction = null;
                             failed.Clear();
                             stalls = 0;
+                            needImage = autoVision && message == null && view.Image != null && !plan.Finish && (dialogKey || view.InPopup);
                             expectChange = !plan.Finish;
                             if (plan.Finish && action.Op == "point") Outcome = UiLang.Pick("已派发画面点击，弹窗已切换，操作结果尚未核实。", "Clicked. Dialog changed. Result unverified.");
                             break;
@@ -1354,6 +1472,12 @@ internal sealed partial class Agent(IPlanner planner, Action<string> status, boo
                         ++stalls <= 2)
                     {
                         Progress = "";
+                        if (ex is QueryMismatchException)
+                        {
+                            history.Add("本轮未输入、未提交。先按用户指令中的目标原名搜索。只有原名已经搜过且无结果时，才可用同一对象的官方译名，mention 填原名。");
+                            expectChange = needImage = false;
+                            break;
+                        }
                         if (ex is ObscuredTargetException && !view.InMenu && browser == null &&
                             await Read(() => Desktop.ActiveMenu(target, ct), ct) != null)
                         {
@@ -1393,7 +1517,7 @@ internal sealed partial class Agent(IPlanner planner, Action<string> status, boo
                             expectChange = true;
                             break;
                         }
-                        if (autoVision && action.Id > 0 && action.Op is "click" or "doubleClick" or "rightClick" or "scroll" or "type" or "search")
+                        if (autoVision && action.Id > 0 && action.Op is "click" or "doubleClick" or "rightClick" or "scroll" or "hover" or "type" or "search")
                         {
                             var bad = view.Get(action.Id);
                             failed.Add(bad);
@@ -1415,6 +1539,22 @@ internal sealed partial class Agent(IPlanner planner, Action<string> status, boo
                     lastPoint = action.Op == "point" ? action : null;
                     failed.Clear();
                     stalls = 0;
+                    if (action.Op == "key" && EditingChord(action.Key))
+                    {
+                        history.Add("单次快捷键已派发，检查实际界面和图层、选区等反馈；不要重复已生效的操作。");
+                        expectChange = needImage = true;
+                        await Task.Delay(220, ct);
+                        break;
+                    }
+                    if (action.Op == "hover")
+                    {
+                        history.Add("刚才仅悬停，没有点击。查看新出现的菜单或按钮，优先操作新目标，不要重复悬停同一位置。" +
+                            (SystemMouse ? "" : "如未出现，可能该应用只接受系统鼠标。优先选择等效菜单、键盘或明确的展开按钮。"));
+                        expectChange = true;
+                        needImage = view.Image != null;
+                        if (browser == null) await Task.Delay(120, ct);
+                        break;
+                    }
                     if (action.Op is "scroll" or "rightClick")
                     {
                         expectChange = true;
@@ -1453,8 +1593,32 @@ internal sealed partial class Agent(IPlanner planner, Action<string> status, boo
                 if (browser != null && last != null) await Task.Delay(expectChange ? 520 : 200, ct);
                 else if (last != null && !expectChange) await Task.Delay(90, ct);
             }
+            catch (ForegroundChangedException) when (followUntil > Environment.TickCount64 &&
+                popups.NewOwnedDialog(GetForegroundWindow(), target))
+            {
+                // A slow dialog can take focus during the next tree walk,
+                // image capture or model call. Reuse the original owner proof.
+                followUntil = 0;
+                Switching = true;
+                try
+                {
+                    var next = await popups.AfterClick(target, ct);
+                    if (next == null) throw;
+                    target = ActiveTarget = next;
+                }
+                finally { Switching = false; }
+                prepared = last = null;
+                pendingInteraction = null;
+                attempts = null;
+                lastPoint = null;
+                previousAction = beforeGesture = null;
+                failed.Clear();
+                needImage = autoVision;
+                expectChange = true;
+                history.Add("上一步的弹窗已延迟打开，按新窗口观察，不要重复原操作。");
+            }
         }
-        finally { pointer.Close(); Reveal?.Invoke(); }
+        finally { if (SharedPointer == null) pointer.Close(); Reveal?.Invoke(); }
     }
 
     // The accessibility tree may be identical throughout a painted interaction.

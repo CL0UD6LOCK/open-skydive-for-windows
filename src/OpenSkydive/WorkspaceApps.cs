@@ -40,8 +40,6 @@ internal static class WorkspaceApps
     {
         if (!Regex.IsMatch(key, @"^[\p{L}\p{N} _-]{2,48}$") || Native.IsBlocked(key) ||
             Regex.IsMatch(key, "setup|install|update|terminal|shell|script|unins|console", RegexOptions.IgnoreCase)) return null;
-        var roots = new[] { Environment.SpecialFolder.ProgramFiles, Environment.SpecialFolder.ProgramFilesX86 }
-            .Select(Environment.GetFolderPath).Where(x => x.Length > 0).Select(x => x + "\\").ToArray();
         foreach (var view in new[] { RegistryView.Registry64, RegistryView.Registry32 })
         {
             using var machine = RegistryKey.OpenBaseKey(RegistryHive.LocalMachine, view);
@@ -50,28 +48,99 @@ internal static class WorkspaceApps
             path = path.Trim('"');
             if (!Path.IsPathFullyQualified(path) || !Path.GetFileName(path).Equals(key + ".exe", StringComparison.OrdinalIgnoreCase)) continue;
             path = Path.GetFullPath(path);
-            if (roots.Any(root => path.StartsWith(root, StringComparison.OrdinalIgnoreCase)) && File.Exists(path)) return path;
+            if (InProgramFiles(path) && File.Exists(path)) return path;
         }
         return null;
     }
-    internal static async Task<Target> Launch(string path, CancellationToken ct)
+
+    static readonly string[] InstallRoots = new[] { Environment.SpecialFolder.ProgramFiles, Environment.SpecialFolder.ProgramFilesX86 }
+        .Select(Environment.GetFolderPath).Where(x => x.Length > 0)
+        .Select(Path.TrimEndingDirectorySeparator).Distinct(StringComparer.OrdinalIgnoreCase).ToArray();
+    static bool InProgramFiles(string path) => InstallRoots.Any(root =>
+        path.StartsWith(root + "\\", StringComparison.OrdinalIgnoreCase));
+
+    // An AppsFolder entry may name a classic desktop program. Only take
+    // its local executable, never a command, protocol or shortcut action.
+    internal static string? DesktopPath(string displayName, string? target, string? arguments)
     {
-        var before = Native.Windows().Select(t => t.Handle).ToHashSet();
+        if (string.IsNullOrWhiteSpace(displayName) || displayName.Any(char.IsControl) ||
+            !string.IsNullOrWhiteSpace(arguments) || string.IsNullOrWhiteSpace(target) ||
+            !Path.IsPathFullyQualified(target) || target.IndexOf(':', 2) >= 0 ||
+            !target.EndsWith(".exe", StringComparison.OrdinalIgnoreCase)) return null;
+        try
+        {
+            var path = Path.GetFullPath(target);
+            var stem = Path.GetFileNameWithoutExtension(path);
+            if (!InProgramFiles(path) ||
+                Native.IsBlocked(stem) || Native.IsBlocked(AppCatalog.Compact(displayName)) ||
+                Regex.IsMatch(stem + " " + displayName, @"(?i)unins|install|setup|update|terminal|console|script|shell|password|卸载|安装程序|终端|命令提示符|密码管理") ||
+                !File.Exists(path)) return null;
+            if (SameName(displayName, stem)) return path;
+            var info = FileVersionInfo.GetVersionInfo(path);
+            return SameName(displayName, info.ProductName) || SameName(displayName, info.FileDescription) ? path : null;
+        }
+        catch (Exception e) when (e is ArgumentException or IOException or UnauthorizedAccessException or
+            System.ComponentModel.Win32Exception or NotSupportedException) { return null; }
+    }
+
+    static bool SameName(string name, string? other) => !string.IsNullOrWhiteSpace(other) &&
+        AppCatalog.Compact(name).Equals(AppCatalog.Compact(other), StringComparison.OrdinalIgnoreCase);
+
+    // A single-instance program can reveal a pre-existing window in a
+    // renderer process. A title alone is not evidence of ownership.
+    internal static (Target? Match, bool Ambiguous) PickWindow(string path, string name,
+        IReadOnlyList<(Target Window, string Path, string? Company)> candidates, string? publisher)
+    {
+        var folder = Path.GetDirectoryName(path);
+        if (string.IsNullOrEmpty(folder)) return (null, false);
+        bool allowHelper = !string.IsNullOrWhiteSpace(publisher) && Path.GetDirectoryName(folder) != null &&
+            !InstallRoots.Contains(folder, StringComparer.OrdinalIgnoreCase);
+        var matches = candidates.Where(c => c.Path.Equals(path, StringComparison.OrdinalIgnoreCase) ||
+            allowHelper && c.Path.StartsWith(folder + "\\", StringComparison.OrdinalIgnoreCase) &&
+            publisher!.Equals(c.Company, StringComparison.OrdinalIgnoreCase) && SameName(name, c.Window.Title))
+            .Select(c => c.Window).ToArray();
+        if (matches.Length <= 1) return (matches.SingleOrDefault(), false);
+        var main = matches.Where(w => SameName(name, w.Title)).ToArray();
+        return main.Length == 1 ? (main[0], false) : (null, true);
+    }
+
+    static (Target? Match, bool Ambiguous) FindWindow(string path, string name, string? publisher)
+    {
+        var stem = Path.GetFileNameWithoutExtension(path);
+        List<(Target Window, string Path, string? Company)> candidates = [];
+        foreach (var w in Native.Windows())
+        {
+            if (!stem.Equals(w.Process, StringComparison.OrdinalIgnoreCase) && !SameName(name, w.Title)) continue;
+            try
+            {
+                using var p = Process.GetProcessById(w.Pid);
+                if (p.MainModule is not { } module) continue;
+                candidates.Add((w, module.FileName, module.FileVersionInfo.CompanyName));
+            }
+            catch (Exception ex) when (ex is InvalidOperationException or ArgumentException or
+                System.ComponentModel.Win32Exception or IOException) { }
+        }
+        return PickWindow(path, name, candidates, publisher);
+    }
+
+    internal static async Task<Target> Launch(string path, CancellationToken ct, string? displayName = null)
+    {
+        var name = displayName ?? Path.GetFileNameWithoutExtension(path);
+        var publisher = FileVersionInfo.GetVersionInfo(path).CompanyName;
+        var existing = await Task.Run(() => FindWindow(path, name, publisher), ct);
+        if (existing.Match != null) return existing.Match;
+        if (existing.Ambiguous) throw new InvalidOperationException("有多个匹配的窗口，请补充窗口标题。");
         ct.ThrowIfCancellationRequested();
         var info = new ProcessStartInfo(path) { UseShellExecute = false, WorkingDirectory = Path.GetDirectoryName(path)! };
         ApiSettings.StripKeys(info);
         using var process = Process.Start(info);
+        Target? previous = null;
         for (int i = 0; i < 75; i++)
         {
             await Task.Delay(140, ct);
-            var windows = Native.Windows().Where(t => !before.Contains(t.Handle) &&
-                t.Process.Equals(Path.GetFileNameWithoutExtension(path), StringComparison.OrdinalIgnoreCase)).ToList();
-            if (windows.Count == 1)
-            {
-                using var owner = Process.GetProcessById(windows[0].Pid);
-                if (string.Equals(owner.MainModule?.FileName, path, StringComparison.OrdinalIgnoreCase))
-                    return windows[0];
-            }
+            var current = (await Task.Run(() => FindWindow(path, name, publisher), ct)).Match;
+            if (current != null && previous?.Handle == current.Handle && previous.Pid == current.Pid) return current;
+            previous = current;
         }
         throw new InvalidOperationException("应用已启动，但未找到唯一的匹配窗口。");
     }

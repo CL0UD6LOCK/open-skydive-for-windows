@@ -47,6 +47,14 @@ internal static partial class Acceptance
                 var different = await model.Decide(task, ct, other);
                 if (different.Mode != "operate" || AppCatalog.Select(other, different) != other[0])
                     throw new Exception("Alternative choice " + different);
+                AppOption[] catalog = [new("Aster Lab", "晨光中心", Never, Library: true), other[1]];
+                foreach (var inApp in new[] { "打开晨光中心下载 Aster Lab", "In 晨光中心, look up Aster Lab and check its size." })
+                {
+                    var browse = await model.Decide(inApp, ct, catalog);
+                    File.AppendAllText("capability-trace.txt", $"mode={browse.Mode} inApp={browse.InApp} app={browse.App} id={browse.Candidate}\n");
+                    if (browse.Mode != "operate" || !browse.InApp || AppCatalog.Select(catalog, browse) != catalog[1])
+                        throw new Exception("Content mistaken for application " + browse);
+                }
                 foreach (var question in new[] { "怎么从晨光中心启动Aster Lab？", "先别启动 Aster Lab，解释一下采样是什么意思" })
                     if ((await model.Decide(question, ct, other)).Mode != "reply") throw new Exception("Unexpected operation");
                 if (TimedControl.Seconds("1秒和2秒") != null || TimedControl.Seconds(task) != 2 ||
@@ -57,7 +65,7 @@ internal static partial class Acceptance
                 var screen = await Task.Run(() => Desktop.Inspect(target, ct), ct);
                 var source = screen.Items.Single(c => c.Name == "开始录制");
                 var alternative = await model.Next(task, target,
-                    new Snapshot(screen.Bounds, [source with { Name = "开始采样" }]), [], ct);
+                    new Snapshot(screen.Bounds, [source with { Name = "开始采样" }]) { Application = other[0].Name }, [], ct);
                 if (alternative.Actions is not [{ Op: "timed" } a] || a.Id != source.Id)
                     throw new Exception("Different button " + System.Text.Json.JsonSerializer.Serialize(alternative));
                 var revised = new DeepSeek(Environment.GetEnvironmentVariable("DEEPSEEK_API_KEY")!,

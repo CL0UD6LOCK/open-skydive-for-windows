@@ -389,7 +389,6 @@ internal sealed partial class Agent
         }, TimeSpan.FromSeconds(4), ct);
         Count++;
         Dispatched.Add($"已向原第 {index + 1} 个标签页派发一次关闭，禁止重复。");
-        pointer.Hide();
         Reveal?.Invoke();
         // Observation only. A delayed change, confirmation prompt, stale
         // provider or failed verification must never cause another close.

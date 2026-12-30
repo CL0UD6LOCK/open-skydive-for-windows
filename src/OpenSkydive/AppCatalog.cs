@@ -30,10 +30,39 @@ internal static class AppCatalog
             if (decision.Candidate < 1 || decision.Candidate > options.Count ||
                 !Same(options[decision.Candidate - 1].Name, decision.App))
                 throw new InvalidOperationException("应用编号与名称不一致，未启动。");
-            return options[decision.Candidate - 1];
+            var selected = options[decision.Candidate - 1];
+            return decision.InApp && selected.Library ? null : selected;
         }
-        var matches = options.Where(o => Same(o.Name, decision.App)).ToArray();
+        var matches = options.Where(o => (!decision.InApp || !o.Library) && Same(o.Name, decision.App)).ToArray();
         return matches.Length == 1 ? matches[0] : null;
+    }
+
+    // A model may copy the row number of a library item while naming its
+    // host. Rebind only to a unique, explicitly requested application.
+    internal static Decision BindHost(string goal, IReadOnlyList<AppOption>? options, Decision decision)
+    {
+        if (!decision.InApp || decision.Mode != "operate" || options is not { Count: > 0 } ||
+            decision.App is "current" or "last") return decision;
+        var named = options.Select((app, index) => (app, id: index + 1))
+            .Where(x => !x.app.Library && Mentions(goal, x.app.Name) &&
+                (Same(x.app.Name, decision.App) || Same(x.app.Name, decision.Mention ?? "")))
+            .ToArray();
+        if (named is not [var host]) return decision;
+        return decision with { App = host.app.Name, Candidate = host.id };
+    }
+
+    // On a cold start, the shell index and the model request run in
+    // parallel. Bind the returned app name to the finished index before
+    // falling back to a substring in an unrelated window title.
+    internal static async Task<AppOption?> ResolveOption(string goal, IReadOnlyList<AppOption> options,
+        Decision decision, CancellationToken ct)
+    {
+        var selected = Select(options, decision);
+        if (selected != null || decision.Candidate != 0 || decision.App is "current" or "last") return selected;
+        var names = ProductNames(goal, decision);
+        if (names.Length == 0) return null;
+        var primary = new HashSet<string>(StringComparer.OrdinalIgnoreCase) { Compact(names[0]) };
+        return await PackagedApps.Find(primary, ct, desktopOnly: true);
     }
 
     // Anchor translations to a literal product mention in this instruction. Never
@@ -56,7 +85,8 @@ internal static class AppCatalog
         if (names.Length == 0) return null;
         // A real product name takes priority over broad or historical nicknames.
         var primary = await LocalMatch(names.Take(1), ct);
-        return primary ?? await LocalMatch(names.Skip(1), ct) ?? await Task.Run(() => LibraryMatch(names, ct), ct);
+        return primary ?? await LocalMatch(names.Skip(1), ct) ??
+            (decision.InApp ? null : await Task.Run(() => LibraryMatch(names, ct), ct));
     }
 
     const string Launcher = "Steam";
@@ -176,6 +206,8 @@ internal static class AppCatalog
             }
             AddLibrary(machine, name => Mentions(goal, name), options, ct);
         }
+        foreach (var app in PackagedApps.Mentioned(goal, ct))
+            if (!options.Any(o => Same(o.Name, app.Name))) options.Add(app);
         return options;
     }
 

@@ -5,11 +5,11 @@ using System.Text.RegularExpressions;
 
 namespace OpenSkydive;
 
-// AppsFolder resolves the current user's localized display names. Only keep packaged
-// application IDs. Never invoke shortcuts, file paths or command lines from the folder.
+// AppsFolder resolves the current user's localized display names. Packaged
+// IDs and classic desktop registrations have different activation paths.
 internal static class PackagedApps
 {
-    sealed record Entry(string Name, string Id);
+    sealed record Entry(string Name, string Id, string? Desktop = null);
     static readonly object Gate = new();
     static Task<List<Entry>>? cache;
     static long expires;
@@ -39,26 +39,56 @@ internal static class PackagedApps
             if (folder == null) return result;
             foreach (dynamic item in folder.Items())
             {
-                string? id = item.Path;
-                if (id == null || !Regex.IsMatch(id, @"^[\w.-]+_[a-zA-Z0-9]{13}![\w.-]+$")) continue;
-                string? name = item.Name;
-                if (string.IsNullOrWhiteSpace(name) || name.Any(char.IsControl) ||
-                    Native.IsBlocked(AppCatalog.Compact(name)) ||
-                    Regex.IsMatch(name + " " + id, "terminal|powershell|console|script|password|终端|命令提示符|密码管理", RegexOptions.IgnoreCase)) continue;
-                result.Add(new(name, id));
+                try
+                {
+                    string? id = item.Path;
+                    string? name = item.Name;
+                    if (string.IsNullOrWhiteSpace(id) || string.IsNullOrWhiteSpace(name) || name.Any(char.IsControl) ||
+                        Native.IsBlocked(AppCatalog.Compact(name)) ||
+                        Regex.IsMatch(name + " " + id, "terminal|powershell|console|script|password|终端|命令提示符|密码管理", RegexOptions.IgnoreCase)) continue;
+                    if (Regex.IsMatch(id, @"^[\w.-]+_[a-zA-Z0-9]{13}![\w.-]+$"))
+                    {
+                        result.Add(new(name, id));
+                        continue;
+                    }
+                    object? target = item.ExtendedProperty("System.Link.TargetParsingPath");
+                    object? args = item.ExtendedProperty("System.Link.Arguments");
+                    if (target is string file && args is null or string &&
+                        WorkspaceApps.DesktopPath(name, file, args as string) is { } path)
+                        result.Add(new(name, id, path));
+                }
+                catch (COMException) { } // One broken entry must not hide the rest.
             }
         }
         catch (COMException) { /* Some desktops do not expose the virtual folder. */ }
         return result;
     }
-    internal static async Task<AppOption?> Find(HashSet<string> keys, CancellationToken ct)
+    internal static async Task<AppOption?> Find(HashSet<string> keys, CancellationToken ct, bool desktopOnly = false)
     {
-        var entries = await Index().WaitAsync(ct);
-        var matches = entries.Where(e => keys.Contains(AppCatalog.Compact(e.Name))).DistinctBy(e => e.Id).ToArray();
+        List<Entry> entries;
+        try { entries = await Index().WaitAsync(TimeSpan.FromSeconds(2), ct); }
+        catch (TimeoutException) { return null; }
+        var matches = entries.Where(e => (!desktopOnly || e.Desktop != null) && keys.Contains(AppCatalog.Compact(e.Name)))
+            .DistinctBy(e => e.Desktop ?? e.Id, StringComparer.OrdinalIgnoreCase).ToArray();
         if (matches.Length > 1) throw new InvalidOperationException("有多个匹配的应用，请用开始菜单里的全名。");
         if (matches.Length == 0) return null;
-        var app = matches[0];
-        return new(app.Name, "开始菜单", token => Activate(app, token));
+        return Option(matches[0]);
+    }
+
+    static AppOption Option(Entry app) => new(app.Name, "开始菜单", token =>
+        app.Desktop is { } path ? WorkspaceApps.Launch(path, token, app.Name) : Activate(app, token));
+
+    internal static IEnumerable<AppOption> Mentioned(string goal, CancellationToken ct)
+    {
+        // Discover runs on a worker. Don't hold up an unrelated request
+        // on a cold shell. Find() can still await this index after routing.
+        var index = Index();
+        ct.ThrowIfCancellationRequested();
+        if (!index.IsCompletedSuccessfully) yield break;
+        foreach (var group in index.Result.Where(e => e.Desktop != null && AppCatalog.Mentions(goal, e.Name))
+            .GroupBy(e => AppCatalog.Compact(e.Name), StringComparer.OrdinalIgnoreCase))
+            if (group.DistinctBy(e => e.Desktop, StringComparer.OrdinalIgnoreCase).ToArray() is [var app])
+                yield return Option(app);
     }
 
     [ComImport, Guid("2e941141-7f97-4756-ba1d-9decde894a3d"), InterfaceType(ComInterfaceType.InterfaceIsIUnknown)]

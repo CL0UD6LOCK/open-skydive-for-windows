@@ -270,7 +270,6 @@ internal sealed partial class Agent
         if (planner is not IMessageReview reviewer) throw new InvalidOperationException("无法核实消息状态，未重发。");
         bool attempted = false;
         Snapshot? reviewed = null;
-        pointer.Hide();
         if (popups.InPopup)
         {
             Switching = true;
@@ -454,7 +453,6 @@ internal sealed partial class Agent
                         feedback = "原按钮在点击前已移动或被遮挡，尚未点击。请重新定位或改用键盘。";
                         continue;
                     }
-                    finally { pointer.Hide(); }
                 }
             }
             catch (System.Windows.Automation.ElementNotAvailableException) when (!attempted && UnsentDraft != null)

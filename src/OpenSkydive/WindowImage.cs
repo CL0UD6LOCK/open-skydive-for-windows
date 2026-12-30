@@ -20,7 +20,7 @@ internal static partial class WindowImage
     [DllImport("user32.dll")] static extern bool PrintWindow(nint hwnd, nint dc, uint flags);
     [DllImport("user32.dll")] static extern bool GetClientRect(nint hwnd, out Box rect);
     [DllImport("user32.dll")] static extern bool ScreenToClient(nint hwnd, ref Pt point);
-    [DllImport("user32.dll")] static extern bool PostMessageW(nint hwnd, uint message, nint wp, nint lp);
+    [DllImport("user32.dll")] internal static extern bool PostMessageW(nint hwnd, uint message, nint wp, nint lp);
     [DllImport("user32.dll", CharSet = CharSet.Unicode)] static extern int GetClassNameW(nint hwnd, System.Text.StringBuilder name, int length);
     internal static bool IsWpf(nint hwnd)
     {
@@ -86,7 +86,7 @@ internal static partial class WindowImage
     internal static Pt PointFor(Box b, Step s) => !s.Adjusted && s.Button != null ? s.Button.Rect.Center :
         new Pt(b.Left + ((b.Width - 1) * s.X + 500) / 1000, b.Top + ((b.Height - 1) * s.Y + 500) / 1000);
 
-    static Pt ClientPoint(nint h, Pt p)
+    internal static Pt ClientPoint(nint h, Pt p)
     {
         if (!ScreenToClient(h, ref p) || !GetClientRect(h, out var b) || !b.Contains(p))
             throw new InvalidOperationException("落点不在窗口内容区。");
@@ -328,7 +328,7 @@ internal static partial class WindowImage
     }
 
     internal static void Click(Target t, Box bounds, Pt p, CancellationToken ct, string? expectedButton = null,
-        Action? commit = null, Action? attempted = null, LegacyTarget? legacy = null)
+        Action? commit = null, Action? attempted = null, LegacyTarget? legacy = null, Action? beforeDown = null)
     {
         var label = legacy == null ? Desktop.CheckPixel(t, p, ct) : legacy.Name;
         if (expectedButton != null && label != expectedButton)
@@ -346,6 +346,7 @@ internal static partial class WindowImage
         // Let the target process its hover state before posting the button pair.
         if (ct.WaitHandle.WaitOne(70)) ct.ThrowIfCancellationRequested();
         if (legacy != null && !LegacyCheck.Matches(legacy, p)) throw new MovedPointException();
+        beforeDown?.Invoke();
         t.Guard(ct);
         if (WindowFromPoint(p) != h || GetAncestor(h, 2) != t.Handle || Bounds(t.Handle) != bounds)
             throw new InvalidOperationException("落点发生变化，已停止。");

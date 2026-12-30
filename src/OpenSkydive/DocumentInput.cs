@@ -123,7 +123,6 @@ internal sealed partial class Agent
                     activated = true;
                 }
                 catch (TargetUnavailableException) when (!dispatched) { }
-                finally { pointer.Hide(); }
             }
             if (!activated)
             {

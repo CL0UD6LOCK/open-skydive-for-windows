@@ -1,0 +1,143 @@
+using System.Diagnostics;
+using System.IO;
+
+namespace OpenSkydive;
+
+internal static partial class Acceptance
+{
+    internal static int LauncherTest(bool live, string appName)
+    {
+        var output = live ? "launcher-live.txt" : "launcher-test.txt";
+        var stage = "setup";
+        void Check(bool pass, string step)
+        {
+            stage = step;
+            if (!pass) throw new InvalidOperationException();
+        }
+
+        try
+        {
+            if (!live)
+            {
+                const string name = "Example Studio", company = "Example Publisher";
+                var root = Environment.GetFolderPath(Environment.SpecialFolder.ProgramFiles);
+                var home = Path.Combine(root, "Example Studio " + Guid.NewGuid().ToString("N"));
+                var exe = Path.Combine(home, "Studio.exe");
+                var helper = Path.Combine(home, "bin", "Render.exe");
+                var outside = Path.Combine(home + " 2", "Render.exe");
+                var client = new Target(101, 1, "Studio", name);
+                var panel = new Target(102, 2, "Render", name);
+                var other = panel with { Handle = 103 };
+                var system = Path.Combine(Environment.SystemDirectory, "notepad.exe");
+                Check(WorkspaceApps.DesktopPath(name, null, null) == null &&
+                    WorkspaceApps.DesktopPath(name, "Studio.exe", null) == null &&
+                    WorkspaceApps.DesktopPath(name, exe, null) == null &&
+                    WorkspaceApps.DesktopPath("Notepad", system, null) == null, "untrusted-path");
+
+                // The SDK host is a local file fixture only. Never launch it.
+                var host = Path.Combine(root, "dotnet", "dotnet.exe");
+                if (File.Exists(host))
+                {
+                    Check(WorkspaceApps.DesktopPath("dotnet", host, null) == host, "argument-free-entry");
+                    Check(WorkspaceApps.DesktopPath("Other Product", host, null) == null, "mismatched-entry");
+                    Check(WorkspaceApps.DesktopPath("dotnet", host, "--help") == null, "shortcut-arguments");
+                }
+
+                Target? Pick(params (Target Window, string Path, string? Company)[] windows) =>
+                    WorkspaceApps.PickWindow(exe, name, windows, company).Match;
+                Check(Pick((client, exe, null)) == client, "exact-executable");
+                Check(Pick((panel, helper, company), (other, outside, company)) == panel, "nested-renderer");
+                Check(Pick((panel, helper, "Other Publisher")) == null &&
+                    Pick((panel, helper, null)) == null && Pick((panel, outside, company)) == null &&
+                    Pick((panel with { Title = name + " Help" }, helper, company)) == null, "foreign-window");
+                Check(WorkspaceApps.PickWindow(exe, name, [(panel, helper, company), (other, helper, company)], company)
+                    is (null, true), "ambiguous-renderer");
+                Check(WorkspaceApps.PickWindow(Path.Combine(root, "Studio.exe"), name,
+                    [(panel, helper, company)], company).Match == null, "shared-root");
+
+                static Task<Target> Never(CancellationToken _) => throw new Exception("Unexpected launch");
+                var platform = new AppOption("Example Store", "开始菜单", Never);
+                var item = new AppOption("Example Studio", platform.Name, Never, Library: true);
+                AppOption[] options = [platform, item];
+                var inApp = new Decision("operate", platform.Name, Candidate: 1, InApp: true);
+                Check(AppCatalog.Select(options, inApp) == platform, "host-route");
+                var mismatch = inApp with { Candidate = 2 };
+                Check(AppCatalog.BindHost("Open Example Store and download Example Studio", options, mismatch) == inApp,
+                    "unique-host");
+                Check(AppCatalog.BindHost("Download Example Studio", options, mismatch) == mismatch,
+                    "unmentioned-host");
+                Check(AppCatalog.BindHost("Open Example Store", [platform, item, platform], mismatch) == mismatch,
+                    "ambiguous-host");
+                foreach (var candidate in new[] { 0, 2 })
+                {
+                    var route = inApp with { App = item.Name, Candidate = candidate };
+                    Check(AppCatalog.Select(options, route with { InApp = false }) == item, "explicit-launch");
+                    AppOption? selected;
+                    try { selected = AppCatalog.Select(options, route); }
+                    catch (InvalidOperationException) { selected = null; }
+                    Check(selected?.Library != true, "in-app-no-launch");
+                }
+                File.WriteAllText(output, "ok=True paths=True exact=True helper=True ambiguousBlocked=True inApp=True actions=0");
+                return 0;
+            }
+
+            Check(string.Equals(appName, "Steam", StringComparison.OrdinalIgnoreCase), "live-client");
+            using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(60));
+            var ct = timeout.Token;
+            // No WPF message loop is running for this dev-only command.
+            Task.Run(async () =>
+            {
+                const string goal = "打开steam下载空洞骑士丝之歌";
+                stage = "discover";
+                var indexing = Stopwatch.StartNew();
+                PackagedApps.Warm();
+                var options = AppCatalog.Discover(goal, ct);
+                var clients = options.Where(o => !o.Library && o.Source == "开始菜单" &&
+                    o.Name.Equals(appName, StringComparison.OrdinalIgnoreCase)).ToArray();
+                File.AppendAllText(output, $"discoverMs={indexing.ElapsedMilliseconds} matches={clients.Length}\n");
+                Check(clients.Length <= 1, "unique-client");
+                // Send only the requested registered client and original
+                // instruction. No running windows or screen data go to Live.
+                var model = Live();
+                stage = "decide";
+                var route = await model.Decide(goal, ct, clients);
+                Check(route.Mode == "operate" && route.InApp &&
+                    route.App.Equals(appName, StringComparison.OrdinalIgnoreCase), "in-app-route");
+                var option = await AppCatalog.ResolveOption(goal, clients, route, ct);
+                Check(option is { Library: false, Source: "开始菜单" } &&
+                    option.Name.Equals(appName, StringComparison.OrdinalIgnoreCase), "registered-client");
+                var warm = AppCatalog.Discover(goal, ct);
+                Check(warm.Count(o => o.Source == "开始菜单" && o.Name == option!.Name) == 1, "warm-index");
+                var ready = warm.Where(o => o.Source == "开始菜单" && o.Name == option!.Name).ToArray();
+                var second = await model.Decide(goal, ct, ready);
+                Check(second.Mode == "operate" && second.InApp &&
+                    AppCatalog.Select(ready, second) == ready[0], "warm-route");
+                stage = "library-override";
+                Check(await model.ResolveLibraryLaunch(goal, route, ct) == null, "library-override");
+                var watch = Stopwatch.StartNew();
+                stage = "open-client";
+                var target = await option!.Open(ct);
+                stage = "activate";
+                await target.Activate(ct);
+                var openMs = watch.ElapsedMilliseconds;
+                stage = "observe";
+                var reader = new ControlReader();
+                var view = await reader.Observe(target, true, _ => { }, ct);
+                var observeMs = watch.ElapsedMilliseconds - openMs;
+                Check(view.Image == null && view.Items.Count > 0, "visible-controls");
+                target.Guard(ct);
+                stage = "reuse";
+                var same = await option.Open(ct);
+                Check(same.Handle == target.Handle && same.Pid == target.Pid, "same-window");
+                File.AppendAllText(output, $"ok=True inApp=True sameWindow=True controls={view.Items.Count} " +
+                    $"openMs={openMs} observeMs={observeMs} clicks=0 screenshots=0");
+            }, ct).GetAwaiter().GetResult();
+            return 0;
+        }
+        catch (Exception ex)
+        {
+            File.AppendAllText(output, $"ok=False stage={stage} error={ex.GetType().Name}");
+            return 1;
+        }
+    }
+}

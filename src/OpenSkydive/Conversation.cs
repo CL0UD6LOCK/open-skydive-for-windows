@@ -115,7 +115,8 @@ public partial class MainWindow
         {
             await Task.Delay(100, ct);
             var w = Native.Windows().FirstOrDefault(x => x.Process.Equals("notepad", StringComparison.OrdinalIgnoreCase)
-                         && (!before.Contains(x.Handle) || x.Active) && (fixture == null || x.Title.Contains(Path.GetFileNameWithoutExtension(fixture))));
+                         && (fixture != null ? x.Title.Contains(Path.GetFileNameWithoutExtension(fixture))
+                                             : !before.Contains(x.Handle) || x.Active));
             if (w != null) { await Task.Delay(300, ct); return w; }
         }
         throw new InvalidOperationException("未找到新打开的记事本。");
@@ -181,8 +182,14 @@ public partial class MainWindow
             return await Browser.Launch(null, ct, preferred: BrowserKind.Edge);
         if (key == "chrome" && matches.Count == 0 && (goal.Contains("chrome", StringComparison.OrdinalIgnoreCase) || goal.Contains("谷歌浏览器")))
             return await Browser.Launch(null, ct, preferred: BrowserKind.Chrome);
-        if (matches.Count == 0 && !notepad && key.Length >= 2 && goal.Contains(key, StringComparison.OrdinalIgnoreCase))
+        if (matches.Count == 0 && !notepad && key.Length >= 2 && AppCatalog.Mentions(goal, key))
+        {
+            // During a switch, a tab title may contain the name of the
+            // requested client. Prefer the registered desktop entry.
+            var names = new HashSet<string>(StringComparer.OrdinalIgnoreCase) { AppCatalog.Compact(key) };
+            if (await PackagedApps.Find(names, ct, desktopOnly: true) is { } client) return await client.Open(ct);
             matches = windows.Where(t => t.Title.Contains(key, StringComparison.OrdinalIgnoreCase)).ToList();
+        }
         if (notepad && (matches.Count == 0 || goal.Contains("新建记事本"))) return await LaunchNotepad(ct);
         if (WindowChoice.Choose(matches, goal, foreground, previous, decision?.Mode == "open") is { } match) return match;
         if (matches.Count > 1)
@@ -190,7 +197,7 @@ public partial class MainWindow
         var executable = WorkspaceApps.Installed(key, goal);
         if (executable != null) return await WorkspaceApps.Launch(executable, ct);
         var option = await AppCatalog.Alternate(goal, decision ?? new Decision("operate", name), ct);
-        if (option == null && resolver != null && !AppCatalog.MentionsLauncher(goal) &&
+        if (option == null && resolver != null && decision?.InApp != true && !AppCatalog.MentionsLauncher(goal) &&
             await resolver.InferProduct(goal, ct) is { } inferred)
             option = await AppCatalog.Alternate(goal, inferred, ct);
         if (option != null)

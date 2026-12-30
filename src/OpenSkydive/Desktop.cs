@@ -10,6 +10,7 @@ internal record ControlRef(int Id, string Role, string Name, Box Rect, UI Elemen
     public string? Function { get; init; }
     public string? State { get; init; }
     internal bool EmbeddedAction { get; init; }
+    internal bool PageField { get; init; }
     internal string? HostedLabel { get; init; }
     internal string? Owner { get; init; }
     internal MenuSurface? Menu { get; init; }
@@ -18,6 +19,9 @@ internal record ControlRef(int Id, string Role, string Name, Box Rect, UI Elemen
         State is not ("On" or "Off" or "Indeterminate") && !string.IsNullOrWhiteSpace(Name) && !Agent.IsSensitive(Name);
     internal string? ProviderId { get; init; }
     internal bool SearchField { get; init; }
+    // A projected MSAA control carries the host UIA root. Only the dedicated
+    // search path can verify this focus. Never advertise a writable root.
+    internal bool EmbeddedSearch => SearchField && Legacy?.Role is 42 or 46;
     internal bool KeyboardOnly => Editable && Focused && (Rect.Width < 4 || Rect.Height < 4);
     public object Describe(Box window) => new
     {
@@ -29,6 +33,7 @@ internal record ControlRef(int Id, string Role, string Name, Box Rect, UI Elemen
         canDoubleClick = CanActivate ? true : (bool?)null,
         state = State,
         searchField = SearchField ? true : (bool?)null,
+        canSearch = EmbeddedSearch ? true : (bool?)null,
         keyboardOnly = KeyboardOnly ? true : (bool?)null,
         link = Link,
         focused = Focused,
@@ -41,6 +46,7 @@ internal record Snapshot(Box Bounds, List<ControlRef> Items, string? Image = nul
 {
     internal FrameWatch.Sample? LocalFrame { get; init; }
     internal object? Budget { get; init; }
+    internal string? Application { get; init; }
     internal bool CheckingSubmission { get; init; }
     internal VisualCounter? Baseline { get; init; }
     internal bool InPopup { get; init; }
@@ -65,7 +71,13 @@ internal record Snapshot(Box Bounds, List<ControlRef> Items, string? Image = nul
                     Math.Abs(f.Rect.Center.Y - c.Rect.Center.Y) <= 6)).ToList()
         };
     }
-    public ControlRef Get(int id) => Items.Find(c => c.Id == id) ?? throw new InvalidOperationException("窗口中找不到指定控件，已停止。");
+    public ControlRef Get(int id) => Items.Find(c => c.Id == id) ?? throw new MissingControlException(id);
+}
+
+internal sealed class MissingControlException(int id) : InvalidOperationException(
+    UiLang.Pick("当前界面中找不到目标控件。", "The target control is missing from this view."))
+{
+    internal int Id { get; } = id;
 }
 // Thrown before any UIA action or keystroke has been dispatched.
 internal class TargetUnavailableException(string message) : InvalidOperationException(message);
@@ -198,6 +210,15 @@ internal static partial class Desktop
         t.Guard(ct);
         var root = page ?? UI.FromHandle(t.Handle);
         var bounds = Bounds(t.Handle);
+        // A page may expose sticky header replicas translated out of
+        // the viewport but still inside the browser window (under its tabs).
+        var viewport = bounds;
+        if (page != null && page.Current.BoundingRectangle is { IsEmpty: false } visible)
+        {
+            var doc = ToBox(visible);
+            viewport = new Box(Math.Max(bounds.Left, doc.Left), Math.Max(bounds.Top, doc.Top),
+                Math.Min(bounds.Right, doc.Right), Math.Min(bounds.Bottom, doc.Bottom));
+        }
         var request = new CacheRequest();
         foreach (var property in new[]{UI.NameProperty,UI.ControlTypeProperty,UI.BoundingRectangleProperty,
             UI.IsEnabledProperty,UI.IsOffscreenProperty,UI.IsPasswordProperty,UI.AutomationIdProperty,UI.ClassNameProperty,
@@ -228,8 +249,8 @@ internal static partial class Desktop
                     }
                     if (!c.IsEnabled || c.IsPassword) continue;
                     var b = ToBox(c.BoundingRectangle);
-                    b = new Box(Math.Max(bounds.Left, b.Left), Math.Max(bounds.Top, b.Top),
-                        Math.Min(bounds.Right, b.Right), Math.Min(bounds.Bottom, b.Bottom));
+                    b = new Box(Math.Max(viewport.Left, b.Left), Math.Max(viewport.Top, b.Top),
+                        Math.Min(viewport.Right, b.Right), Math.Min(viewport.Bottom, b.Bottom));
                     // Custom editors can expose just a caret-sized keyboard proxy.
                     // Never treat a tiny node as a clickable target.
                     if (b.Width < 4 || b.Height < 4)
@@ -258,7 +279,7 @@ internal static partial class Desktop
                     var hint = page == null && !browser && !editable ? FunctionHint(c.AutomationId, name) : null;
                     list.Add(new(0, role, name, b, e, c.HasKeyboardFocus, editable, link)
                     {
-                        Function = hint, SearchField = searchField,
+                        Function = hint, SearchField = searchField, PageField = page != null && searchField,
                         State = editable ? null : StateOf(e, true),
                         ProviderId = c.AutomationId,
                         HostedLabel = page == null && !browser && !string.IsNullOrWhiteSpace(c.Name) &&
@@ -372,6 +393,23 @@ internal static partial class Desktop
         }
         return false;
     }
+    static bool IsSearchWrapper(ControlRef item, UI group, Pt p)
+    {
+        var field = item.Element;
+        var c = field.Current;
+        if (!item.Rect.Contains(p) || c.ControlType != ControlType.Edit || c.IsPassword || c.IsOffscreen ||
+            !c.IsEnabled || !c.IsKeyboardFocusable || c.AutomationId != item.ProviderId ||
+            field.GetCurrentPropertyValue(ValuePattern.IsReadOnlyProperty, true) is not false ||
+            !IsSearch($"{c.ClassName} {c.AutomationId} {c.HelpText} {c.Name}")) return false;
+        for (int depth = 0; depth < 4; depth++)
+        {
+            field = TreeWalker.RawViewWalker.GetParent(field);
+            if (field == null || field.Current.ControlType == ControlType.Document) return false;
+            if (Automation.Compare(field, group)) return true;
+        }
+        return false;
+    }
+
     static bool Matches(Target t, ControlRef item, Pt p, out bool covered, out bool invokeOnly)
     {
         invokeOnly = false;
@@ -386,6 +424,16 @@ internal static partial class Desktop
         var under = UI.FromPoint(new Point(p.X, p.Y));
         if (under == null || under.Current.IsPassword) return false;
         if (Related(under, item.Element)) return true;
+        // Some web providers hit the search wrapper instead of its input.
+        // Only accept a short, direct ancestor path to this exact live field.
+        // ActAt calls SetFocus on the field, never clicks the wrapper. Typing
+        // still requires a fresh origin check and verified keyboard focus.
+        if (item.PageField && item.Editable && under.Current.ControlType == ControlType.Group &&
+            IsSearchWrapper(item, under, p))
+        {
+            invokeOnly = true;
+            return true;
+        }
         if (under.Current.ControlType == ControlType.Pane && HostedTarget(t, item, under, p))
         {
             invokeOnly = true;

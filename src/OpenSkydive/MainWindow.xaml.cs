@@ -95,6 +95,7 @@ public partial class MainWindow : Window
         };
         Loaded += (_, _) =>
         {
+            PackagedApps.Warm();
             ThreadView.MaxHeight = Math.Clamp(SystemParameters.WorkArea.Height - 360, 120, 292);
             if (!Ready(out _)) Settings.Visibility = Visibility.Visible;
             Goal.Focus();
@@ -341,7 +342,7 @@ public partial class MainWindow : Window
                 if (existing.Count != 0)
                     return WindowChoice.Choose(existing, phase.Text, foregroundAnchor.Match(windows), previous, phase.Op == "open")
                         ?? throw new InvalidOperationException(UiLang.Pick("有多个同名窗口，无法确定操作目标。", "Multiple matching windows. Could not identify the target."));
-                if (AppCatalog.Select(phaseOptions, request) is { } match)
+                if (await AppCatalog.ResolveOption(phase.Text, phaseOptions, request, ct) is { } match)
                     return await match.Open(ct);
             }
             return await Resolve(request.App, phase.Text, ct, request, resolver: model);
@@ -536,7 +537,7 @@ public partial class MainWindow : Window
                     }
                     else
                     {
-                        opened = AppCatalog.Select(options, decision);
+                        opened = await AppCatalog.ResolveOption(goal, options, decision, cts.Token);
                         if (opened?.Library != true && await model.ResolveLibraryLaunch(goal, decision, cts.Token) is { } launch)
                         {
                             opened = launch.Option;
@@ -572,6 +573,8 @@ public partial class MainWindow : Window
             await target.Activate(cts.Token);
             if (!live) Hide();
             else BeginPanelControl(agent.TurnBased || agent.TrackMotion ? target.Handle : 0);
+            agent.SharedPointer = new PointerWindow { Avoid = Avoid };
+            agent.SharedPointer.Begin(target);
             monitor.Start();
             if (workflow == null && !agent.TrackMotion && stages == null && tabClose == null && browser == null && target.Handle == previous?.Handle && target.Pid == previous.Pid)
                 browser = previousBrowser;
@@ -632,6 +635,7 @@ public partial class MainWindow : Window
             Completed = agent.Count;
             if (command != null && agent.NewCalculator != null) TestCalculator = agent.NewCalculator;
             monitor.Stop(); Native.UnregisterHotKey(hwnd, 102);
+            agent.SharedPointer?.Close();
             hud.Close(); activeHud = null; run = null;
             // ForegroundTracker ignores events during an operation. Carry the
             // actual final foreground into the next "current window" request.
