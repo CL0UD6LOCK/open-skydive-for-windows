@@ -29,6 +29,8 @@ internal static partial class Acceptance
                     goal="在当前空白画布中央画一个简单雪人，用大小两个圆圈上下相接，头上画两个眼睛，不写字、不保存。";
                 bool brush=!play && Environment.GetEnvironmentVariable("SKYDIVE_TEST_VARIANT")=="brush";
                 if (brush) goal="用画笔在当前画布上手绘一幅简单风景，一笔连绵的山峰，天空中一个太阳，山下三条水波。只用画笔，不能用几何形状或直线工具，不写字、不保存。";
+                if(!play && Environment.GetEnvironmentVariable("SKYDIVE_TEST_VARIANT")=="color")
+                    goal=Environment.GetEnvironmentVariable("SKYDIVE_DRAW_TASK") ?? "打开画图，画一个黄色的笑脸";
                 void Save(string name)
                 {
                     t.Guard(ct);
@@ -37,18 +39,25 @@ internal static partial class Acceptance
                     File.WriteAllBytes(name+".jpg",Convert.FromBase64String(snap.Image!));
                 }
                 var model=Live();
+                if(!play) model.TraceCanvas=Log;
                 var route=await model.Decide(goal,ct);
-                Log($"mode={route.Mode} app={route.App} track={route.TrackMotion} visual={route.Visual}");
+                Log($"mode={route.Mode} app={route.App} track={route.TrackMotion} visual={route.Visual} drawing={route.Drawing}");
                 if (route.Mode!="operate" || play!=route.TrackMotion) throw new Exception("Unexpected route");
                 await FocusTest(t,ct);
                 Save("start");
+                using var panel = !play && Environment.GetEnvironmentVariable("SKYDIVE_TEST_OVERLAY")=="1"
+                    ? await OverlayCheck.Open(t,goal,ct) : null;
                 int frames=0;
-                var agent=new Agent(model,Log,true){SystemMouse=!play && Environment.GetEnvironmentVariable("SKYDIVE_TEST_MOUSE")=="1",TrackMotion=route.TrackMotion,VisualFirst=route.Visual,MotionTrace=s=>Log(s.Split(" marks=")[0]),
+                var agent=new Agent(model,Log,true){
+                    Avoid=panel==null ? null : panel.Avoid, Reveal=panel==null ? null : panel.Reveal,
+                    SystemDragOnly=!play && Environment.GetEnvironmentVariable("SKYDIVE_TEST_MOUSE")=="drag",
+                    SystemMouse=!play && Environment.GetEnvironmentVariable("SKYDIVE_TEST_MOUSE")=="1",TrackMotion=route.TrackMotion,VisualFirst=route.Visual,Drawing=route.Drawing,MotionTrace=s=>Log(s.Split(" marks=")[0]),
                     SteeringFrame=s=>File.WriteAllBytes($"scene-{++frames:00}.jpg",Convert.FromBase64String(s.Image!))};
                 try {await agent.Run(t,goal,ct);}
                 finally
                 {
                     Log($"count={agent.Count} visual={agent.VisualRounds} outcome={agent.Outcome} actions={string.Join(" | ",agent.Dispatched)}");
+                    if(panel!=null) { Log(panel.Report); panel.End(); }
                     if(t.Active) Save("result");
                 }
                 if (agent.Count<2) throw new Exception("No sustained interaction");

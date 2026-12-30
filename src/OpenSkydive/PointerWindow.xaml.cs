@@ -50,7 +50,9 @@ public partial class PointerWindow : Window
         {
             ct.ThrowIfCancellationRequested();
             double t = 1 - Math.Pow(1 - clock.Elapsed.TotalMilliseconds / duration, 3);
-            Place(new((int)(start.X + (to.X - start.X) * t), (int)(start.Y + (to.Y - start.Y) * t)));
+            var next = new Pt((int)(start.X + (to.X - start.X) * t), (int)(start.Y + (to.Y - start.Y) * t));
+            Avoid?.Invoke(next);
+            Place(next);
             await Task.Delay(12, ct);
         }
         Place(to);

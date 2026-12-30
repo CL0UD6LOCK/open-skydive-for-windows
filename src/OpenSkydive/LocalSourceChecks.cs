@@ -21,6 +21,49 @@ internal static partial class Acceptance
         var joined=DeepSeek.NormalizeGestures(new Plan([stroke with {Attach="top",Y=200,EndY=360}],false),
             screen with {LastDrag=stroke});
         Check(joined.Actions is [{X:440,EndX:560,Y:240,EndY:400}],"alignment respects pixel proportions");
+        var mode = new ControlRef(1,"Button","Tint",new(10,10,40,40),null!,false,false)
+            {State="Off",ToolGroup="Options"};
+        var alternate=mode with {Id=2,Rect=new(45,10,75,40),Name="Inspect",State="On"};
+        var offered=screen with {Items=[mode,alternate]};
+        var active=screen with {Items=[mode with {State="On"},alternate with {State="Off"}]};
+        var use=new Step("point",Text:"apply",X:500,Y:480){Purpose="apply"};
+        var select=new Step("click",1);
+        var batch=new Plan([select,use],true,Evidence:"premature");
+        Check(DeepSeek.NormalizeGestures(batch,offered) is {Actions:[{Op:"click",Id:1}],Finish:false,Evidence:null},
+            "activate a mode separately from applying it");
+        Check(DeepSeek.NormalizeGestures(batch,active) is {Actions:[{Op:"point",X:500,Y:480}],Finish:false},
+            "an already active mode can be applied immediately");
+        Check(ToolSelection.IsChoice(active,active.Items[0]) &&
+              ToolSelection.AlreadyActive(active,select,active.Items[0]) &&
+              !ToolSelection.AlreadyActive(active,select with {Purpose="off"},active.Items[0]) &&
+              !ToolSelection.IsChoice(active,active.Items[0] with {Role="CheckBox"}) &&
+              !ToolSelection.IsChoice(active,active.Items[0] with {ToolGroup=null}) &&
+              !ToolSelection.IsChoice(active with {InPopup=true},active.Items[0]) &&
+              !ToolSelection.IsChoice(screen with {Items=[mode]},mode),"preserve genuine toggle semantics");
+        Check(DeepSeek.NormalizeGestures(batch with { Actions=[select,use with {Chat="send"}]},offered).Actions.Length==2 &&
+              DeepSeek.NormalizeGestures(batch,offered with {Image=null})==batch,"never split sends or unobserved targets");
+        Check(DeepSeek.CanvasStep(offered,use,1,6,null) is {Preparing:not null,Actions:[{Op:"click",Id:1}], Finish:false}
+            && DeepSeek.CanvasStep(active,use,1,6,null) is {Preparing:null,Actions:[{Op:"point",X:500,Y:480}],Finish:false}
+            && DeepSeek.CanvasStep(active with {PendingMark="test"},null,0,null,"done")==null
+            && DeepSeek.CanvasStep(active,null,0,null,"done") is {Actions:[],Finish:true}
+            && DeepSeek.CanvasStep(active,use,9,null,null)==null
+            && DeepSeek.CanvasStep(active,use with {Op="key"},1,null,null)==null
+            && DeepSeek.CanvasStep(active,use with {X=1200},1,null,null)==null,
+            "stage the tool, recheck the current target and never finish on a preparation");
+        var dab=DeepSeek.CanvasStep(active,use,1,6,null)!.Actions.Single();
+        Check(Agent.IsCanvasDab(active,dab,new(400,288)) &&
+            !Agent.IsCanvasDab(active,use,new(400,288)) &&
+            !Agent.IsCanvasDab(active,dab,new(25,25)) &&
+            !Agent.IsCanvasDab(active with { InPopup=true },dab,new(400,288)),
+            "only a prepared, unobstructed canvas point is a stationary brush stroke");
+        var color=mode with {Id=3,Name="Red",Role="ListItem",ToolGroup="Palette",State=null};
+        var slot=color with {Id=4,Name="Ink: Dark red",Role="RadioButton",State="Selected"};
+        var palette=active with {Items=[..active.Items,color,slot]};
+        var matching=active with {Items=[..active.Items,color,slot with {Name="Ink: Red"}]};
+        Check(DeepSeek.CanvasStep(palette,use,1,9,null,3) is {Actions:[{Op:"click",Id:3}]} &&
+              DeepSeek.CanvasStep(matching,use,1,9,null,3) is {Actions:[{Op:"point"}]} &&
+              DeepSeek.CanvasStep(matching,use,2,9,null,3) is {Actions:[{Op:"click",Id:2}]} &&
+              DeepSeek.CanvasStep(matching,use,0,9,null,3)==null,"distinguish tool changes from ink changes");
         var pixels=new byte[160*120*3];
         for (int y=30;y<105;y++) Array.Fill(pixels,(byte)235,(160*y+25)*3,110*3);
         Check(DrawingSurface.Estimate(new FrameWatch.Sample(160,120,pixels)) is { } sheet &&

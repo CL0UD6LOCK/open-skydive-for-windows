@@ -14,7 +14,7 @@ internal sealed partial class DeepSeek
     // whole-frame model's positioning error. Reuse only approved pixels.
     async Task<Plan> FocusCommand(Plan plan, Snapshot view, CancellationToken ct, bool refine=false)
     {
-        if ((!refine && view.ActiveFile == null) || view.Image == null || view.InPopup || view.InMenu || plan.NeedVision ||
+        if (plan.Actions is [{Purpose:"apply"}] || (!refine && view.ActiveFile == null) || view.Image == null || view.InPopup || view.InMenu || plan.NeedVision ||
             !string.IsNullOrEmpty(plan.Problem) ||
             plan.Actions is not [{ Op: "point", Text: { Length: > 0 and <= 100 }, Id: 0, Retry: false,
                 X: >= 0 and <= 1000, Y: >= 0 and <= 1000, Mouse: "left" } action] ||

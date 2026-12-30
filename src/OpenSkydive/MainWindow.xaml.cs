@@ -99,8 +99,12 @@ public partial class MainWindow : Window
             PackagedApps.Warm();
             ThreadView.MaxHeight = Math.Clamp(SystemParameters.WorkArea.Height - 360, 120, 292);
             if (!Ready(out _)) Settings.Visibility = Visibility.Visible;
-            Goal.Focus();
+            // A non-activating Show can finish loading after the target
+            // already owns the keyboard. Do not pull focus back to our bar.
+            if (IsActive) Goal.Focus();
         };
+        LocationChanged += (_, _) => CheckPanelOverlap();
+        DpiChanged += (_, _) => Dispatcher.InvokeAsync(CheckPanelOverlap);
         SizeChanged += (_, _) =>
         {
             CheckPanelOverlap();
@@ -114,6 +118,7 @@ public partial class MainWindow : Window
         Deactivated += (_, _) => { if (!Busy && (Listening || startingVoice)) EndVoice(); };
         Closed += (_, _) =>
         {
+            revealDelay?.Stop();
             run?.Cancel();
             tracker?.Dispose();
             EndVoice(); StopSpeech();
@@ -366,7 +371,7 @@ public partial class MainWindow : Window
         var monitor = new DispatcherTimer { Interval = TimeSpan.FromMilliseconds(50) };
         monitor.Tick += (_, _) =>
         {
-            if (continuousTarget != 0 && !hiddenDuringControl) CheckPanelOverlap();
+            if (!hiddenDuringControl) CheckPanelOverlap();
             var owner = agent.FocusOwner;
             if (!owner.ExpectedFocusChange && !cts.IsCancellationRequested && (owner.ActiveTarget ?? target)?.Active == false)
             {
@@ -450,6 +455,7 @@ public partial class MainWindow : Window
                 var decision = draft == null ? await model.Decide(goal, cts.Token, options) : new Decision("operate", "last");
                 cts.Token.ThrowIfCancellationRequested();
                 agent.VisualFirst = decision.Mode == "operate" && decision.Visual;
+                agent.Drawing = decision.Mode == "operate" && decision.Drawing;
                 agent.TrackMotion = decision.Mode == "operate" && decision.TrackMotion;
                 agent.TurnBased = decision.Mode == "operate" && decision.TurnBased;
                 if (agent.TurnBased && previous == null && decision.App == "last")

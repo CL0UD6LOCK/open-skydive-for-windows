@@ -44,7 +44,7 @@ DeepSeek Flash chose the **8 HP** enemy from the game window. OpenSkydive held t
 
 These clips show a single-player run using window images and foreground mouse input. The recording build logged the pointer path for the enlarged blue cursor. The clips are cropped and retimed. No game API or scripted card coordinates were used.
 
-To try it, enable **… → Settings → Use primary mouse for drags**. Leave the mouse still while it moves. The bar hides when it overlaps the game during continuous play. **Ctrl + Alt + Space** brings it back and pauses the task.
+To try it, enable **… → Settings → Use primary mouse for drags and canvas marks**. Leave the mouse still while it moves. The bar hides when it overlaps the game during continuous play. **Ctrl + Alt + Space** brings it back and pauses the task.
 
 ### Keep track of a tab as the others move
 
@@ -161,7 +161,7 @@ For text-only models, turn off **Use screenshots when controls are insufficient*
 
 - Multiline web edits can use the Windows clipboard for one paste. The app attempts to restore its previous contents unless another copy takes place. If a submission cannot be verified, check the page before trying again.
 
-- **Actions run in your foreground session.** They can send messages or change files without another prompt. Keep sensitive apps out of the session. Some software ignores synthetic input. For games or canvases that poll mouse buttons, enable **… → Settings → Use primary mouse for drags**. This choice persists. Other gestures still use the second cursor unless you also enable full mouse compatibility for the session.
+- **Actions run in your foreground session.** They can send messages or change files without another prompt. Keep sensitive apps out of the session. Some software ignores synthetic input. For games or canvases that poll mouse buttons, enable **… → Settings → Use primary mouse for drags and canvas marks**. This choice persists. Other gestures still use the second cursor unless you also enable full mouse compatibility for the session.
 - The selected service can receive your instruction, recent conversation, enabled memories, window and control labels, tab titles and action history. **Automatic vision starts enabled** and can send a target-window screenshot on the first planning step. Disabling it still permits control metadata. A request to capture the desktop for a document is a separate local operation.
 - Manage long-term preferences under **… → ⚙ → Manage memory**. They are encrypted for the current Windows user and independent of the conversation. API usage and retries may incur provider charges. Long tasks can take multiple attempts.
 

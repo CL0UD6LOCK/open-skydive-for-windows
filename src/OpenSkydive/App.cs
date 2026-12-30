@@ -20,6 +20,7 @@ internal static class App
         if (args is ["--embedded-live" or "--embedded-probe"]) return Acceptance.EmbeddedSearch(app, args[0]);
         if (args is ["--modal-test" or "--clipboard-image-test" or "--clipboard-fixture-test"]) return Acceptance.ImageInputCheck(app,args[0]);
         if (args is ["--find-file-live"]) return Task.Run(Acceptance.FindFileLive).GetAwaiter().GetResult();
+        if (args is ["--overlay-test"]) return Acceptance.OverlayTest(app);
         if (args is ["--launcher-test"]) return Acceptance.LauncherTest(false, "");
         if (args is ["--launcher-live", var clientName]) return Acceptance.LauncherTest(true, clientName);
         if (args is ["--workflow-test" or "--workflow-live" or "--workflow-sandbox"]) return Acceptance.WorkflowCheck(app, args[0]);

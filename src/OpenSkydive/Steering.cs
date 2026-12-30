@@ -1,4 +1,5 @@
 using System.Windows;
+using System.Windows.Threading;
 
 namespace OpenSkydive;
 
@@ -10,7 +11,8 @@ public partial class MainWindow
     WorkflowPause? pausedWorkflow;
     string? queued;
     bool editing, live, finished;
-    bool yieldingPanel, hiddenDuringControl;
+    bool yieldingPanel, hiddenDuringControl, controllingPanel;
+    DispatcherTimer? revealDelay;
     nint continuousTarget;
     readonly HashSet<Native.Pt> protectedPoints = [];
 
@@ -59,7 +61,23 @@ public partial class MainWindow
     // Keep protecting the whole gesture while WPF lays out new progress text.
     void Avoid(Native.Pt point)
     {
+        // A second move can start while the previous mouse-up is still
+        // draining. Never let the panel reappear halfway through a gesture.
+        revealDelay?.Stop();
         if (!CanYield) return;
+        if (controllingPanel && protectedPoints.Count == 0)
+        {
+            // WPF validates the real mouse source even for posted clicks.
+            // After clicking Send the user's cursor often rests on the
+            // panel above that source, far from the agent's next point.
+            var target = Native.GetForegroundWindow();
+            var cursor = Native.Pointer();
+            if (Native.GetWindowRect(target, out var b) && b.Contains(cursor) && WindowImage.IsWpf(target))
+            {
+                protectedPoints.Add(cursor);
+                if (PanelArea().Contains(cursor)) { YieldPanel(); return; }
+            }
+        }
         protectedPoints.Add(point);
         var root = Native.GetAncestor(Native.WindowFromPoint(point), 2);
         if (!PanelArea().Contains(point) && root != hwnd && root != layer?.Handle) return;
@@ -75,8 +93,9 @@ public partial class MainWindow
         var dpi = System.Windows.Media.VisualTreeHelper.GetDpi(this);
         int margin = (int)Math.Ceiling(16 * dpi.DpiScaleX);
         // SizeToContent can update the visual before the native frame catches up.
+        int right = Math.Max(b.Right, b.Left + (int)Math.Ceiling(ActualWidth * dpi.DpiScaleX));
         int bottom = Math.Max(b.Bottom, b.Top + (int)Math.Ceiling(ActualHeight * dpi.DpiScaleY));
-        return new(b.Left - margin, b.Top - margin, b.Right + margin, bottom + margin);
+        return new(b.Left - margin, b.Top - margin, right + margin, bottom + margin);
     }
 
     void CheckPanelOverlap()
@@ -94,6 +113,7 @@ public partial class MainWindow
 
     void BeginPanelControl(nint continuous = 0)
     {
+        controllingPanel = true;
         continuousTarget = continuous;
         if (HideDuringControl.IsChecked == true && !Listening && !startingVoice && CanYield)
         {
@@ -105,6 +125,7 @@ public partial class MainWindow
 
     void EndPanelControl()
     {
+        controllingPanel = false;
         continuousTarget = 0;
         hiddenDuringControl = false;
         RevealPanel();
@@ -121,6 +142,25 @@ public partial class MainWindow
     {
         protectedPoints.Clear();
         if (!yieldingPanel || hiddenDuringControl) return;
+        // Posted clicks and hover-triggered menus can finish after dispatch.
+        // Allow the target to process them without a new topmost window
+        // generating another mouse-move. Never delay the agent or task end.
+        if (controllingPanel)
+        {
+            if (revealDelay == null)
+            {
+                revealDelay = new DispatcherTimer { Interval = TimeSpan.FromMilliseconds(350) };
+                revealDelay.Tick += (_, _) => RestorePanel();
+            }
+            revealDelay.Start();
+            return;
+        }
+        RestorePanel();
+    }
+
+    void RestorePanel()
+    {
+        revealDelay?.Stop();
         yieldingPanel = false;
         if (IsVisible || !IsLoaded) return;
         var activate = ShowActivated;

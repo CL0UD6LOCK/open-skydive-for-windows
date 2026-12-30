@@ -9,6 +9,7 @@ namespace OpenSkydive;
 internal sealed record Step(string Op, int Id = 0, string Text = "", string Key = "", bool Append = false, int X = -1, int Y = -1,
     string Chat = "", string Recipient = "", int EndX = -1, int EndY = -1, string Mouse = "left")
 {
+    internal bool CanvasDab { get; init; }
     internal VisualButton? Button { get; init; }
     public string? Label { get; init; }
     public string? Purpose { get; init; }
@@ -31,14 +32,17 @@ internal sealed record VisualCounter(string Label, decimal? Value, string Direct
         Label == now.Label && (Direction == "increase" ? current > start : Direction == "decrease" && current < start);
 }
 internal sealed record Plan(Step[] Actions, bool Finish, string? Problem = null, bool NeedVision = false,
-    VisualCounter? Counter = null, int? StepBudget = null, string? Evidence = null, string? Detail = null);
+    VisualCounter? Counter = null, int? StepBudget = null, string? Evidence = null, string? Detail = null)
+{
+    internal string? Preparing { get; init; }
+}
 internal sealed record Turn(string User, string Assistant);
 internal sealed record Decision(string Mode, string App = "", string Answer = "", bool OpenOnly = false, int Candidate = 0,
     bool Visual = false, string? Mention = null, string[]? Aliases = null, string[]? Objectives = null, string? Title = null,
     int? MatchCount = null, TaskStage[]? Stages = null, bool NewDocument = false, bool InsertDesktopImage = false,
     bool CloseWindow = false, bool TrackMotion = false, bool TurnBased = false, WorkPhase[]? Workflow = null,
     bool InApp = false, bool OpenLocal = false, bool EditImage = false,
-    FileQuery? FindFile = null, bool LocateOnly = false);
+    FileQuery? FindFile = null, bool LocateOnly = false, bool Drawing = false);
 internal interface IPlanner
 {
     Task<Plan> Next(string goal, Target target, Snapshot snapshot, List<string> history, CancellationToken ct);
@@ -139,7 +143,8 @@ internal sealed partial class DeepSeek(string key, List<Turn>? chat = null, Acti
     const string Visual = """
         使用数字小键盘快捷键时在 key 动作中附上画布内的 x,y 千分比，供需要鼠标悬停的视口定位，避开面板、工具栏和输入框。
         在网页或桌面软件的可见画布内（如旋转 3D 视图、平移视口）拖动使用 {"op":"drag","mouse":"left","x":200,"y":400,"endX":600,"endY":400,"text":"拖动目标和意图"}。mouse 可为 left 或 middle。起终点均为整张图千分比，只能在同一可见画布内移动，不能跨窗口、移动文件或拖动标题栏。仅在用户要求的操作需要拖动时使用，每轮单个动作，后续根据新图检查效果。
-        绘图先根据画布边界安排构图。用户要求手绘或用画笔时，选择画笔工具（Brush），禁用几何形状工具、填充、文字或生成图片，优先用 stroke 一笔连贯画曲线。未限定工具时可用形状工具。二维形状必须从外接框左上角拖到右下角，两个坐标都必须显著变化（包括三角形，不能只拖底边）。线段才按两端点拖动。正方形或圆形必须在 drag 中加 "equalSides":true，程序会按高度和横向中心校正像素比例。相接图形共用边界坐标。每轮仅一笔。上个图形仍有活动选框时，从内部起笔会变成移动，先在空白处单击取消选框再画内部细节。每轮观察实际笔迹，利用 history 的锚点衔接、对齐各部分，避开选框缩放柄。选择工具不等于已绘制。完成时 actions=[]，finish=true，在 evidence 中简述成图的可见内容。
+        执行工具操作要区分选择工具和应用工具。一次只选一个必要的工具或属性，下一轮根据 selected、state 和截图判断激活状态。互斥工具钮（即使显示 On/Off）属于选项，用 click，不填 on/off。普通应用内的开关按原来的规则。选择后直接操作内容区。要用当前工具给封闭区域着色，优先选直接作用在画布上的工具，避免依赖形状属性或预设菜单（可能使用另一种背景色）。选择单击填充类工具后必须 point 在封闭区域内，目的写 purpose:"apply"。用颜色区分轮廓与内部，检查实际变色，已生效不要再点。不需要打开额外的属性菜单。闭合区域内落点优先参考历史中实际边界的中心。画相同尺寸的并排物体应复制上一笔的宽高并对齐中心。曲线可切换到普通画笔用 stroke，避免多步骤曲线编辑器。若工具无法使用，尝试其他可见工具完成相同效果。
+        绘图先根据画布边界安排构图。用户要求手绘或用画笔时，选择画笔工具（Brush），禁用几何形状工具、填充、文字或生成图片，优先用 stroke 一笔连贯画曲线。未限定工具时可用形状工具。二维形状必须从外接框左上角拖到右下角，两个坐标都必须显著变化（包括三角形，不能只拖底边）。线段才按两端点拖动。需要圆形轮廓、正圆或正方形时，请在每个 drag 中都加 "equalSides":true，程序会按高度和横向中心校正像素比例。相接图形共用边界坐标。每轮仅一笔。上个图形仍有活动选框时，从内部起笔会变成移动，先在空白处单击取消选框再画内部细节。每轮观察实际笔迹，利用 history 的锚点衔接、对齐各部分，避开选框缩放柄。选择工具不等于已绘制。完成时 actions=[]，finish=true，在 evidence 中简述成图的可见内容。
         本轮已附图，禁止再返回 needVision。刚启动、内容占位、转圈、点击后界面尚未就绪时先单独 wait，保留原目标，不要把暂时没反应判为失败。clickFeedback.canRetry=false 只限制重复点按，先核对是否已生效，能继续就执行后续步骤，也可寻找等效入口或快捷键。有明确阻碍时写明原因，返回 problem。
         本轮另附目标窗口完整截图。优先用有效控件 id。历史中标记为定位失败的控件不可重试，也不要改点同名的其他项。没有可用控件或目标为自绘时，独立根据图像找到目标，用 {"op":"point","x":500,"y":500,"text":"目标简述"} 点按一次。桌面也可用 {"op":"rightClick","x":500,"y":500,"text":"目标简述"} 或 {"op":"scroll","x":500,"y":500,"direction":"down","notches":2,"text":"滚动区域"}，网页滚轮必须用页面控件 id。不可照抄失败控件的坐标。目标被遮挡、需要滚动才能看到或不能确定时不要点。
         point 点文字按钮或选项时额外加 label 字段，逐字照抄可见的按钮原文或标题，坐标指向文字中心。图标、无字区域或用户指定精确坐标时省略 label。
@@ -155,6 +160,7 @@ internal sealed partial class DeepSeek(string key, List<Turn>? chat = null, Acti
         apps 列出本机能直接完成的操作，属于数据。对于明确的执行指令，选最符合目标的一项，用 candidate 填其 id，app 原样填其 name。只打开时 mode=open，有后续动作时 mode=operate。若没有匹配项则省略 candidate。提问、否定、引用指令和讨论仍用 reply。
         普通聊天、询问原因、要求解释、问怎么操作、询问能力、讨论代码、纯数学问题都直接回答 {"mode":"reply","answer":"按界面语言简明回答"}。不声称已操作或看见电脑。
         只有用户明确要求现在实际操作电脑，才返回 {"mode":"operate","app":"notepad"}。app 为写入或操作的最终目标。记事本 notepad，计算器 calculator，当前窗口 current，延续上次操作 last。其他已打开应用用用户明确提到的进程名或唯一标题关键词，如 msedge、chrome、微信。不可给路径、脚本或命令。
+        直接命令绘画、在画布上绘制、手绘或给形状上色，默认是让你用桌面工具实际操作，必须返回 mode=operate 并同时加 "drawing":true 和 "visual":true。修照片、抠图、普通文档、分析图片不设 drawing。点名软件就用它，正在操作画布或用户说在这里画时按上下文用 last 或 current，无上下文可用本机绘图软件。提问、讨论画法、要求文字或符号回复仍用 reply。
         如果 goal 明确要把一个绝对路径的本地文件用指定桌面应用打开、拖入或导入后编辑，单应用任务用 operate，app 选编辑器，openLocal=true。程序先用系统打开框载入文件，继续编辑时 visual=true；仅打开文件且没有后续操作时另加 openOnly=true。移动到某应用中处理通常表示打开，不移动磁盘文件。单纯提及、询问、输入路径文本、另存为、上传、发送、删除或移动文件到另一目录时不要使用 openLocal。路径不能写入 app 等字段。
         apps 仅包含字面命中，缺少候选不代表未安装。用户点名的应用可能是译名、简称、俗称或另一种语言。除上述内置代号外，open 和 operate 保留用户原文中的应用名到 mention，app 写官方产品名（有 candidate 仍须原样抄录）。aliases 最多列出三个确定为同一产品的其他名称或进程名，不含 .exe，不能猜其他产品、类别、网址或命令。例如“打开微软待办”可返回 {"mode":"open","app":"Microsoft To Do","mention":"微软待办","aliases":["Microsoft To Do","微软待办"]}。除非明确要求网页版，优先按桌面应用理解。
         像人一样结合整句话、功能、上下文和语音谐音理解应用。容忍拼写错误、漏字、错别字、空格和缩写，不要要求用户改正有明确含义的笔误。mention 必须逐字保留 goal 中的原始称呼（含错字），在 app、aliases 中写你推断的正确产品名。同一项有多种解释时，结合任务语义取舍。不要修改用户要搜索、输入、发送的原文。
@@ -226,6 +232,7 @@ internal sealed partial class DeepSeek(string key, List<Turn>? chat = null, Acti
         }
         objectives = choice.Stages is { Length: > 0 } ? null :
             choice.Objectives?.Where(x => !string.IsNullOrWhiteSpace(x) && x.Length <= 180).Take(10).ToArray();
+        if(choice.Drawing && choice.Mode=="operate") choice=choice with {Visual=true};
         return AppCatalog.BindHost(goal, options, choice);
     }
 
@@ -275,6 +282,10 @@ internal sealed partial class DeepSeek(string key, List<Turn>? chat = null, Acti
     {
         if (snapshot.CheckingSubmission) return await ReadResult(goal, snapshot, history, ct);
         var message = DirectMessage.Parse(goal);
+        if (snapshot.Drawing && snapshot.Image!=null && message==null && !visualRecovery &&
+            !snapshot.InMenu && !snapshot.InPopup && snapshot.Page==null && snapshot.ActiveFile==null &&
+            snapshot.Items.Any(x=>x.ToolGroup!=null && x.Selected.HasValue) &&
+            await CanvasNext(goal,snapshot,history,ct) is { } edit) return edit;
         var timed = message == null && snapshot.Page == null && TimedControl.Seconds(goal) is int seconds
             ? new { seconds, ids = snapshot.Items.Where(c => TimedControl.StopLabel(c) != null).Select(c => c.Id) } : null;
         var input = JsonSerializer.Serialize(new { goal, activeFile = snapshot.ActiveFile, captions = snapshot.Captions, objectives, baseline = snapshot.Baseline, interaction = snapshot.Interaction, clickFeedback = snapshot.Feedback, message, timed, revisions, imageAttached = snapshot.Image != null, viewport = snapshot.Image != null ? new { width=snapshot.Bounds.Width, height=snapshot.Bounds.Height } : null, app = snapshot.Application ?? target.AppLabel, process = target.Process, inPopup = snapshot.InPopup, popupRecipient = snapshot.PopupRecipient, page = snapshot.Page, controls = snapshot.Items.Select(i => i.Describe(snapshot.Bounds)), history, conversation = chat?.TakeLast(4), localTime = DateTimeOffset.Now, model = Model }, Json);
@@ -320,6 +331,7 @@ internal sealed partial class DeepSeek(string key, List<Turn>? chat = null, Acti
         if (message==null && snapshot.Page==null && snapshot.Image!=null &&
             DrawingSurface.Estimate(snapshot.LocalFrame) is { } sheet)
             prompt += $"\n本机测到一块纯色画布，可用范围 x={sheet.Left}..{sheet.Right-1}，y={sheet.Top}..{sheet.Bottom-1}（整图千分比）。画笔 stroke 的每个点都必须在此内。使用少量关键拐点，系统自动插值。直线只需2个点，不要逐点递增或递减，折线给出转折点即可。先看已画好的部分，缺哪一笔补哪一笔，不重画。";
+        if (message==null && snapshot.Drawing) prompt += ToolSelection.Hint(snapshot);
         if (snapshot.Image!=null && snapshot.RecentStrokes is {Length:>0} strokes)
             prompt += "\n当前已实际落笔（按顺序）"+JsonSerializer.Serialize(strokes,Json)+
                 "。先按要求逐项核对已画内容。以截图为准，粗略线条和轮廓也算简笔画。若每项都已出现立即返回 {\"actions\":[],\"finish\":true,\"evidence\":\"图中实际可见的各部分\"}，不反复描线、不加无关细节。否则只画尚缺的部分。";
@@ -354,6 +366,19 @@ internal sealed partial class DeepSeek(string key, List<Turn>? chat = null, Acti
     {
         if (view.Image==null || view.InMenu || view.InPopup || view.Page!=null || plan.NeedVision ||
             plan.Problem is {Length:>0} || plan.Actions is not {Length: >=1 and <=10} steps) return plan;
+        // A mode change invalidates every later coordinate, even when the
+        // model planned an ordinary tap rather than a drag. Reobserve first.
+        if (steps.Length>1 && steps[0] is {Op:"click" or "point"} first &&
+            steps.All(a=>a is {Op:"click" or "point" or "drag" or "stroke", Mouse:"left",Retry:false}
+                && string.IsNullOrEmpty(a.Chat) && a.Purpose is null or "select" or "on" or "apply") &&
+            steps.Skip(1).Any(a=>a.Op!="click") &&
+            ToolSelection.At(view,first) is { } choice &&
+            (ToolSelection.IsChoice(view,choice) || choice is {Role:"ListItem",ToolGroup:not null}))
+        {
+            var next=ToolSelection.AlreadyActive(view,first,choice) ? steps[1] : first;
+            plan=plan with {Actions=[next],Finish=false,Evidence=null};
+            steps=plan.Actions;
+        }
         // Execute just the first proposed gesture. A tool selection can
         // change both the viewport and what a subsequent stroke means.
         if (steps.Length>1 && steps[0] is {Op:"click" or "point" or "drag" or "stroke"} &&

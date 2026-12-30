@@ -9,6 +9,15 @@ internal record ControlRef(int Id, string Role, string Name, Box Rect, UI Elemen
 {
     public string? Function { get; init; }
     public string? State { get; init; }
+    // Selection and keyboard focus are independent. A focused control can
+    // remain focused after a different tool or swatch becomes active.
+    internal bool? Selected => State switch
+    {
+        "Selected" or "On" => true,
+        "Unselected" or "Off" => false,
+        _ => null
+    };
+    internal string? ToolGroup { get; init; }
     internal bool EmbeddedAction { get; init; }
     internal bool PageField { get; init; }
     internal string? HostedLabel { get; init; }
@@ -32,6 +41,8 @@ internal record ControlRef(int Id, string Role, string Name, Box Rect, UI Elemen
         owner = Owner,
         canDoubleClick = CanActivate ? true : (bool?)null,
         state = State,
+        selected = ToolGroup != null || Role is "RadioButton" or "Button" or "SplitButton" ? Selected : null,
+        toolGroup = ToolGroup,
         searchField = SearchField ? true : (bool?)null,
         canSearch = EmbeddedSearch ? true : (bool?)null,
         keyboardOnly = KeyboardOnly ? true : (bool?)null,
@@ -52,6 +63,8 @@ internal record Snapshot(Box Bounds, List<ControlRef> Items, string? Image = nul
     internal string? ActiveFile { get; init; }
     internal Step? LastDrag { get; init; }
     internal string[]? RecentStrokes { get; init; }
+    internal bool Drawing { get; init; }
+    internal string? PendingMark { get; init; }
     internal bool CheckingSubmission { get; init; }
     internal VisualCounter? Baseline { get; init; }
     internal bool InPopup { get; init; }
@@ -232,10 +245,15 @@ internal static partial class Desktop
             UI.IsTogglePatternAvailableProperty})
             request.Add(property);
         List<ControlRef> list = [];
+        // Include toolbar geometry in the same cached walk. Querying each
+        // icon's parent separately can take longer than the UIA scan budget.
+        List<(Box Rect, string Label)> groups = [];
+        bool desktop = !browser && page == null;
         bool loading = false;
         using (request.Activate())
         {
-            var filter = new OrCondition(Roles.Select(role => (System.Windows.Automation.Condition)new PropertyCondition(UI.ControlTypeProperty, role)).ToArray());
+            var roles = desktop ? Roles.Append(ControlType.ToolBar).Append(ControlType.Group) : Roles;
+            var filter = new OrCondition(roles.Select(role => (System.Windows.Automation.Condition)new PropertyCondition(UI.ControlTypeProperty, role)).ToArray());
             foreach (UI e in root.FindAll(TreeScope.Descendants, filter))
             {
                 ct.ThrowIfCancellationRequested();
@@ -256,6 +274,20 @@ internal static partial class Desktop
                     var b = ToBox(c.BoundingRectangle);
                     b = new Box(Math.Max(viewport.Left, b.Left), Math.Max(viewport.Top, b.Top),
                         Math.Min(viewport.Right, b.Right), Math.Min(viewport.Bottom, b.Bottom));
+                    if (c.ControlType == ControlType.ToolBar || c.ControlType == ControlType.Group)
+                    {
+                        // Layout hints only. Do not use the group's bounds as
+                        // a clickable item or as verified action ownership.
+                        if (groups.Count < 128 && b.Width > 0 && b.Height > 0 &&
+                            (b.Height <= viewport.Height / 3 || b.Width <= viewport.Width / 3))
+                        {
+                            string? label = Short(c.Name);
+                            if (label.Length == 0) label = FunctionHint(c.AutomationId, "");
+                            if (label is {Length: >0 and <=32} && label.IndexOfAny(['@', '\\', '/']) < 0)
+                                groups.Add((b, label));
+                        }
+                        continue;
+                    }
                     // Custom editors can expose just a caret-sized keyboard proxy.
                     // Never treat a tiny node as a clickable target.
                     if (b.Width < 4 || b.Height < 4)
@@ -285,10 +317,24 @@ internal static partial class Desktop
                     if (c.AutomationId is "Close" or "Minimize" or "Maximize" or "Restore" or "SystemMenuBar") continue;
                     var link = page != null && role == "Hyperlink" ? Browser.Locator(e) : null;
                     var hint = page == null && !browser && !editable ? FunctionHint(c.AutomationId, name) : null;
+                    var state = editable ? null : StateOf(e, true);
+                    string? group = null;
+                    if (groups.Count > 0 && role is "Button" or "RadioButton" or "ListItem" or "SplitButton" or "Custom")
+                    {
+                        // FindAll visits the containing group before its items.
+                        // Prefer the nearest matching group over the outer bar.
+                        for (int i = groups.Count - 1; i >= 0; i--)
+                        {
+                            var (rect, label) = groups[i];
+                            if (b.Left < rect.Left || b.Top < rect.Top || b.Right > rect.Right || b.Bottom > rect.Bottom) continue;
+                            group = label;
+                            break;
+                        }
+                    }
                     list.Add(new(0, role, name, b, e, c.HasKeyboardFocus, editable, link)
                     {
                         Function = hint, SearchField = searchField, PageField = page != null && searchField,
-                        State = editable ? null : StateOf(e, true),
+                        State = state, ToolGroup = group,
                         ProviderId = c.AutomationId,
                         HostedLabel = page == null && !browser && !string.IsNullOrWhiteSpace(c.Name) &&
                             (actionable || searchField && role == "Edit" || role == "RadioButton" ||
