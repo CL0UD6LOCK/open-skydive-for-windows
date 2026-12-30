@@ -7,6 +7,26 @@ internal static partial class Acceptance
 {
     static void TurnChecks()
     {
+        var gesture = new Step("drag", X: 300, Y: 720, EndX: 680, EndY: 260);
+        if (Agent.CanvasAlternative([gesture], gesture) ||
+            !Agent.CanvasAlternative([gesture], gesture with { EndY = 470 }) ||
+            !Agent.CanvasAlternative([gesture], new Step("wait")) ||
+            !Agent.CanvasAlternative([gesture], new Step("point", Text: "方向图标", X: 400, Y: 250)) ||
+            Agent.CanvasAlternative([gesture], new Step("type", Text: "example")))
+            throw new Exception("Canvas alternatives must not replay a failed gesture");
+        if (new TurnDecision("drag", Point: [10, 20]).Gesture(true) != null ||
+            new TurnDecision("drag", Point: [10, 20], End: [10, 20]).Gesture(true) != null ||
+            new TurnDecision("drag", Point: [10, 20], End: [12, 1100]).Gesture(true) != null ||
+            new TurnDecision("rightClick", Point: [80, 90]).Gesture(true) is not { Op: "rightClick" } ||
+            new TurnDecision("scroll", Point: [80, 90], Direction: "down", Notches: 2).Gesture(true) is not { Op: "scroll", Notches: 2 } ||
+            new TurnDecision("key", Key: "right").Gesture(true) is not { Op: "key", Key: "right" } ||
+            new TurnDecision("key", Key: "right").Gesture(false) != null ||
+            new TurnDecision("key", Key: "ctrl+w").Gesture(true) != null)
+            throw new Exception("Unexpected turn gesture validation");
+        if (Agent.SameTurnGesture(gesture, gesture with { Op = "point" }) ||
+            Agent.SameTurnGesture(gesture, gesture with { EndX = 120 }) ||
+            !Agent.SameTurnGesture(gesture, gesture with { Y = 723, EndX = 677 }))
+            throw new Exception("Gesture identity must include both endpoints and button action");
         foreach (var n in new[] { 4, 6, 8, 10 })
         {
             var data = new byte[384 * 284 * 3];

@@ -478,14 +478,22 @@ public partial class MainWindow : Window
                         // Window management must never launch a fresh instance.
                         target = await Resolve(decision.App, goal, cts.Token, decision, existingOnly: true);
                     }
-                    else if (AppCatalog.Select(options, decision) is { } option)
+                    else
                     {
-                        Inform(UiLang.Pick($"正在打开 {option.Name} · {option.Source}", $"Opening {option.Name}…"));
-                        target = await option.Open(cts.Token);
-                        opened = option;
+                        opened = AppCatalog.Select(options, decision);
+                        if (opened?.Library != true && await model.ResolveLibraryLaunch(goal, decision, cts.Token) is { } launch)
+                        {
+                            opened = launch.Option;
+                            openOnly = launch.Only;
+                        }
+                        if (opened != null)
+                        {
+                            Inform(UiLang.Pick($"正在打开 {opened.Name} · {opened.Source}", $"Opening {opened.Name}…"));
+                            target = await opened.Open(cts.Token);
+                        }
+                        else target = await Resolve(revisions.Count > 0 && previous != null && decision.App == "current"
+                            ? "last" : decision.App, goal, cts.Token, decision, resolver: model);
                     }
-                    else target = await Resolve(revisions.Count > 0 && previous != null && decision.App == "current"
-                        ? "last" : decision.App, goal, cts.Token, decision);
                 }
             }
             cts.Token.ThrowIfCancellationRequested();
@@ -500,10 +508,10 @@ public partial class MainWindow : Window
                 await target.Activate(cts.Token);
                 previous = target;
                 previousBrowser = null;
-                Reply(goal, UiLang.Pick("已打开 ", "Opened ") + (opened?.Name ?? target.Process) + UiLang.Pick("。", "."));
+                Reply(goal, UiLang.Pick("已打开 ", "Opened ") + (opened is { Source: not "运行中" } ? opened.Name : target.AppLabel) + UiLang.Pick("。", "."));
                 return;
             }
-            Inform(UiLang.Pick("正在操作 ", "Working in ") + target.Process + "…");
+            Inform(UiLang.Pick("正在操作 ", "Working in ") + target.AppLabel + "…");
             if (command != null) TestImageTarget = target;
             await target.Activate(cts.Token);
             if (!live) Hide();
@@ -520,7 +528,7 @@ public partial class MainWindow : Window
             if (agent.VisualRounds > 0) report += UiLang.Pick($"   ·   看图 {agent.VisualRounds} 次", $"   ·   Visual checks: {agent.VisualRounds}");
             previous = target;
             previousBrowser = target.Handle == currentBrowserHandle ? browser : null;
-            var summary = openOnly ? UiLang.Pick("已打开 ", "Opened ") + (web?.Address?.Host ?? target.Process) : agent.Outcome ?? agent.CalculationReport ?? UiLang.Pick("已操作 ", "Used ") + target.Process;
+            var summary = openOnly ? UiLang.Pick("已打开 ", "Opened ") + (web?.Address?.Host ?? target.AppLabel) : agent.Outcome ?? agent.CalculationReport ?? UiLang.Pick("已操作 ", "Used ") + target.AppLabel;
             if (agent.Outcome == null && agent.CalculationReport != null && target.Process.Equals("Notepad", StringComparison.OrdinalIgnoreCase) && agent.DidWrite)
                 summary += UiLang.Pick("\n已写入记事本", "\nWritten to Notepad");
             Reply(goal, openOnly ? summary : summary + "\n" + report);

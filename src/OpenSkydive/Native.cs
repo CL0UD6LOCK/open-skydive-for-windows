@@ -236,6 +236,10 @@ internal static class Native
 
 internal record Target(nint Handle, int Pid, string Process, string Title)
 {
+    // Use the product name for display when the window title is the short
+    // form of its host process. Identity checks always use the HWND and PID.
+    public string AppLabel => Title.Length is >= 2 and <= 40 && Process.StartsWith(Title, StringComparison.OrdinalIgnoreCase)
+        ? Title : Process;
     public string Display => $"{Process}    ·    {Title}";
     public bool Active => Native.GetForegroundWindow() == Handle && Native.Pid(Handle) == Pid && !Native.IsIconic(Handle);
     public void Guard(CancellationToken ct)

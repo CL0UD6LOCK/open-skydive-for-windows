@@ -116,7 +116,7 @@ public partial class MainWindow
         }
         throw new InvalidOperationException("未找到新打开的记事本。");
     }
-    internal async Task<Target> Resolve(string name, string goal, CancellationToken ct, Decision? decision = null, bool existingOnly = false)
+    internal async Task<Target> Resolve(string name, string goal, CancellationToken ct, Decision? decision = null, bool existingOnly = false, DeepSeek? resolver = null)
     {
         if (string.IsNullOrWhiteSpace(name)) name = "current";
         var key = WorkspaceApps.Canonical(name.Trim()).ToLowerInvariant();
@@ -180,6 +180,9 @@ public partial class MainWindow
         var executable = WorkspaceApps.Installed(key, goal);
         if (executable != null) return await WorkspaceApps.Launch(executable, ct);
         var option = await AppCatalog.Alternate(goal, decision ?? new Decision("operate", name), ct);
+        if (option == null && resolver != null && !AppCatalog.MentionsLauncher(goal) &&
+            await resolver.InferProduct(goal, ct) is { } inferred)
+            option = await AppCatalog.Alternate(goal, inferred, ct);
         if (option != null)
         {
             Inform(UiLang.Pick($"正在打开 {option.Name} · {option.Source}", $"Opening {option.Name}…"));

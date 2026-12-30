@@ -19,18 +19,50 @@ internal static class LegacyCheck
     static extern int AccessibleChildren(IAccessible root, int start, int count,
         [Out, MarshalAs(UnmanagedType.LPArray, SizeParamIndex = 2)] object[] children, out int actual);
 
-    static bool ProjectedPane(UI e) => e.Current.ControlType == ControlType.Pane &&
-        e.Current.NativeWindowHandle == 0 && string.IsNullOrEmpty(e.Current.FrameworkId);
+    // A renderer may sit behind several real HWNDs. Only cross plain Win32
+    // wrappers. Keep every sibling and unknown provider on the UIA check.
+    static bool Explore(UI root, CancellationToken ct, bool wrappersOnly, Action<nint>? checkClient = null, int depth = 0)
+    {
+        ct.ThrowIfCancellationRequested();
+        var info = root.Current;
+        if (depth > 5 || info.FrameworkId != "Win32" || info.NativeWindowHandle == 0)
+        {
+            if (checkClient != null) Desktop.CheckPasswordFields(root);
+            return false;
+        }
+        var children = root.FindAll(TreeScope.Children, Condition.TrueCondition).Cast<UI>().ToArray();
+        var virtuals = children.Where(e => e.Current.NativeWindowHandle == 0).ToArray();
+        var projected = virtuals.Length == 1 && string.IsNullOrEmpty(virtuals[0].Current.FrameworkId) &&
+            (virtuals[0].Current.ControlType == ControlType.Pane ||
+             info.ControlType == ControlType.Document && virtuals[0].Current.ControlType == ControlType.Custom);
+        // An embedded pane in a regular app must not suppress its other
+        // usable controls. Only take the visual shortcut on a wrapper chain.
+        if (wrappersOnly && !projected && children.Length != 1) return false;
+        if (!projected && (virtuals.Length > 0 || children.Length > 8))
+        {
+            if (checkClient != null) Desktop.CheckPasswordFields(root);
+            return false;
+        }
+        if (checkClient != null && (info.IsPassword || virtuals.Any(e => e.Current.IsPassword))) CheckState(Protected);
+        if (projected) checkClient?.Invoke(info.NativeWindowHandle);
+        bool found = projected;
+        foreach (var child in children)
+        {
+            if (child.Current.NativeWindowHandle == 0) continue;
+            if (found && checkClient == null) break;
+            var type = child.Current.ControlType;
+            if (type == ControlType.Pane || type == ControlType.Document)
+                found |= Explore(child, ct, wrappersOnly, checkClient, depth + 1);
+            else if (checkClient != null) Desktop.CheckPasswordFields(child);
+        }
+        return found;
+    }
 
-    internal static bool Candidate(Target t, CancellationToken ct)
+    internal static bool Candidate(Target t, CancellationToken ct, bool wrappersOnly = true)
     {
         t.Guard(ct);
         if (t.Process.ToLowerInvariant() is "msedge" or "chrome" or "brave" or "firefox") return false;
-        var root = UI.FromHandle(t.Handle);
-        if (root.Current.FrameworkId != "Win32") return false;
-        var children = root.FindAll(TreeScope.Children, Condition.TrueCondition);
-        return children.Cast<UI>().Count(ProjectedPane) == 1 &&
-            children.Cast<UI>().All(e => e.Current.NativeWindowHandle != 0 || ProjectedPane(e));
+        return Explore(UI.FromHandle(t.Handle), ct, wrappersOnly);
     }
 
     internal static void CheckState(int state)
@@ -41,20 +73,24 @@ internal static class LegacyCheck
     internal static int Verify(Target t, CancellationToken ct, List<VisualButton>? buttons = null)
     {
         t.Guard(ct);
-        var root = UI.FromHandle(t.Handle);
-        if (root.Current.IsPassword) CheckState(Protected);
-        int panes = 0;
-        foreach (UI e in root.FindAll(TreeScope.Children, Condition.TrueCondition))
-        {
-            if (e.Current.IsPassword) CheckState(Protected);
-            if (ProjectedPane(e)) panes++;
-            else if (e.Current.NativeWindowHandle != 0) Desktop.CheckPasswordFields(e);
-            else throw Incomplete();
-        }
-        if (panes != 1) throw Incomplete();
-        var iid = typeof(IAccessible).GUID;
-        Marshal.ThrowExceptionForHR(AccessibleObjectFromWindow(t.Handle, Client, ref iid, out var client));
         var window = Native.Bounds(t.Handle);
+        int total = 0;
+        void CheckClient(nint handle)
+        {
+            t.Guard(ct);
+            if (handle != t.Handle && Native.GetAncestor(handle, 2) != t.Handle) throw Incomplete();
+            var iid = typeof(IAccessible).GUID;
+            Marshal.ThrowExceptionForHR(AccessibleObjectFromWindow(handle, Client, ref iid, out var client));
+            total += WalkClient(client, window, ct, buttons);
+        }
+        if (!Explore(UI.FromHandle(t.Handle), ct, false, CheckClient)) throw Incomplete();
+        t.Guard(ct);
+        if (Native.Bounds(t.Handle) != window) throw Incomplete();
+        return total;
+    }
+
+    static int WalkClient(IAccessible client, Native.Box window, CancellationToken ct, List<VisualButton>? buttons)
+    {
         int total = 0;
         void Walk(IAccessible node, int id, int depth)
         {
@@ -78,7 +114,6 @@ internal static class LegacyCheck
             }
         }
         Walk(client, 0, 0);
-        t.Guard(ct);
         if (total < 2) throw Incomplete();
         return total;
     }

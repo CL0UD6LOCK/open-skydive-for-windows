@@ -210,6 +210,8 @@ internal static partial class Acceptance
             throw new InvalidOperationException("视觉重复点击判定错误");
         Target a = new(1, 11, "notepad", "周报.txt - Notepad"), b = new(2, 22, "notepad", "记录.txt - Notepad");
         Target[] pair = [a, b];
+        if (a.AppLabel != "notepad" || (a with { Process = "viewerhost", Title = "Viewer" }).AppLabel != "Viewer")
+            throw new Exception("Unexpected display name for hosted window");
         if (WindowChoice.Choose(pair, "在周报里写", b, b) != a || WindowChoice.Choose(pair, "记事本里写", a, b) != a ||
             WindowChoice.Choose(pair, "接着追加", a, b) != b || WindowChoice.Choose(pair, "写到记事本", null, null) != null ||
             WindowChoice.Match(pair, a with { Pid = 22 }) != null) throw new InvalidOperationException("窗口选择错误");
@@ -264,7 +266,7 @@ internal static partial class Acceptance
         }
         finally { password.Close(); }
         await CheckPopups(ct);
-        File.WriteAllText("auto-test.txt", "ok=True windowMatch=True activated=True controlsFirst=True visualRounds=1 resumedControls=True noReplay=True optOut=True passwordBlocked=True ownedPopup=True lateOwner=True existingBlocked=True siblingBlocked=True timeoutFallback=True lateClickBlocked=True inFlightNotRetried=True");
+        File.WriteAllText("auto-test.txt", "ok=True windowMatch=True activated=True controlsFirst=True visualRounds=1 resumedControls=True noReplay=True optOut=True passwordBlocked=True ownedPopup=True lateOwner=True existingBlocked=True siblingBlocked=True timeoutFallback=True delayedScan=True delayedPasswordBlocked=True lateClickBlocked=True inFlightNotRetried=True");
     }
 
     sealed class ObservationComplete : Exception;
@@ -300,6 +302,33 @@ internal static partial class Acceptance
         };
         try { await slow.Run(target, "检查画面", ct); throw new InvalidOperationException("未重新读取画面"); }
         catch (ObservationComplete) when (probe.Calls == 2 && scans == 1 && slow.VisualRounds == 2 && slow.Count == 0) { }
+
+        // The first budget expires with an empty control list. Continue the
+        // same check, and never use a delayed negative result as permission.
+        foreach (var protectedField in new[] { false, true })
+        {
+            int checks = 0, waits = 0;
+            using var resumeCheck = new ManualResetEventSlim();
+            var reader = new ControlReader
+            {
+                PrivacyBudget = TimeSpan.FromMilliseconds(65),
+                CheckPrivacy = (_, token) =>
+                {
+                    Interlocked.Increment(ref checks);
+                    resumeCheck.Wait(token);
+                    if (protectedField) LegacyCheck.CheckState(0x20000000);
+                }
+            };
+            var empty = new Snapshot(Bounds(target.Handle), []);
+            try
+            {
+                var frame = await reader.WithImage(target, empty, ct, status: _ => { waits++; resumeCheck.Set(); });
+                if (protectedField || frame.Image == null) throw new Exception("Wrong delayed image outcome");
+            }
+            catch (InvalidOperationException ex) when (protectedField && ex.Message.Contains("检测到密码框")) { }
+            if (checks != 1 || waits != 1) throw new Exception("Repeated or abandoned a slow privacy check");
+        }
+
         var off = new Agent(probe, _ => { })
         {
             Controls = new ControlReader { Inspect = (_, _) => throw new TimeoutException() }

@@ -21,6 +21,13 @@ internal static partial class Acceptance
                 using var timeout = new CancellationTokenSource(50000);
                 var ct = timeout.Token;
                 var model = Live();
+                const string via = "通过启动器打开文明6";
+                var inferred = await model.InferProduct(via, ct);
+                if (inferred == null || !AppCatalog.ProductNames(via, inferred).Any(n =>
+                    n.Contains("Civilization", StringComparison.OrdinalIgnoreCase)))
+                    throw new Exception("Lost translated product behind a launcher");
+                if (await model.InferProduct("在启动器里只查看文明6的商店页，不要启动游戏", ct) != null)
+                    throw new Exception("Mistook store navigation for a launch");
                 if (AppCatalog.ProductNames("打开示例", new Decision("open", "Other", Mention: "无关")).Length != 0)
                     throw new Exception("Unrelated name accepted");
                 var store = await PackagedApps.Find(new(StringComparer.OrdinalIgnoreCase) { "AppleMusic" }, ct);

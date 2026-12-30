@@ -7,7 +7,7 @@ namespace OpenSkydive;
 
 // Only the display name and the source of a matching app leave the machine.
 // Executable paths, launch arguments and unmentioned apps stay local.
-internal sealed record AppOption(string Name, string Source, Func<CancellationToken, Task<Target>> Open);
+internal sealed record AppOption(string Name, string Source, Func<CancellationToken, Task<Target>> Open, bool Library = false);
 
 internal static class AppCatalog
 {
@@ -56,7 +56,23 @@ internal static class AppCatalog
         if (names.Length == 0) return null;
         // A real product name takes priority over broad or historical nicknames.
         var primary = await LocalMatch(names.Take(1), ct);
-        return primary ?? await LocalMatch(names.Skip(1), ct);
+        return primary ?? await LocalMatch(names.Skip(1), ct) ?? await Task.Run(() => LibraryMatch(names, ct), ct);
+    }
+
+    const string Launcher = "Steam";
+    internal static bool MentionsLauncher(string goal) => Mentions(goal, Launcher);
+
+    internal static AppOption? LibraryMatch(IEnumerable<string> names, CancellationToken ct)
+    {
+        var keys = names.Select(Compact).ToHashSet(StringComparer.OrdinalIgnoreCase);
+        if (keys.Count == 0) return null;
+        List<AppOption> matches = [];
+        foreach (var view in new[] { RegistryView.Registry64, RegistryView.Registry32 })
+        {
+            using var machine = RegistryKey.OpenBaseKey(RegistryHive.LocalMachine, view);
+            AddLibrary(machine, name => keys.Contains(Compact(name)), matches, ct);
+        }
+        return matches.Count == 1 ? matches[0] : null;
     }
 
     static async Task<AppOption?> LocalMatch(IEnumerable<string> names, CancellationToken ct)
@@ -128,14 +144,14 @@ internal static class AppCatalog
                 if (WorkspaceApps.Installed(name, goal) is { } path)
                     options.Add(new(name, "Windows", token => WorkspaceApps.Launch(path, token)));
             }
-            AddLibrary(machine, goal, options, ct);
+            AddLibrary(machine, name => Mentions(goal, name), options, ct);
         }
         return options;
     }
 
     // Launcher adapter: use the locally registered numeric ID, never an ID from
     // a prompt. No product-specific names, executable guesses or UI sequences.
-    static void AddLibrary(RegistryKey machine, string goal, List<AppOption> options, CancellationToken ct)
+    static void AddLibrary(RegistryKey machine, Func<string,bool> matches, List<AppOption> options, CancellationToken ct)
     {
         using var root = machine.OpenSubKey(@"SOFTWARE\Microsoft\Windows\CurrentVersion\Uninstall");
         using var x86 = RegistryKey.OpenBaseKey(RegistryHive.LocalMachine, RegistryView.Registry32);
@@ -149,12 +165,12 @@ internal static class AppCatalog
             if (!key.StartsWith("Steam App ", StringComparison.Ordinal) ||
                 !uint.TryParse(key[10..], out var id) || id == 0) continue;
             using var item = root.OpenSubKey(key);
-            if (item?.GetValue("DisplayName") is not string name || !Mentions(goal, name) ||
+            if (item?.GetValue("DisplayName") is not string name || !matches(name) ||
                 item.GetValue("InstallLocation") is not string location || !Path.IsPathFullyQualified(location) ||
                 !Directory.Exists(location)) continue;
             var folder = Path.TrimEndingDirectorySeparator(Path.GetFullPath(location));
             if (Path.GetDirectoryName(folder) == null) continue;
-            options.Add(new(name, "Steam", token => Launch(exe, id, folder, name, token)));
+            options.Add(new(name, Launcher, token => Launch(exe, id, folder, name, token), Library: true));
         }
     }
 

@@ -92,6 +92,13 @@ internal static partial class WindowImage
             throw new InvalidOperationException("落点不在窗口内容区。");
         return p;
     }
+    internal static Pt[] DragPath(Pt start, Pt end)
+    {
+        var count = Math.Clamp((int)(double.Hypot(end.X - start.X, end.Y - start.Y) / 10), 14, 80);
+        return Enumerable.Range(1, count).Select(i => new Pt(
+            start.X + (end.X - start.X) * i / count, start.Y + (end.Y - start.Y) * i / count)).ToArray();
+    }
+
     internal static async Task Drag(Target target, Box box, Pt start, Pt end, bool middle,
         PointerWindow pointer, CancellationToken ct, bool system = false)
     {
@@ -111,9 +118,7 @@ internal static partial class WindowImage
         {
             if (!PostMessageW(h, (uint)msg, flags, point)) throw new InvalidOperationException("应用拒绝拖动消息。");
         }
-        var count = Math.Clamp((int)(double.Hypot(end.X - start.X, end.Y - start.Y) / 10), 14, 80);
-        var path = Enumerable.Range(1, count).Select(i => new Pt(
-            start.X + (end.X - start.X) * i / count, start.Y + (end.Y - start.Y) * i / count)).ToArray();
+        var path = DragPath(start, end);
         foreach (var p in path) Pack(p);
         if (system)
         {
@@ -126,6 +131,7 @@ internal static partial class WindowImage
         Send(middle ? 0x207 : 0x201, mask, Pack(start));
         try
         {
+            await Task.Delay(48, ct);
             foreach (var p in path)
             {
                 await Task.Delay(14, ct);
@@ -133,6 +139,7 @@ internal static partial class WindowImage
                 pointer.Place(p);
                 Send(0x200, mask, last);
             }
+            await Task.Delay(32, ct);
         }
         finally
         {

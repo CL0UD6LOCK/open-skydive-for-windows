@@ -88,20 +88,33 @@ internal sealed class ControlReader
         }
     }
 
-    internal async Task<int> Verify(Target target, CancellationToken ct, List<VisualButton>? buttons = null)
+    internal async Task<int> Verify(Target target, CancellationToken ct, List<VisualButton>? buttons = null,
+        Action? waitForImage = null)
     {
         using var pending = CancellationTokenSource.CreateLinkedTokenSource(ct);
         var token = pending.Token;
-        bool native = UsesLegacy(target);
         try
         {
-            var nodes = await Task.Run(() =>
+            var scan = Task.Run(() =>
             {
-                if (native || LegacyCheck.Candidate(target, token)) return LegacyCheck.Verify(target, token, buttons);
+                // A launcher can replace a loading panel with a new provider
+                // while retaining its top-level window. Recheck each frame.
+                if (LegacyCheck.Candidate(target, token, wrappersOnly: false))
+                    return LegacyCheck.Verify(target, token, buttons);
                 CheckPrivacy(target, token);
                 return 0;
-            }, token).WaitAsync(PrivacyBudget, ct);
-            if (nodes > 0) legacy.Add((target.Handle, target.Pid));
+            }, token);
+            int nodes;
+            try { nodes = await scan.WaitAsync(PrivacyBudget, ct); }
+            catch (TimeoutException) when (waitForImage != null && !scan.IsFaulted)
+            {
+                // No useful controls to fall back to. Keep the same protected-state
+                // walk alive instead of cancelling it and starting another one.
+                target.Guard(ct);
+                waitForImage();
+                nodes = await scan.WaitAsync(TimeSpan.FromSeconds(6), ct);
+            }
+            if (nodes == 0) legacy.Remove((target.Handle, target.Pid));
             return nodes;
         }
         catch (TimeoutException)
@@ -116,16 +129,20 @@ internal sealed class ControlReader
         }
     }
 
-    internal async Task<Snapshot> WithImage(Target target, Snapshot view, CancellationToken ct, bool detail = false)
+    internal async Task<Snapshot> WithImage(Target target, Snapshot view, CancellationToken ct, bool detail = false,
+        Action<string>? status = null)
     {
         List<VisualButton> buttons = [];
-        await Verify(target, ct, buttons);
+        await Verify(target, ct, buttons, view.Items.Count == 0 || UsesLegacy(target)
+            ? () => status?.Invoke(UiLang.Pick("正在检查窗口中的嵌套界面…", "Checking embedded window content…"))
+            : null);
         target.Guard(ct);
         try
         {
             var snapshot = await Task.Run(() => WindowImage.Capture(target, view, ct, detail), ct)
                 .WaitAsync(TimeSpan.FromSeconds(4), ct);
-            return snapshot with { Buttons = buttons };
+            // A host and its embedded document may expose the very same button.
+            return snapshot with { Buttons = buttons.DistinctBy(b => (b.Rect, b.Name)).ToArray() };
         }
         catch (TimeoutException)
         {

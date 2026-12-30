@@ -49,6 +49,21 @@ internal static partial class Acceptance
             catch (OperationCanceledException) when (interrupt.IsCancellationRequested) { }
             await Task.Delay(90, ct);
             if (down != 2 || up != 2 || x == 12) throw new Exception("取消拖动时未松开按键");
+            pointer.Hide();
+            int[] Relative(Pt p) => [(int)Math.Round((p.X - bounds.Left) * 1000d / (bounds.Width - 1)),
+                (int)Math.Round((p.Y - bounds.Top) * 1000d / (bounds.Height - 1))];
+            // No reaction to a click. A drag from that very same point must
+            // reach the child with the button down. Do not replay it.
+            moves = 0;
+            var drag = new TurnDecision("drag", 8, Point: Relative(start), End: Relative(end), Label: "滑块");
+            var responses = new PlanReplies(new TurnDecision("choose", 8, Point: Relative(start)),
+                drag with { End = null }, drag, drag, new TurnDecision("done", Evidence: "位置已更新"));
+            using var client = new System.Net.Http.HttpClient(responses);
+            var agent = new Agent(new DeepSeek("local-test", transport: client),
+                line => File.AppendAllText("drag-trace.txt", line + "\n"), true) { TurnBased = true };
+            await agent.Run(target, "把滑块移到目标位置", ct);
+            if (agent.Count != 2 || responses.Calls != 5 || down != 4 || up != 4 || moves < 10 || Math.Abs(x - 214) > 1)
+                throw new Exception($"Gesture failed: {agent.Count} steps, {responses.Calls} calls, {down}/{up}, x={x}, moves={moves}");
         }
         finally { RemoveWindowSubclass(canvas, proc, 1); }
     }
@@ -239,6 +254,8 @@ internal static partial class Acceptance
                 await CheckDrag(target, pointer, ct);
                 pointer.Hide();
                 await CheckMisses(target, ct);
+                if (Windows.Media.Ocr.OcrEngine.AvailableRecognizerLanguages.Any(l => l.LanguageTag.StartsWith("zh")))
+                    await CheckLabelAim(ct);
                 File.WriteAllText("aim-test.txt", $"ok=True centerError=0 tipErrorMax=1 hits=1 adjacentHits=0 visualFirst=True staleBlocked=True drag=True releaseOnCancel=True distinctAttempts=3 thirdSucceeded=True fourthBlocked=True changedBlocked=True backgroundRecovered=True delayed3700msHits=1 primaryUnchanged={primary == Pointer()}");
                 result = 0;
             }

@@ -24,7 +24,9 @@ internal sealed partial class Agent
     {
         var events = new List<string>();
         var seen = new HashSet<int>();
-        var sent = new HashSet<(int Scene, int X, int Y, string Label)>();
+        var sent = new List<(int Scene, Step Action)>();
+        (Step Action, Sample Frame)? lastGesture = null;
+        bool desktop = browser == null && !TabCloseRequest.BrowserWindow(target);
         var probes = new SelectionFeedback();
         int misses = 0;
         bool played = false;
@@ -67,14 +69,25 @@ internal sealed partial class Agent
         {
             var view = await Capture();
             var frame = view.LocalFrame!;
-            if (previousBounds != view.Bounds) prior = null;
+            if (previousBounds != view.Bounds) { prior = null; lastGesture = null; }
             previousBounds = view.Bounds;
             int scene = SceneKey(frame, prior?.Region);
             probes.Observe(scene);
             if (selection?.Scene != scene) selection = null;
             var feedback = new
             {
-                avoid = sent.Where(a => a.Scene == scene).Select(a => a.Label).Union(probes.Tried).ToArray(),
+                desktop,
+                avoid = sent.Where(a => a.Scene == scene && prior != null).Select(a => a.Action.Text).Union(probes.Tried).ToArray(),
+                lastGesture = lastGesture is { } last ? new
+                {
+                    last.Action.Op, last.Action.Text, last.Action.X, last.Action.Y, last.Action.Direction,
+                    sourceChanged = last.Frame.Differs(frame, last.Action.Op == "key" ? null : last.Action),
+                    destination = last.Action.Op != "drag" ? null : new
+                    {
+                        last.Action.EndX, last.Action.EndY,
+                        changed = last.Frame.Differs(frame, last.Action with { X = last.Action.EndX, Y = last.Action.EndY })
+                    }
+                } : null,
                 selected = selection?.Source.Text,
                 choices = selection?.Options.Select(p => p.Text).ToArray()
             };
@@ -138,14 +151,26 @@ internal sealed partial class Agent
             }
             Step[] steps;
             GridLayout? grid = null;
-            if (plan.State == "setup" && !played && plan.Point is [var x, var y] && x is > 0 and < 1000 && y is > 0 and < 1000)
-                steps = [new Step("point", Text: "对局设置", X: x, Y: y)];
+            if ((plan.State != "setup" || !played) && plan.Gesture(desktop) is { } gesture)
+            {
+                prior = null;
+                axes = null;
+                selection = null;
+                steps = [await LabelAim.Resolve(view, gesture, ct)];
+            }
             else if (plan.State == "play" && (plan.Targets is { Length: > 0 } ? plan.Targets.Length <= 2 : plan.Cells is { Length: 1 or 2 }))
             {
                 grid = prior != null && prior.Rows == plan.Rows && prior.Columns == plan.Columns
                     ? prior.Refit(frame) : null;
                 grid ??= GridLayout.Fit(frame, plan.Rows, plan.Columns, plan.Area);
-                if (grid == null) { Retry("未找到稳定的格线，请按整图重新核对网格边界和行列数。"); continue; }
+                if (grid == null)
+                {
+                    prior = null;
+                    axes = null;
+                    selection = null;
+                    Retry("未检测到规则格线。请重新判断，单击用 choose，按住移动用 drag，不要继续猜网格。");
+                    continue;
+                }
                 prior = grid;
                 if (TabCloseRequest.BrowserWindow(target)) lockedDocument ??= await Read(CurrentDocument, ct);
                 try { steps = grid.Positions(frame, plan).ToArray(); }
@@ -156,7 +181,8 @@ internal sealed partial class Agent
             else
             {
                 if (plan.State == "blocked") throw new InvalidOperationException("无法继续对局 · " + evidence);
-                Retry("尚未核实有效操作，请对照当前画面重新判断。");
+                Retry(plan.State == "drag" ? "拖动需要两个不同的窗口内位置 point 和 end，尚未按下。"
+                    : "尚未核实有效操作，请对照当前画面重新判断。");
                 continue;
             }
             int key = SceneKey(frame, grid?.Region);
@@ -183,36 +209,51 @@ internal sealed partial class Agent
             {
                 // Expose the entire short gesture once. Re-showing between its
                 // source and destination can cover the newly selected object.
-                foreach (var step in steps) Avoid?.Invoke(WindowImage.PointFor(view.Bounds, step));
+                foreach (var step in steps)
+                    if (step.Op != "key") Avoid?.Invoke(WindowImage.PointFor(view.Bounds, step));
                 for (int i = 0; i < steps.Length; i++)
                 {
                     var s = steps[i];
                     int state = SceneKey(view.LocalFrame!, grid?.Region);
-                    if (sent.Any(a => a.Scene == state && Math.Abs(a.X - s.X) < 9 && Math.Abs(a.Y - s.Y) < 9))
+                    if (sent.Any(a => a.Scene == state && SameTurnGesture(a.Action, s)))
                     {
-                        Retry($"当前状态已试过 {s.Text}，未产生新进展。请改选另一个对象，不要再次返回这个位置。");
+                        Retry($"当前画面已试过 {s.Op} {s.Text}，请重新判断手势或目标，勿重放相同操作。");
                         completed = false; break;
                     }
                     try
                     {
                         Check();
-                        var pt = WindowImage.PointFor(view.Bounds, s);
-                        Avoid?.Invoke(pt);
-                        if (!Hit(target.Handle, pt)) await Task.Delay(60, ct);
-                        if (!Hit(target.Handle, pt)) throw new ObscuredTargetException();
-                        if (TabCloseRequest.BrowserWindow(target) && !await Read(() => InBrowserDocument(target, null, pt, false), ct))
-                            throw new TargetUnavailableException("所选位置不在网页内容区。");
+                        if (s.Op != "key")
+                        {
+                            var pt = WindowImage.PointFor(view.Bounds, s);
+                            Avoid?.Invoke(pt);
+                            if (!Hit(target.Handle, pt)) await Task.Delay(60, ct);
+                            if (!Hit(target.Handle, pt)) throw new ObscuredTargetException();
+                            if (!desktop && !await Read(() => InBrowserDocument(target, null, pt, false), ct))
+                                throw new TargetUnavailableException("所选位置不在网页内容区。");
+                        }
                         if (lockedDocument != null && lockedDocument != await Read(CurrentDocument, ct))
                             throw new InvalidOperationException("标签页已切换，未点击。");
                         if (browser != null) await Read(() => { browser.Check(target, view, null); return true; }, ct);
-                        var current = await FrameWatch.ReadLocal(target, view.Bounds, ct);
-                        if (steps.Any(p => view.LocalFrame!.Differs(current, p, true)))
-                            throw new MovedPointException();
-                        Validate(new Plan([s], false), view, events);
+                        Validate(new Plan([s], false), view, events, turnGesture: true);
                         Check();
-                        await Dispatch(target, goal, browser, view, s, events, pointer, null, ct);
-                        if (grid != null) played = true;
-                        sent.Add((state, s.X, s.Y, s.Text));
+                        if (s.Op == "drag")
+                            await DispatchDrag(target, view, s, events, pointer, ct, browser);
+                        else
+                        {
+                            // Grid moves need both cells unchanged. Free-form actions use
+                            // Dispatch's local check just before pressing the button.
+                            if (grid != null)
+                            {
+                                var current = await FrameWatch.ReadLocal(target, view.Bounds, ct);
+                                if (steps.Any(p => view.LocalFrame!.Differs(current, p, true)))
+                                    throw new MovedPointException();
+                            }
+                            await Dispatch(target, goal, browser, view, s, events, pointer, null, ct);
+                        }
+                        if (plan.State != "setup") played = true;
+                        sent.Add((state, s));
+                        lastGesture = grid == null ? (s, view.LocalFrame!) : null;
                     }
                     catch (TargetUnavailableException e) when (Progress == "")
                     {
@@ -262,9 +303,14 @@ internal sealed partial class Agent
             {
                 selection = null;
                 if (fresh) misses = 0;
-                events.Add("已派发上述点击，效果以新图为准。");
+                events.Add("已派发上述操作，效果以新图为准。");
                 await Task.Delay(260, ct);
             }
         }
     }
+
+    internal static bool SameTurnGesture(Step a, Step b) =>
+        a.Op == b.Op && a.Key == b.Key && a.Direction == b.Direction &&
+        Math.Abs(a.X - b.X) < 9 && Math.Abs(a.Y - b.Y) < 9 &&
+        (a.Op != "drag" || Math.Abs(a.EndX - b.EndX) < 9 && Math.Abs(a.EndY - b.EndY) < 9);
 }
