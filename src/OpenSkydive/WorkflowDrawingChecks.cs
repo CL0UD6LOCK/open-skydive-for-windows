@@ -15,7 +15,7 @@ internal static partial class Acceptance
     // Both endpoints are local fixtures. Never touch a recorder or chat client.
     static async Task WorkflowDrawingCheck(string log,CancellationToken ct)
     {
-        const string goal="打开OBS录屏，然后再画图里面画一个猪头，然后把这个图片发给微信的文件传输助手，然后关闭录屏";
+        const string goal="打开OBS录屏，在画图里面画一只粉色的肥猪，然后把画好的图片发给微信里的文件传输助手，最后关闭录屏";
         const string recipient="文件传输助手";
         var watch=Stopwatch.StartNew();
         void Log(string s)=>File.AppendAllText(log,$"{watch.ElapsedMilliseconds}ms {s}\n");
@@ -23,6 +23,7 @@ internal static partial class Acceptance
         var options=await Task.Run(()=>AppCatalog.Discover(goal,ct),ct);
         var route=await model.Decide(goal,ct,options);
         var plan=WorkPhase.Bind(goal,route.Workflow);
+        var main=new MainWindow();
         Log(string.Join(" / ",plan.Select(p=>$"{p.Op}@{p.App} {p.Kind} from={p.From} {p.Text}")));
         if (plan is not [{Op:"start"},{ProducesDrawing:true},..,{Op:"deliver",From:2,Kind:"image",
             Recipient:recipient},{Op:"stop",Reuse:1}] || plan.Skip(2).SkipLast(2).Any(p=>p.Op!="open") ||
@@ -83,7 +84,15 @@ internal static partial class Acceptance
         {
             if (phase.ProducesDrawing && events is ["start"])
             {
-                editor=await NewPaintCanvas(phase.TargetDecision with {Drawing=true},phase.Text,token);
+                // Use the production resolver, never the test launcher or
+                // an already-open document. Refuse input on redirection.
+                if (Process.GetProcessesByName("mspaint").Length!=0 ||
+                    (await AppCatalog.ResolveOption(phase.Text,[],phase.TargetDecision,token,includePackages:true))?.Name
+                        is not ("Paint" or "画图"))
+                    throw new Exception("Expected a cold start of the installed drawing tool.");
+                editor=await main.ResolvePhase(phase,new WorkflowState(),options,model,token);
+                if (editor.Process!="mspaint" || editor.Title is not ("Untitled - Paint" or "无标题 - 画图"))
+                    throw new Exception("Unexpected editor or existing work. No input sent.");
                 Log($"paint pid={editor.Pid} hwnd={editor.Handle}");
                 events.Add("edit");
                 return editor;

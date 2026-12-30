@@ -153,7 +153,7 @@ public partial class MainWindow
             // A window listed during planning may now be in the tray.
             // Only the fresh window scan above can supply a running app.
             var installed = phaseOptions.Where(o => o.Source != "运行中").ToArray();
-            if (await AppCatalog.ResolveOption(phase.Text, installed, request, ct) is { } match)
+            if (await AppCatalog.ResolveOption(phase.Text, installed, request, ct, includePackages:true) is { } match)
                 return await match.Open(ct);
         }
         return await Resolve(request.App, phase.Text, ct, request, resolver: model);

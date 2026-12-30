@@ -852,6 +852,11 @@ internal sealed partial class Agent(IPlanner planner, Action<string> status, boo
         string? beforeGesture = null;
         List<Step> attemptedGestures = [];
         List<Step> recentStrokes = [];
+        void RememberMark(Step mark)
+        {
+            recentStrokes.Add(mark with { NextStroke=null });
+            if (recentStrokes.Count>24) recentStrokes.RemoveAt(0);
+        }
         StrokeContinuation? pendingStroke = null;
         string? previousAction = null;
         Interaction? pendingInteraction = null;
@@ -1155,9 +1160,14 @@ internal sealed partial class Agent(IPlanner planner, Action<string> status, boo
                     }
                     view = last.WithoutFailed(failed);
                     if (lastPoint is { CanvasDab:true } dab && beforeDab!=null && view.LocalFrame is { } nowFrame &&
-                        beforeDab.Width==nowFrame.Width && beforeDab.Height==nowFrame.Height && beforeDab.Differs(nowFrame,dab))
+                        beforeDab.Width==nowFrame.Width && beforeDab.Height==nowFrame.Height)
                     {
-                        history.Add($"上一笔「{dab.Text}」({dab.X},{dab.Y}) 已造成落点区域颜色变化。对照当前画面，已完成就返回 evidence，否则继续剩余部分。不要重新点击此处。");
+                        if (beforeDab.Differs(nowFrame,dab))
+                        {
+                            RememberMark(dab);
+                            history.Add($"上一笔「{dab.Text}」({dab.X},{dab.Y}) 已造成落点区域颜色变化。对照当前画面，已完成就返回 evidence，否则继续剩余部分。不要重新点击此处。");
+                        }
+                        else history.Add($"落点 ({dab.X},{dab.Y}) 附近未观察到明显变化，不要假定已生效。按新图检查实际缺口，必要时换工具或改选尚未着色的区域。");
                         beforeDab=null;
                     }
                     if (attempts != null)
@@ -1552,11 +1562,10 @@ internal sealed partial class Agent(IPlanner planner, Action<string> status, boo
                         stalls = 0;
                         beforeGesture = view.Image;
                         attemptedGestures.Add(action);
-                        if (action.Points!=null)
+                        if (action.Points!=null || Drawing && action.Mouse=="left")
                         {
                             if (action.NextStroke != null) pendingStroke = new(target, view, action);
-                            recentStrokes.Add(action with { NextStroke = null });
-                            if (recentStrokes.Count>24) recentStrokes.RemoveAt(0);
+                            RememberMark(action);
                         }
                         else recentStrokes.Clear();
                         lastPoint = action;
@@ -1630,6 +1639,15 @@ internal sealed partial class Agent(IPlanner planner, Action<string> status, boo
                         }
                         action = attempts.Adjust(view, action);
                         status(UiLang.Pick($"目标未响应，正在尝试第 {view.Feedback!.Tried.Length + 1} 个落点", $"No response. Trying position {view.Feedback!.Tried.Length + 1}"));
+                    }
+                    else if (Drawing && browser==null && message==null &&
+                        lastPoint is { CanvasDab:true } && action.CanvasDab && SamePoint(action,lastPoint) && ++stalls<=3)
+                    {
+                        // A repeated proposal is a planning miss. Keep the
+                        // last point armed and never replay the rejected dab.
+                        history.Add($"跳过重复落笔 ({action.X},{action.Y})。核对真实画面；若形状重叠，找出真正缺少的部分，改用另一处或其他工具。完成则返回 evidence。");
+                        needImage=expectChange=true;
+                        break;
                     }
                     else if (action.Retry || lastPoint != null && SamePoint(action, lastPoint))
                         throw new InvalidOperationException("已点过这个位置，未重复点击。请检查应用是否已有响应。");

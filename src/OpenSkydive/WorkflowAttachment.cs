@@ -257,6 +257,30 @@ internal sealed partial class Agent
             }
         }
 
+        async Task<AttachmentView> Inspect(Snapshot view)
+        {
+            if (baseline==null || submitted || target!=followFrom || followUntil<=Environment.TickCount64)
+                return await reviewer.InspectAttachment(recipient,name,baseline,view,submitted,ct);
+
+            // The popup can arrive well before a slow review of the parent
+            // returns. Interrupt only that stale request while the original
+            // ownership proof is valid. Follow still checks the live dialog.
+            using var review=CancellationTokenSource.CreateLinkedTokenSource(ct);
+            var pending=reviewer.InspectAttachment(recipient,name,baseline,view,submitted,review.Token);
+            while (!pending.IsCompleted && Environment.TickCount64<followUntil)
+            {
+                if (popups.PendingOwnedDialog(GetForegroundWindow(),target))
+                {
+                    review.Cancel();
+                    _=pending.ContinueWith(t=>{ _=t.Exception; },TaskContinuationOptions.OnlyOnFaulted);
+                    throw new ForegroundChangedException();
+                }
+                await Task.WhenAny(pending,Task.Delay(40,ct));
+                ct.ThrowIfCancellationRequested();
+            }
+            return await pending;
+        }
+
         // Each irreversible transition gets a fresh observation budget. A
         // late click must still leave time for a receipt. No path after paste
         // leads back to navigation, and submission switches to read-only.
@@ -289,7 +313,7 @@ internal sealed partial class Agent
                 view=view with { ReviewHint=feedback, ReasoningRetries=refreshes };
                 var start=Environment.TickCount64;
                 ModelCalls++;
-                try { check=await reviewer.InspectAttachment(recipient,name,baseline,view,submitted,ct); }
+                try { check=await Inspect(view); }
                 catch (JsonException) { continue; }
                 finally { ModelMs+=Environment.TickCount64-start; }
             }

@@ -4,6 +4,21 @@ internal static partial class Acceptance
 {
     internal static void CheckAppIdentity()
     {
+        // Cold starts have no running process. Windows may expose only a
+        // localized package label, not the executable or the formal name.
+        foreach (var (product, mention, labelName) in new[] {
+            ("Microsoft Paint","画图","Paint"), ("mspaint","画图","Paint"),
+            ("mspaint","Paint","画图"), ("Windows Notepad","记事本","Notepad"),
+            ("Windows Calculator","Calculator","计算器") })
+        {
+            var phase=new WorkPhase("operate", $"在{mention}里面操作", product, mention);
+            var keys=AppCatalog.ProductNames(phase.Text,phase.TargetDecision)
+                .Select(AppCatalog.Compact).ToHashSet(StringComparer.OrdinalIgnoreCase);
+            var package=new PackagedApps.Entry(labelName,"Vendor.Editor!App");
+            var similar=new PackagedApps.Entry(labelName+" 3D","Vendor."+product+"!App");
+            if (PackagedApps.Matches([similar,package],keys) is not [var choice] || choice!=package)
+                throw new Exception($"Missing exact package label {labelName} for {product}/{mention}");
+        }
         var label=new PackagedApps.Entry("创作台","app.workspace",@"C:\Program Files\Vendor\EditorHost.exe","Studio Pro");
         if (PackagedApps.Matches([label],new(StringComparer.OrdinalIgnoreCase){"StudioPro"},true) is not [var target] ||
             target!=label || PackagedApps.Matches([label],new(StringComparer.OrdinalIgnoreCase){"Studio"},true).Length!=0)

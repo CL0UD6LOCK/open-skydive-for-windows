@@ -55,11 +55,11 @@ internal static class AppCatalog
     // parallel. Bind the returned app name to the finished index before
     // falling back to a substring in an unrelated window title.
     internal static async Task<AppOption?> ResolveOption(string goal, IReadOnlyList<AppOption> options,
-        Decision decision, CancellationToken ct)
+        Decision decision, CancellationToken ct, bool includePackages = false)
     {
         var selected = Select(options, decision);
         if (selected != null || decision.Candidate != 0 || decision.App is "current" or "last") return selected;
-        return await RegisteredOption(ProductNames(goal, decision), ct, desktopOnly: true);
+        return await RegisteredOption(ProductNames(goal, decision), ct, desktopOnly: !includePackages);
     }
 
     internal static async Task<AppOption?> RegisteredOption(string[] names, CancellationToken ct, bool desktopOnly)
@@ -93,11 +93,15 @@ internal static class AppCatalog
         return LocalNames(names);
     }
 
-    static string[] LocalNames(IEnumerable<string> source)
+    internal static string[] LocalNames(IEnumerable<string> source)
     {
         var names = source.Where(s => !string.IsNullOrWhiteSpace(s)).ToArray();
-        // A generic browser request does not prescribe a particular browser.
-        return names.Concat(names.Where(n => n != "浏览器").Select(WorkspaceApps.Canonical))
+        // A cold package can expose only a localized Start label. Expand
+        // verified names in both directions, but never turn a generic
+        // browser request into one specific browser (or vice versa).
+        var products = names.Where(n => n != "浏览器").Select(WorkspaceApps.Canonical).ToArray();
+        return names.Concat(products)
+            .Concat(products.SelectMany(WorkspaceApps.KnownNames).Where(n => n != "浏览器"))
             .Distinct(StringComparer.OrdinalIgnoreCase).ToArray();
     }
 

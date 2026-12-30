@@ -42,6 +42,9 @@ internal static class DrawingCaptureChecks
             data.Any(c=>c is not (0 or 255)) || data.Count(c=>c==0)!=3*(161*4+117*4))
             throw new Exception("Drawing export included UI or clipped a mark");
         var fill=new Step("point",X:500,Y:500){ CanvasDab=true };
+        if (!StrokeGeometry.Describe(fill).EndsWith("[500,500,500,500]") ||
+            !StrokeGeometry.Describe(new Step("drag",X:610,Y:200,EndX:360,EndY:760)).EndsWith("[360,200,610,760]"))
+            throw new Exception("Canvas actions lost their locations across tool changes.");
         var filled=ink.ToArray();
         Paint(filled,142,122,157,117,112);
         _=DrawingCapture.Extract(start,Frame(filled),[line,fill]);

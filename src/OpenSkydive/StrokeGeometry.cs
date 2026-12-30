@@ -8,7 +8,9 @@ internal static class StrokeGeometry
     // across palette changes without sending an entire path each round.
     internal static string Describe(Step step) => step.Points is { Length: > 0 } path
         ? $"{step.Text} [{path.Min(p=>p[0])},{path.Min(p=>p[1])},{path.Max(p=>p[0])},{path.Max(p=>p[1])}]"
-        : step.Text;
+        : step.Op=="drag"
+            ? $"{step.Text} [{Math.Min(step.X,step.EndX)},{Math.Min(step.Y,step.EndY)},{Math.Max(step.X,step.EndX)},{Math.Max(step.Y,step.EndY)}]"
+            : step.CanvasDab ? $"{step.Text} [{step.X},{step.Y},{step.X},{step.Y}]" : step.Text;
 
     // A move-to inside an absolute path lifts the pen. Parse the entire
     // group before the first press. Each segment still goes through the

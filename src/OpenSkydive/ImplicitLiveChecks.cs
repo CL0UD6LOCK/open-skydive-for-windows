@@ -10,9 +10,8 @@ internal static partial class Acceptance
     static async Task<Target> NewPaintCanvas(Decision route, string goal, CancellationToken ct)
     {
         var names = AppCatalog.ProductNames(goal, route);
-        var labels = names.Concat(names.SelectMany(WorkspaceApps.KnownNames)).ToArray();
-        if (route is not { Mode:"operate", Drawing:true, Inferred:false } || !labels.Contains("mspaint") ||
-            (await AppCatalog.RegisteredOption(labels, ct, false))?.Name is not ("Paint" or "画图"))
+        if (route is not { Mode:"operate", Drawing:true, Inferred:false } || !names.Contains("mspaint",StringComparer.OrdinalIgnoreCase) ||
+            (await AppCatalog.ResolveOption(goal, [], route, ct, includePackages:true))?.Name is not ("Paint" or "画图"))
             throw new Exception("Expected an explicit Paint instruction.");
 
         // Normal activation may reuse an open document. Request a fresh

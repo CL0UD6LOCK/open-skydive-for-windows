@@ -141,7 +141,7 @@ internal static partial class Acceptance
             throw new Exception("Changed recipient, changed content or peripheral repaint misclassified");
     }
 
-    sealed class AttachmentFixture(Func<Snapshot,Task> onDraft, Action onPending, Action onWaiting) : IPlanner, IAttachmentReview
+    sealed class AttachmentFixture(Func<Snapshot,Task> onDraft, Action onPending, Func<CancellationToken,Task> onWaiting) : IPlanner, IAttachmentReview
     {
         public Task<Plan> Next(string goal, Target target, Snapshot snapshot, List<string> history, CancellationToken ct) =>
             throw new Exception("An attachment cannot fall through to a free-form text plan");
@@ -151,7 +151,7 @@ internal static partial class Acceptance
             var state = row?.Name=="Draft: "+name ? "draft" : row?.Name=="Sent: "+name ? "outgoing" : "wait";
             if (state=="draft" && !submitted) await onDraft(view);
             if (state=="draft" && submitted) onPending();
-            if (state=="wait" && before!=null && !submitted) onWaiting();
+            if (state=="wait" && before!=null && !submitted) await onWaiting(ct);
             return new AttachmentView(state,to,name,Single:true);
         }
     }
@@ -173,9 +173,11 @@ internal static partial class Acceptance
         int pastes=0, sends=0, moves=0, pending=0, reviews=0;
         Window? confirmation=null;
         long pasted=0;
-        void ShowAfterReviewStarted()
+        CancellationToken staleReview=default;
+        async Task ShowAfterReviewStarted(CancellationToken review)
         {
             if (!delayedDialog || confirmation!=null) return;
+            await Task.Delay(100,review);
             var send=new Button { Content="Send", Height=40 };
             confirmation=new Window { Owner=window,Title="Confirm",Height=180,Width=490,
                 Content=new StackPanel { Children={new Button {Content="Draft: "+name,Height=36},send} } };
@@ -185,6 +187,10 @@ internal static partial class Acceptance
             var h=Native.GetForegroundWindow();
             var owner=new Target(new WindowInteropHelper(window).Handle,Environment.ProcessId,window.Title,window.Title);
             File.AppendAllText("dialog-timing.txt",$"afterPaste={Environment.TickCount64-pasted}ms active={h==new WindowInteropHelper(confirmation).Handle} owned={PopupTracker.OwnedBy(h,owner)} cloaked={Native.IsCloaked(h)}\n");
+            // Outlast the handoff deadline if the already stale review
+            // isn't cancelled independently of the rest of the task.
+            staleReview=review;
+            await Task.Delay(3000,review);
         }
         editor.PreviewKeyDown+=(_,e)=>
         {
@@ -246,7 +252,7 @@ internal static partial class Acceptance
             await worker.SendAttachment(t,WorkflowOutput.TestFile(path),"Studio",pointer,ct);
             if (pastes!=1 || sends!=1 || !worker.DeliveryVerified || repaint!=repainted ||
                 reflow && (moves!=3 || reviews<4 || pending!=3) || repaint && reviews!=1 ||
-                delayedDialog && (confirmation==null || confirmation.IsVisible || reviews!=1))
+                delayedDialog && (confirmation==null || confirmation.IsVisible || reviews!=1 || !staleReview.IsCancellationRequested))
                 throw new Exception($"Unexpected dispatch: pastes={pastes} sends={sends} moved={moves} reviewed={reviews} pending={pending}");
         }
         finally { pointer.Close(); window.Close(); File.Delete(path); }

@@ -24,9 +24,7 @@ internal static class InferredTool
             Agent.SensitiveTurnGoal(goal) || DirectMessage.Parse(goal) != null) return [];
         var requested = new[] { route.App }.Concat((route.Aliases ?? []).Take(3)).ToArray();
         if (!requested.All(Valid)) return [];
-        return requested.Concat(requested.Select(WorkspaceApps.Canonical))
-            .Concat(requested.SelectMany(WorkspaceApps.KnownNames))
-            .Distinct(StringComparer.OrdinalIgnoreCase).ToArray();
+        return AppCatalog.LocalNames(requested);
     }
 }
 
