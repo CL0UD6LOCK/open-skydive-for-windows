@@ -23,6 +23,29 @@ Add instructions while it works, or press **Esc** to stop.
 
 In the recording above, Calculator displays `5.477225…`. The agent types **5.477** into Notepad with the other requested details. Ask “What was the rounded value?” and it answers from the conversation without running Calculator again.
 
+### Play two cards in Slay the Spire 2
+
+> Strike the enemy on the right, then play Defend. Stop before ending the turn.
+
+<img src="docs/spire-turn.gif" width="100%" alt="OpenSkydive drags Strike onto the rightmost enemy, checks the new hand, then plays Defend. The End Turn button stays untouched.">
+
+The enemy goes from **13 HP to 7**. The remaining cards shift, so OpenSkydive reads the screen again before picking up Defend. The player gains **5 Block** and keeps control of the turn.
+
+<details>
+<summary><strong>Watch the targeting close-up</strong> · Pick the lowest HP among three enemies</summary>
+
+> Play Twin Strike against the enemy with the least health, then stop.
+
+<img src="docs/spire-target.gif" width="756" alt="Three enemies have 8, 33 and 13 HP. The pointer holds Twin Strike, aims at the one with 8 HP and releases. Both hits land.">
+
+DeepSeek Flash chose the **8 HP** enemy from the game window. OpenSkydive held the mouse button through the drag and released over the target. Both hits landed.
+
+</details>
+
+These clips show a single-player run using window images and foreground mouse input. The recording build logged the pointer path for the enlarged blue cursor. The clips are cropped and retimed. No game API or scripted card coordinates were used.
+
+To try it, enable **… → Settings → Use primary mouse for drags**. Leave the mouse still while it moves. The bar hides when it overlaps the game during continuous play. **Ctrl + Alt + Space** brings it back and pauses the task.
+
 ### Keep track of a tab as the others move
 
 > Close the first Orbit tab in Chrome, maximize the window, switch to the last Orbit tab and ask what day it is.
