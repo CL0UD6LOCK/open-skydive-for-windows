@@ -68,6 +68,7 @@ internal sealed partial class Agent
         var seen = new HashSet<int>();
         var sent = new List<(int Scene, Step Action)>();
         var clicks = new TurnClicks();
+        object? lastSignal = null;
         (Step Action, Sample Frame, string Before)? lastGesture = null;
         bool desktop = browser == null && !TabCloseRequest.BrowserWindow(target);
         var probes = new SelectionFeedback();
@@ -158,6 +159,7 @@ internal sealed partial class Agent
             {
                 desktop,
                 clickSurfaceChanged=clicks.Advanced,
+                lastSignal,
                 dragInput = SystemDrag ? "system" : "windowMessages",
                 avoid = sent.Where(a => a.Scene == scene && prior != null).Select(a => a.Action.Text).Union(probes.Tried).ToArray(),
                 lastGesture = lastGesture is { } last ? new
@@ -217,7 +219,8 @@ internal sealed partial class Agent
             {
                 selection = null;
                 status(UiLang.Pick("正在等下一回合 · Esc 停止", "Waiting for next turn · Esc to stop"));
-                await FrameWatch.WaitForPaint(target, view, Environment.TickCount64 + 5500, ct);
+                if (!await FrameWatch.WaitForPaint(target, view, Environment.TickCount64 + 5500, ct, clicks.Observe))
+                    events.Add("已经等待约 5 秒，界面仍未变化。重新核对当前状态是否需要操作才能推进或已经结束。");
                 if (prior != null && Bounds(target.Handle) == view.Bounds)
                 {
                     var updated = await FrameWatch.ReadLocal(target, view.Bounds, ct);
@@ -434,6 +437,9 @@ internal sealed partial class Agent
                 }
                 if (series != null && Count>before)
                 {
+                    int responses=Count-before-(plan.Start==null ? 0 : 1);
+                    if (!series.Tracking && responses>0)
+                        lastSignal=new { rules=plan.Program, responses, leadClick=plan.Start!=null };
                     events.Add($"本机已逐帧匹配并点击 {Count-before} 次。请按新图判断剩余目标或最终结果。");
                     MotionTrace?.Invoke($"local clicks={Count-before} elapsed={Environment.TickCount64-batchStart}ms");
                 }

@@ -47,7 +47,8 @@ internal static class FrameWatch
     // Desktop surfaces and pages often repaint without changing the control
     // tree. Wait for a real change and a quiet pair of frames before inspecting
     // again. A slow capture never creates a backlog of old frames.
-    internal static async Task<bool> WaitForPaint(Target t, Snapshot view, long deadline, CancellationToken ct)
+    internal static async Task<bool> WaitForPaint(Target t, Snapshot view, long deadline, CancellationToken ct,
+        Action<Sample>? observe = null)
     {
         var previous = Reference(view);
         long changedAt = 0;
@@ -58,6 +59,7 @@ internal static class FrameWatch
             t.Guard(ct);
             if (Native.Bounds(t.Handle) != view.Bounds) return true;
             var next = await ReadLocal(t, view.Bounds, ct);
+            observe?.Invoke(next);
             if (previous.Differs(next, null, true) || view.Feedback?.Tried.Any(p =>
                 previous.Differs(next, new Step("point", X:p[0], Y:p[1]), true)) == true)
             {

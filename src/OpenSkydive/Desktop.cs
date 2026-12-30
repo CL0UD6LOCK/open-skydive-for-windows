@@ -464,10 +464,14 @@ internal static partial class Desktop
             }
             if (!Automation.Compare(node, window)) continue;
             target.Guard(ct);
-            if (web && document == null || !Hit(target.Handle, p)) throw new MovedPointException();
+            if (!Hit(target.Handle, p)) throw new MovedPointException();
+            // During a repaint Chromium can expose just the host before
+            // reattaching the document. Let FreshHit repeat the read only.
+            // A different document or a rejected control still fails above.
+            if (web && document == null) throw new ElementNotAvailableException();
             return (label, document);
         }
-        throw new MovedPointException();
+        throw new ElementNotAvailableException();
     });
 
     static string PixelLabel(Target target, Pt p, CancellationToken ct)

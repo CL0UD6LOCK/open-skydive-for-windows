@@ -20,9 +20,11 @@ internal static partial class Acceptance
             void Log(string line) => File.AppendAllText(mode[2..] + ".txt", $"{clock.ElapsedMilliseconds}ms {line}\n");
             string id = "SkyTabs-" + Guid.NewGuid().ToString("N");
             bool shape = mode == "--repeat-pointer-shape-test";
-            bool reaction = mode == "--reaction-rounds-live";
+            bool chrome = mode == "--reaction-rounds-chrome-live";
+            bool reaction = chrome || mode == "--reaction-rounds-live";
             bool live = reaction || mode == "--repeat-pointer-live";
-            string goal = reaction ? "完成当前浏览器页面的反应速度测试，尽可能快，做完五轮后停下，不要登录或保存成绩。" :
+            string goal = chrome ? "完成当前页面的反应速度测试" :
+                reaction ? "完成当前浏览器页面的反应速度测试，尽可能快，做完五轮后停下，不要登录或保存成绩。" :
                 shape ? "完成当前网页中依次出现的全部黄色方块点击训练" : "完成当前浏览器页面的 aim trainer";
             Target? page = null;
             try
@@ -82,13 +84,14 @@ internal static partial class Acceptance
                     </script>
                     """, ct);
                 page = await Browser.Launch(live ? new Uri("https://humanbenchmark.com/tests/" + (reaction ? "reactiontime" : "aim")) : new Uri(path),
-                    ct, Path.Combine(folder, "profile"), BrowserKind.Edge, live ? null : id);
+                    ct, Path.Combine(folder, "profile"), chrome ? BrowserKind.Chrome : BrowserKind.Edge, live ? null : id);
                 if (live)
                 {
                     for (int i=0; i<40 && !Title(page.Handle).Contains("Human Benchmark",StringComparison.OrdinalIgnoreCase); i++)
                         await Task.Delay(300,ct);
                     if (!Title(page.Handle).Contains("Human Benchmark",StringComparison.OrdinalIgnoreCase))
                         throw new Exception("Practice site did not open");
+                    if (chrome) ShowWindowAsync(page.Handle,3);
                     await Task.Delay(1200,ct);
                 }
                 try { await FocusTest(page, ct); }

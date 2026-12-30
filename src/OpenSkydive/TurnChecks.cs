@@ -70,6 +70,47 @@ internal static partial class Acceptance
         Array.Fill(white.Pixels,(byte)255);
         if (program.Next(first)!=null || program.Next(white)==null || program.Next(white)!=null || program.Next(green)==null)
             throw new Exception("Event sequence was not executed in order");
+
+        // Manual continuation and automatic rearming can have the same cue
+        // and coordinates. A score panel may even have the start screen's color.
+        var manual=plan with { Start=[250,500], Program=[onGreen] };
+        if (PointerProgram.Compile(white,manual,true)!=null)
+            throw new Exception("Replayed the lead click without an observed change");
+        program=PointerProgram.Compile(white,manual,true,advanced:true)!;
+        if (program.Next(white)==null || program.Next(first)!=null || program.Next(green)==null ||
+            program.Next(white)!=null || program.NeedsReview || program.Next(white)!=null ||
+            program.Next(white)!=null || !program.NeedsReview || program.Next(green)!=null)
+            throw new Exception("A persistent intermission needs review before another click");
+        program=PointerProgram.Compile(first,plan with { Program=[onGreen] },false)!;
+        if (program.Next(first)!=null || program.Next(green)==null || program.Next(white)!=null ||
+            program.Next(first)!=null || program.NeedsReview || program.Next(green)==null)
+            throw new Exception("A single transition frame broke automatic rearming");
+        program=PointerProgram.Compile(white,manual with { Program=[rule with { When="change" }] },false)!;
+        if (program.Next(white)==null || program.Next(white)!=null ||
+            Enumerable.Range(0,5).Any(_=>program.Next(first)!=null) ||
+            program.Next(green)==null || !program.ValidOn(green) || program.ValidOn(first))
+            throw new Exception("The lead click's own repaint triggered an early response");
+        var clicks=new TurnClicks();
+        var point=new Step("point",X:250,Y:500);
+        var outside=green with { Pixels=(byte[])green.Pixels.Clone() };
+        Array.Fill(outside.Pixels,(byte)255,0,200*30*3);
+        for (int i=0;i<5;i++)
+        {
+            if (clicks.Tried(7,point)) throw new Exception("New round blocked by identical earlier cue");
+            clicks.Record(7,point,green);
+            clicks.Observe(green);
+            clicks.Observe(outside);
+            if (!clicks.Tried(7,point with { X=252 }) || clicks.Advanced)
+                throw new Exception("Unrelated repaint cleared the current turn");
+            clicks.Observe(first);
+            clicks.Observe(green);
+            if (!clicks.Advanced) throw new Exception("Lost a locally observed transition");
+        }
+        if (Agent.SensitiveTurnGoal("完成练习，不要登录或保存成绩") ||
+            Agent.SensitiveTurnGoal("Finish the exercise. Do not sign in or save the score.") ||
+            !Agent.SensitiveTurnGoal("不要登录，保存成绩") || !Agent.SensitiveTurnGoal("完成练习后提交结果") ||
+            !Agent.SensitiveTurnGoal("Finish the exercise and save the score.") || !Agent.IsSensitive("保存"))
+            throw new Exception("Misclassified a turn request or weakened control checks");
     }
     static void TurnChecks()
     {
@@ -188,6 +229,6 @@ internal static partial class Acceptance
         budget.Observe(100, true, () => renew++);
         if (!budget.NeedsRevision(100, 2, 100) || budget.NeedsRevision(100, 2, 100)) throw new Exception("revision");
         budget.Reserve(100, 2, 125);
-        File.WriteAllText("turn-test.txt", "ok=True grids=4,6,8,10 reverse=True padding=True variable=True blankRejected=True actions=100 stalledRenewalBlocked=True revised=True");
+        File.WriteAllText("turn-test.txt", "ok=True grids=4,6,8,10 reverse=True padding=True variable=True blankRejected=True actions=100 stalledRenewalBlocked=True revised=True repeatedCue=True intermission=True noReplay=True");
     }
 }
