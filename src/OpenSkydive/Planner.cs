@@ -132,6 +132,7 @@ internal sealed partial class DeepSeek(string key, List<Turn>? chat = null, Acti
         优先使用有效控件。没有可用控件且 imageAttached=false 才可返回 {"actions":[],"needVision":true,"finish":false}。已附图绝不能重复请求画面。根据新图判断已完成动作，禁止重复点击。画面加载时用 {"actions":[{"op":"wait"}],"finish":false}。无法判断或名称不符时用 {"actions":[],"problem":"具体原因","finish":false}。
         以下是唯一允许的操作格式，所有操作字段都写在 actions[0] 内。chat 和 recipient 不要放在顶层。根据实际会话及控件替换示例值，point 的 x,y 为整个窗口千分比（0 到 1000），只点可见目标中心。
         {"actions":[{"op":"click","id":3,"chat":"navigate","recipient":""}],"finish":false}
+        {"actions":[{"op":"type","id":2,"text":"收件人原名","chat":"navigate","recipient":""}],"finish":false}
         {"actions":[{"op":"point","x":200,"y":300,"text":"会话列表中的联系人","chat":"navigate","recipient":""}],"finish":false}
         {"actions":[{"op":"type","id":5,"text":"正文","chat":"compose","recipient":"当前标题"}],"finish":false}
         {"actions":[{"op":"click","id":5,"purpose":"prepare","chat":"compose","recipient":"当前标题"}],"finish":false}
@@ -307,9 +308,11 @@ internal sealed partial class DeepSeek(string key, List<Turn>? chat = null, Acti
             prompt += "\n当前是已经展开的操作菜单，controls 只列出菜单命令。根据原目标、上一步操作对象和命令完整含义，子菜单可以 hover 展开，优先 click 直接完成该目标的菜单项，单独一轮，finish=false。区分立即执行、排队、下一项以及添加到集合等不同作用。不要再开菜单、双击底层项目、猜坐标或请求截图。菜单收起后再核实结果和继续未完成任务。若当前展开的菜单不含需要的功能，可单独用 {\"op\":\"dismissMenu\"} 收起它，重新定位，不要勉强选择无关命令。";
         else if (snapshot.ControlsOnly)
             prompt += "\n本轮尚未获取画面。优先利用当前焦点、功能标识和可用控件继续，控件不足时单独返回 needVision=true 重新观察。不要猜坐标或重复之前的动作。";
-        if (snapshot.Items.Any(c => c.Legacy != null))
+        if (message != null)
+            prompt += "\n搜索联系人时，仅在 searchField=true 且 editable=true 或 canSearch=true 的搜索框用 type，chat=navigate，text=message.to。程序不会按回车。选中收件人后只处理正文或媒体，不要再次搜人。正文用 type 直接输入，不先单独点输入框。无 editable 正文框则只用一个 point，取输入区内远离工具栏和按钮的空白点，写 purpose=body 和 expected=正文。";
+        if (message == null && snapshot.Items.Any(c => c.Legacy != null))
             prompt += "\n嵌入界面的控件列表可能不完整。canSearch=true 的框直接用 search（系统会聚焦并回读），不要先点。其他 Input 先 click 聚焦，下一轮出现 editable 控件再 type。每轮按最新 controls 选择 id，不复用上轮编号。用户原文直搜无结果时可以选同一目标的官方名称或译名搜索，在该 search 动作的 mention 中填用户原话里的对象名，不得改写明确指定的查询文本。结合当前可用的控件和画面决定是否切换视图。";
-        if (snapshot.Page != null)
+        if (snapshot.Page != null && message == null)
             prompt += "\n当前浏览器已打开指定网页，浏览器选择和打开步骤已完成。直接操作页面中的目标，不要为打开同一浏览器再执行 switch。\n" + WebEditing;
         if (snapshot.InPopup)
             prompt += "\n当前是刚打开的独立弹窗，画面仅包含弹窗。根据未完成的目标选取弹窗内实际项目，坐标相对整张新图，不沿用主窗口坐标。";

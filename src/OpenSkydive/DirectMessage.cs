@@ -64,6 +64,20 @@ internal sealed record DirectMessage(string To, string Content)
         return new(to, body);
     }
 
+    // Use an explicitly separated payload only to repair a missing field.
+    // Requests for generated text still need a proposed body.
+    internal string? Literal(string goal)
+    {
+        if (Content is ['“', .., '”'] or ['"', .., '"'] or ['「', .., '」']) return Content;
+        var match = Request.Match(goal);
+        var start = match.Groups["body"].Index;
+        if (start == 0 || Content.Length > 4096 || Content.Any(char.IsControl)) return null;
+        var prefix = goal[..start].TrimEnd();
+        if (prefix.EndsWith('：') || prefix.EndsWith(':')) return Content;
+        return char.IsWhiteSpace(goal[start - 1]) && Regex.IsMatch(prefix, @"(?:发送|发|传送)$") &&
+            !Regex.IsMatch(Content, @"^(?:一个|一条|一段|一篇|一首|个|随便|随机|帮我|写个)") ? Content : null;
+    }
+
     internal bool Matches(Step step) => To.Equals(step.Recipient?.Trim(), StringComparison.OrdinalIgnoreCase);
     internal static bool IsSendLabel(string? label) => label != null &&
         Regex.IsMatch(label.Trim(), @"^&?(?:发[送出]|傳送|發送|发送消息|send(?:\s*message)?)(\s*[(（].{1,18}[)）])?$", RegexOptions.IgnoreCase);

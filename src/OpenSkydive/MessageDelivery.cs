@@ -231,7 +231,7 @@ internal sealed partial class Agent
         return new Step("click", box.Id, Chat: "compose", Recipient: request.To) { Purpose = "prepare" };
     }
 
-    static Step PrepareMessage(DirectMessage request, Step step, Snapshot view)
+    internal static Step PrepareMessage(DirectMessage request, Step step, Snapshot view)
     {
         if (PrepareMedia(step))
         {

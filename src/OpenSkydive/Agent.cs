@@ -43,7 +43,7 @@ internal sealed partial class Agent(IPlanner planner, Action<string> status, boo
     (nint Handle, int Pid, string Name)? boundApplication;
 
     async Task<Plan> PlanNext(string goal, Target target, Snapshot view, List<string> history, CancellationToken ct,
-        bool visualRecovery = false)
+        bool visualRecovery = false, DirectMessage? locateComposer = null)
     {
         var start = Environment.TickCount64;
         ModelCalls++;
@@ -56,6 +56,16 @@ internal sealed partial class Agent(IPlanner planner, Action<string> status, boo
             // Hide IDs from this one proposal only. Dispatch still uses the full
             // snapshot and the regular focus, ownership and pixel checks.
             Plan plan;
+            if (locateComposer != null && planner is DeepSeek locator)
+            {
+                try
+                {
+                    var body = await locator.LocateComposer(locateComposer, context, ct);
+                    if (body != null) return body;
+                }
+                catch (System.Text.Json.JsonException) { /* Replan normally on an incomplete visual answer. */ }
+                ModelCalls++;
+            }
             if (visualRecovery && planner is DeepSeek vision)
             {
                 plan = await vision.Next(goal, target, context with { Items = [] }, history, ct, visualRecovery: true);
@@ -116,7 +126,8 @@ internal sealed partial class Agent(IPlanner planner, Action<string> status, boo
             throw new InvalidOperationException("检测到重复输入，已阻止再次写入。");
         return next.StartsWith(previous, StringComparison.Ordinal) ? next[previous.Length..] : next;
     }
-    internal static void Validate(Plan plan, Snapshot screen, List<string> history, bool turnGesture = false)
+    internal static void Validate(Plan plan, Snapshot screen, List<string> history, bool turnGesture = false,
+        DirectMessage? message = null)
     {
         if (!string.IsNullOrWhiteSpace(plan.Problem)) throw new InvalidOperationException("无法继续 · " + plan.Problem[..Math.Min(plan.Problem.Length, 140)]);
         if (plan.Actions is null || plan.Actions.Length > 10 ||
@@ -153,7 +164,9 @@ internal sealed partial class Agent(IPlanner planner, Action<string> status, boo
                 case "minimize" when plan.Actions.Length == 1 && plan.Finish: break;
                 case "switch" when plan.Actions.Length == 1 && s.Text is { Length: > 0 and <= 64 }: break;
                 case "type" when plan.Actions.Length == 1 && screen.Get(s.Id).EmbeddedSearch && !s.Append &&
-                    string.IsNullOrEmpty(s.Chat) && s.Text is { Length: > 0 and <= 200 } && !s.Text.Any(char.IsControl):
+                    (string.IsNullOrEmpty(s.Chat) || s.Chat == "navigate" && message != null &&
+                        message.To.Equals(s.Text, StringComparison.OrdinalIgnoreCase)) &&
+                    s.Text is { Length: > 0 and <= 200 } && !s.Text.Any(char.IsControl):
                     break;
                 case "search" when plan.Actions.Length == 1 && (screen.Get(s.Id).Editable || screen.Get(s.Id).EmbeddedSearch) &&
                     (screen.Page != null || screen.Get(s.Id).SearchField) &&
@@ -783,6 +796,8 @@ internal sealed partial class Agent(IPlanner planner, Action<string> status, boo
         var message = DirectMessage.Parse(goal);
         Snapshot? conversation = null;
         int composerMisses = 0;
+        int messageRepairs = 0;
+        bool locateComposer = false;
         bool preparedMedia = false;
         bool detail = false;
         using var hoverSession = HoverInput.BeginSession();
@@ -1009,6 +1024,16 @@ internal sealed partial class Agent(IPlanner planner, Action<string> status, boo
                 else if (visibleControls && initialObservation && !VisualFirst) needImage = false;
                 initialObservation = false;
                 Plan plan;
+                if (locateComposer && !controlsOnly && !view.InPopup && !view.InMenu && message != null)
+                {
+                    // A navigation click may have changed both the conversation
+                    // and the control IDs. Prefer a fresh, named message field.
+                    if (messageRepairs == 0 && composerMisses == 0 && missingAtStep != Count &&
+                        MessageEvidence.Selected(view, message) != null &&
+                        MessageEvidence.Editor(view) is { } edit && MessageEvidence.NamedComposer(edit))
+                        locateComposer = false;
+                    else if (autoVision) needImage = true;
+                }
                 bool focusedInput = Count > 0 && view.Items.Any(i => i.Editable && i.Focused);
                 if (calculation is { Tail.Length: 0 } && result != null && !DidWrite && !view.InMenu && BodyOf(view) is { } body)
                     plan = new Plan([new Step("type", body.Id, result, Append: calculation.Append)], true);
@@ -1115,7 +1140,9 @@ internal sealed partial class Agent(IPlanner planner, Action<string> status, boo
                     var planned = PlanNext(goal, target, view with { Baseline = baseline,
                         Drawing = Drawing && preparations < 4, PendingMark = pendingMark,
                         RecentStrokes = recentStrokes.Count==0 ? null : recentStrokes.Select(s=>s.Text).ToArray(),
-                        LastDrag = browser==null && lastPoint is {Op:"drag"} ? lastPoint : null }, history, ct, visualRecovery);
+                        LastDrag = browser==null && lastPoint is {Op:"drag"} ? lastPoint : null }, history, ct, visualRecovery,
+                        locateComposer ? message : null);
+                    locateComposer = false;
                     var changed = await FrameWatch.Monitor(target, view, planned, ct);
                     plan = await planned;
                     if (unchanged && !plan.NeedVision && (plan.Actions is not [var alternate] || alternate == null ||
@@ -1237,7 +1264,8 @@ internal sealed partial class Agent(IPlanner planner, Action<string> status, boo
                     if (plan.Actions is [] && plan.Finish && string.IsNullOrWhiteSpace(plan.Problem) &&
                         (failed.Count != 0 || Count == 0 && browser == null && result == null))
                         throw new InvalidOperationException("尚未完成目标操作，请检查当前界面。");
-                    Validate(plan, view, history);
+                    if (message != null) plan = NormalizeMessagePlan(goal, message, plan, view);
+                    Validate(plan, view, history, message: message);
                     if (newBody != null || result != null) CheckWriteDestination(plan, target, view);
                     if (plan.Actions is [{ Op: "rightClick" or "scroll" }] && message != null)
                         throw new InvalidPlanException();
@@ -1265,12 +1293,33 @@ internal sealed partial class Agent(IPlanner planner, Action<string> status, boo
                     if (missingAtStep != Count) { missingAtStep = Count; missingRetries = 0; }
                     if (++missingRetries > 3) throw;
                     Controls.Reconsider(target);
-                    needImage = autoVision && !inMenu && (view.Image != null || missingRetries >= 2);
+                    locateComposer = message is { Kind: "text" } && !view.InPopup && !inMenu &&
+                        plan.Actions.Any(a => a?.Chat == "compose");
+                    needImage = autoVision && !inMenu && (locateComposer || view.Image != null || missingRetries >= 2);
                     history.Add($"上一批引用了当前 controls 中不存在的 id={ex.Id}，整批未执行。此前已执行 {Count} 步，不要重做。" +
                         "只按最新 controls 的角色、名称和焦点重新选择 id，禁止猜编号。只规划剩余目标的下一步。" +
                         (inMenu ? "只选当前菜单项。" : "普通输入用 editable=true，搜索也可用 canSearch=true。目标未出现时可等待界面更新或换用可见入口。"));
                     status(UiLang.Pick("正在重新定位目标控件", "Locating the control again"));
                     await Task.Delay(75 * missingRetries, ct);
+                    continue;
+                }
+                catch (InvalidPlanException) when (message is { Kind: "text" })
+                {
+                    // No input was dispatched by this proposal. Correct the
+                    // destination first, then switch to visual localization.
+                    if (++messageRepairs > 2)
+                        throw new InvalidOperationException(UiLang.Pick(
+                            "未定位到可用的消息输入框，未填写正文。", "Could not locate the message box. No message was typed."));
+                    Controls.Reconsider(target);
+                    repairing = true;
+                    needImage = autoVision && !inMenu;
+                    detail = messageRepairs == 2;
+                    locateComposer = needImage && !view.InPopup && (Count > 0 ||
+                        plan.Actions.Any(a => a?.Chat == "compose") || MessageEvidence.Selected(view, message) != null);
+                    history.Add("本轮未输入、未发送。先看当前会话标题。匹配时只填正文，不点发送、不按回车。" +
+                        "可编辑的正文框用 type + id + text，否则只用 point + purpose=body + expected=正文。" +
+                        "两者都填 chat=compose、recipient=当前会话标题。不匹配时继续 navigate。");
+                    status(UiLang.Pick("正在重新定位会话和输入框", "Locating the conversation and message box"));
                     continue;
                 }
                 catch (InvalidPlanException) when (!repairing)
@@ -1283,6 +1332,7 @@ internal sealed partial class Agent(IPlanner planner, Action<string> status, boo
                     status(UiLang.Pick("正在调整操作方式", "Adjusting approach"));
                     continue;
                 }
+                if (plan.Actions is not [{ Op: "wait" }]) messageRepairs = 0;
                 repairing = detail = false;
                 if (plan.Actions is [var nextInput] && trials.Blocked(nextInput, view))
                 {
@@ -1621,8 +1671,20 @@ internal sealed partial class Agent(IPlanner planner, Action<string> status, boo
                         }
                         if (message != null)
                         {
-                            if (action.Chat == "navigate") { conversation = null; preparedMedia = false; }
-                            else if (!view.InPopup) conversation ??= view;
+                            if (action.Chat == "navigate")
+                            {
+                                conversation = null;
+                                preparedMedia = false;
+                                locateComposer = message.Kind == "text" && autoVision &&
+                                    action.Op is "click" or "point" && item?.SearchField != true;
+                            }
+                            else if (!view.InPopup)
+                            {
+                                conversation ??= view;
+                                if (message.Kind == "text" && action.Chat == "compose" &&
+                                    action.Op is "click" or "point" && !BodyClick(action))
+                                    locateComposer = autoVision;
+                            }
                             if (PrepareMedia(action) || BodyClick(action))
                             {
                                 Switching = false;
@@ -1675,6 +1737,7 @@ internal sealed partial class Agent(IPlanner planner, Action<string> status, boo
                     }
                     catch (ComposerFocusException ex) when (message != null && writesStarted == priorWrites && ++composerMisses <= 2)
                     {
+                        locateComposer = message.Kind == "text" && autoVision;
                         Progress = "";
                         history.Add(ex.Message + " 没有输入或发送。按新画面重新找会话的消息正文区，避开搜索框和无关编辑区。");
                         status(UiLang.Pick("正在重新定位消息输入区", "Locating the message composer again"));

@@ -71,6 +71,9 @@ internal static class App
         if (args is ["--capability-test"]) return Acceptance.Capabilities(app);
         if (args is ["--routing-test"]) return Acceptance.RoutingTest();
         if (args is ["--message-test"]) return Acceptance.MessageTest(app);
+        if (args is ["--contact-search-test"]) return Acceptance.ContactSearchTest(app);
+        if (args is ["--message-plan-live"]) return Acceptance.LiveMessagePlan();
+        if (args is ["--message-plan-test"]) return Acceptance.MessagePlanTest();
         if (args is ["--message-review-live"]) return Acceptance.ReviewSyntheticMessage();
         if (args is ["--aim-test"]) return Acceptance.AimTest(app);
         if (args is ["--system-drag-test"]) return Acceptance.AimTest(app, true);
