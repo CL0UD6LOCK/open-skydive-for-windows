@@ -563,7 +563,13 @@ internal sealed partial class DeepSeek(string key, List<Turn>? chat = null, Acti
         }
         req.Content = JsonContent.Create(body, options: Json);
         HttpResponseMessage response;
-        try { response = await (transport ?? Client).SendAsync(req, ct); }
+        // A per-frame decision goes stale faster than a workflow plan.
+        // Cancel only the slow inference, not the task or its input guard.
+        using var deadline = effort != Thinking.Fast && user is object[] &&
+            (typeof(T)==typeof(CanvasEdit) || typeof(T)==typeof(Plan))
+            ? CancellationTokenSource.CreateLinkedTokenSource(ct) : null;
+        deadline?.CancelAfter(TimeSpan.FromSeconds(8));
+        try { response = await (transport ?? Client).SendAsync(req, deadline?.Token ?? ct); }
         catch (OperationCanceledException) when (!ct.IsCancellationRequested)
         {
             if (effort != Thinking.Fast) throw new FastFallback(false);

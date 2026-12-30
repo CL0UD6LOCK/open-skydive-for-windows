@@ -146,6 +146,19 @@ internal static partial class Acceptance
             Require(truncated.Requests == 3, "Truncation disabled later thinking");
         }
 
+        var visualTimeout = new CheckTransport((_,body,n) =>
+        {
+            Verify(body,n==1 ? "high" : "fast");
+            return n==1 ? throw new TaskCanceledException() : Success(action);
+        });
+        using (var http = new HttpClient(visualTimeout))
+        {
+            var model = new DeepSeek("fake",transport:http);
+            var view = new Snapshot(new(0,0,800,500),[],"dGVzdA==") { ReasoningRetries=1 };
+            var plan = await model.Next("选择下一项",new(0,0,"Demo","Demo"),view,[],default);
+            Require(visualTimeout.Requests==2 && plan.Actions is [{Op:"wait"}],"Visual timeout must yield only one plan");
+        }
+
         using var stop = new CancellationTokenSource();
         var interrupted = new CheckTransport((_, _, _) =>
         {
