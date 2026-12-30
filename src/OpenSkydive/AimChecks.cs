@@ -16,10 +16,11 @@ internal static partial class Acceptance
     [DllImport("comctl32.dll")] static extern bool RemoveWindowSubclass(nint hwnd, CanvasProc proc, nuint id);
     [DllImport("comctl32.dll")] static extern nint DefSubclassProc(nint hwnd, uint msg, nint wp, nint lp);
 
-    static async Task CheckDrag(Target target, PointerWindow pointer, CancellationToken ct)
+    static async Task CheckDrag(Target target, PointerWindow pointer, CancellationToken ct, bool system = false)
     {
         var canvas = CreateWindowExW(0, "STATIC", "", 0x50000100, 60, 138, 285, 46, target.Handle, 303, 0, 0);
         int down = 0, up = 0, moves = 0, x = 0;
+        int heldMoves = 0;
         using var interrupt = CancellationTokenSource.CreateLinkedTokenSource(ct);
         nint Draw(nint h, uint msg, nint wp, nint lp, nuint id, nuint data)
         {
@@ -27,6 +28,7 @@ internal static partial class Acceptance
             if (msg == 0x200 && wp is 1 or 16)
             {
                 moves++;
+                if (Held(1)) heldMoves++;
                 x = (int)lp & 65535;
                 if (down == 2) interrupt.Cancel();
             }
@@ -42,6 +44,20 @@ internal static partial class Acceptance
             var start = new Pt(rect.Left + 12, rect.Center.Y);
             var end = new Pt(rect.Left + 214, rect.Center.Y);
             await pointer.Move(start, bounds, ct);
+            if (system)
+            {
+                var original = Pointer();
+                await WindowImage.Drag(target, bounds, start, end, false, pointer, ct, true);
+                await Task.Delay(90, ct);
+                if (down != 1 || up != 1 || x != 214 || moves < 5 || heldMoves != moves || Held(1) || original != Pointer())
+                    throw new Exception($"System drag failed: {down}/{up}, x={x}, held={heldMoves}/{moves}, restored={original == Pointer()}");
+                try { await WindowImage.Drag(target, bounds, end, start, false, pointer, interrupt.Token, true); }
+                catch (OperationCanceledException) when (interrupt.IsCancellationRequested) { }
+                await Task.Delay(90, ct);
+                if (!interrupt.IsCancellationRequested || down != 2 || up != 2 || x == 12 || Held(1) || original != Pointer())
+                    throw new Exception("Interrupted system drag did not release or restore the pointer");
+                return;
+            }
             await WindowImage.Drag(target, bounds, start, end, true, pointer, ct);
             await Task.Delay(90, ct);
             if (down != 1 || up != 1 || x != 214 || moves < 10) throw new Exception($"中键拖动失败 {down}/{up} x={x} moves={moves}");
@@ -55,13 +71,21 @@ internal static partial class Acceptance
             // No reaction to a click. A drag from that very same point must
             // reach the child with the button down. Do not replay it.
             moves = 0;
-            var drag = new TurnDecision("drag", 8, Point: Relative(start), End: Relative(end), Label: "滑块");
+            var drag = new TurnDecision("drag", 8, Point: Relative(start), End: Relative(end), Label: "滑块", Evidence: "slider-at-12");
+            bool beforeSent = false;
             var responses = new PlanReplies(new TurnDecision("choose", 8, Point: Relative(start)),
-                drag with { End = null }, drag, drag, new TurnDecision("done", Evidence: "位置已更新"));
+                drag with { End = null }, drag, drag, new TurnDecision("done", Evidence: "位置已更新"))
+            {
+                Inspect = (call, body) =>
+                {
+                    if (call == 4) beforeSent = body.Contains("windowMessages") && body.Contains("slider-at-12");
+                }
+            };
             using var client = new System.Net.Http.HttpClient(responses);
             var agent = new Agent(new DeepSeek("local-test", transport: client),
                 line => File.AppendAllText("drag-trace.txt", line + "\n"), true) { TurnBased = true };
             await agent.Run(target, "把滑块移到目标位置", ct);
+            if (!beforeSent) throw new Exception("缺少拖动方式或操作前的观察");
             if (agent.Count != 2 || responses.Calls != 5 || down != 4 || up != 4 || moves < 10 || Math.Abs(x - 214) > 1)
                 throw new Exception($"Gesture failed: {agent.Count} steps, {responses.Calls} calls, {down}/{up}, x={x}, moves={moves}");
         }
@@ -183,8 +207,8 @@ internal static partial class Acceptance
     }
 
     // A real native toolbar inside a throwaway window. Its buttons only
-    // notify this test process; the system pointer is never repositioned.
-    internal static int AimTest(Application app)
+    // notify this test process. Only --system-drag-test moves the primary pointer.
+    internal static int AimTest(Application app, bool system = false)
     {
         var window = new Window
         {
@@ -217,6 +241,13 @@ internal static partial class Acceptance
                 var right = CreateWindowExW(0, "BUTTON", "表情", 0x50000000, 190, 80, 38, 38, h, 302, 0, 0);
                 if (left == 0 || right == 0) throw new Exception("无法创建测试按钮");
                 await FocusTest(target, ct);
+                if (system)
+                {
+                    await CheckDrag(target, pointer, ct, true);
+                    File.WriteAllText("system-drag-test.txt", "ok=True heldDuringMoves=True releaseOnCancel=True primaryRestored=True");
+                    result = 0;
+                    return;
+                }
                 var box = Bounds(h);
                 var button = new VisualButton("表情", Bounds(right));
                 var neighbor = new VisualButton("收藏", Bounds(left));
@@ -259,7 +290,7 @@ internal static partial class Acceptance
                 File.WriteAllText("aim-test.txt", $"ok=True centerError=0 tipErrorMax=1 hits=1 adjacentHits=0 visualFirst=True staleBlocked=True drag=True releaseOnCancel=True distinctAttempts=3 thirdSucceeded=True fourthBlocked=True changedBlocked=True backgroundRecovered=True delayed3700msHits=1 primaryUnchanged={primary == Pointer()}");
                 result = 0;
             }
-            catch (Exception ex) { File.WriteAllText("aim-test.txt", ex.ToString()); }
+            catch (Exception ex) { File.WriteAllText(system ? "system-drag-test.txt" : "aim-test.txt", ex.ToString()); }
             finally { pointer.Close(); app.Shutdown(result); }
         };
         return app.Run(window);

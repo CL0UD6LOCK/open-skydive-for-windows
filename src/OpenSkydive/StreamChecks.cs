@@ -8,7 +8,7 @@ namespace OpenSkydive;
 
 public partial class MainWindow
 {
-    internal (Action<Native.Pt> avoid, Action reveal, Action begin, Action end) ExerciseOverlay()
+    internal (Action<Native.Pt> avoid, Action reveal, Action<nint> begin, Action end) ExerciseOverlay()
     {
         live = true;
         return (Avoid, RevealPanel, BeginPanelControl, EndPanelControl);
@@ -74,13 +74,30 @@ internal static partial class Acceptance
         main.SelectTarget(t);
         var mainHandle = new WindowInteropHelper(main).Handle;
         var dpi = VisualTreeHelper.GetDpi(main);
-        var targetCenter = Native.Bounds(t.Handle).Center;
+        var action = await Task.Run(() => Desktop.Inspect(t, ct).Items.First(c => c.Name == "确认输入" && c.Role == "Button"), ct);
+        var targetCenter = action.Rect.Center;
         main.Left = targetCenter.X / dpi.DpiScaleX - main.ActualWidth / 2;
         main.Top = targetCenter.Y / dpi.DpiScaleY - main.ActualHeight / 2;
         await Task.Delay(120, ct);
         var obstruction = Native.Bounds(mainHandle);
         if (Native.Hit(t.Handle, obstruction.Center)) throw new Exception("未复现浮窗遮挡");
         var overlay = main.ExerciseOverlay();
+        // Continuous interaction keeps the actual native surface exposed between
+        // gestures. A differently placed bar must remain available for editing.
+        overlay.begin(t.Handle);
+        overlay.reveal();
+        await Task.Delay(60, ct);
+        if (main.IsVisible || !Native.Hit(t.Handle, action.Rect.Center)) throw new Exception("连续操作被浮窗遮挡");
+        var testPointer = new PointerWindow { Avoid = overlay.avoid };
+        try
+        {
+            await testPointer.Click(t, action, ct);
+            // Empty practice entry updates the title without incrementing the count.
+            if (!Native.Title(t.Handle).Contains("已确认 0 次")) throw new Exception("浮窗下的按钮点击失败");
+        }
+        finally { testPointer.Close(); overlay.end(); }
+        await Task.Delay(80, ct);
+        if (!t.Active || !main.IsVisible || Native.Bounds(mainHandle) != obstruction) throw new Exception("连续操作未原位恢复");
         overlay.avoid(new Native.Pt(obstruction.Right + 90, obstruction.Bottom + 90));
         if (!main.IsVisible) throw new Exception("无重叠时误隐藏");
         overlay.avoid(obstruction.Center);
@@ -90,7 +107,7 @@ internal static partial class Acceptance
         await Task.Delay(80, ct);
         if (!t.Active || !main.IsVisible || Native.Bounds(mainHandle) != obstruction) throw new Exception("恢复时位置或焦点改变");
         main.HideDuringControl.IsChecked = true;
-        overlay.begin();
+        overlay.begin(0);
         overlay.reveal();
         await Task.Delay(65, ct);
         if (main.IsVisible || !Native.Hit(t.Handle, obstruction.Center)) throw new Exception("持续隐藏时提前恢复");
@@ -98,8 +115,30 @@ internal static partial class Acceptance
         await Task.Delay(80, ct);
         if (!t.Active || !main.IsVisible || Native.Bounds(mainHandle) != obstruction) throw new Exception("持续隐藏结束后未原位恢复");
         main.HideDuringControl.IsChecked = false;
+        var below = new Native.Pt(obstruction.Center.X, obstruction.Bottom + (int)(30 * dpi.DpiScaleY));
+        overlay.avoid(below);
+        if (!main.IsVisible) throw new Exception("进度换行前误隐藏");
+        main.Inform("一行\n二行\n三行\n四行");
+        await Task.Delay(120, ct);
+        if (main.IsVisible || !Native.Hit(t.Handle, below)) throw new Exception("进度换行时未避让");
+        main.Notice.Visibility = Visibility.Collapsed;
+        overlay.end();
+        await Task.Delay(80, ct);
+        // Park just above the target. A taller status should trigger continuous
+        // avoidance even before the planner has supplied the next coordinate.
+        main.Top = Native.Bounds(t.Handle).Top / dpi.DpiScaleY - main.ActualHeight - 26;
+        await Task.Delay(80, ct);
+        overlay.begin(t.Handle);
+        if (!main.IsVisible) throw new Exception("未重叠时隐藏了输入框");
+        main.Inform("一行\n二行\n三行\n四行");
+        await Task.Delay(120, ct);
+        overlay.reveal();
+        if (main.IsVisible) throw new Exception("连续操作中布局改变后未保持避让");
+        main.Notice.Visibility = Visibility.Collapsed;
+        overlay.end();
         main.Left = 67;
         main.Top = 71;
+        await Task.Delay(100, ct);
         var original = Native.Bounds(new WindowInteropHelper(main).Handle);
         await main.Start("测试停止", new InterruptPlan(main, "停止"), interactive: true);
         var after = Native.Bounds(new WindowInteropHelper(main).Handle);
@@ -131,14 +170,20 @@ internal static partial class Acceptance
             await Task.Delay(420, ct);
             var timer = Stopwatch.StartNew();
             var paint = FrameWatch.WaitForPaint(target, view, Environment.TickCount64 + 1000, ct);
-            ((System.Windows.Controls.Canvas)win.Content).Background = Brushes.Black;
+            var canvas = (System.Windows.Controls.Canvas)win.Content;
+            var originalBrush = canvas.Background;
+            canvas.Background = Brushes.Black;
             if (!await paint) throw new Exception("未在本机观察到画面刷新");
             File.WriteAllText("paint.txt", $"stableMs={timer.ElapsedMilliseconds}");
             if (!await watch.WaitAsync(TimeSpan.FromSeconds(3), ct) ||
-                !await Task.Run(() => FrameWatch.Changed(target, view, point, ct), ct))
+                !await Task.Run(() => FrameWatch.Changed(target, view, point, ct, settle: true), ct))
                 throw new InvalidOperationException("未发现画面变化");
+            var transient = Task.Run(() => FrameWatch.Changed(target, view, point, ct, settle: true), ct);
+            await Task.Delay(55, ct);
+            canvas.Background = originalBrush;
+            if (await transient) throw new Exception("短暂动画消退后未重新核对原画面");
         }
         finally { win.Close(); }
-        File.WriteAllText("stream-test.txt", "ok=True yield=True position=True stop=True typed=True correction=True noReplay=True sceneChange=True stalePoint=True syntheticSpeech=" + spoken.Received);
+        File.WriteAllText("stream-test.txt", "ok=True yield=True coveredClick=True resize=True continuous=True position=True stop=True typed=True correction=True noReplay=True sceneChange=True stalePoint=True syntheticSpeech=" + spoken.Received);
     }
 }

@@ -10,6 +10,8 @@ public partial class MainWindow
     string? queued;
     bool editing, live, finished;
     bool yieldingPanel, hiddenDuringControl;
+    nint continuousTarget;
+    readonly HashSet<Native.Pt> protectedPoints = [];
 
     void ClearRevisions()
     {
@@ -52,30 +54,56 @@ public partial class MainWindow
         Hint.Text = failureHint ?? (Busy ? UiLang.Pick("随时补充要求…", "Add instructions anytime…") : revisions.Count > 0 ? UiLang.Pick("补充要求，或输入“继续”…", "Add instructions or type “continue”…") : UiLang.Pick("想让我做什么？", "What would you like me to do?"));
     }
 
-    // Expose the target for hit testing without changing the user's placement.
+    // Keep protecting the whole gesture while WPF lays out new progress text.
     void Avoid(Native.Pt point)
     {
-        if (!live || !IsVisible || Native.GetForegroundWindow() == hwnd || WindowState == WindowState.Minimized) return;
+        if (!CanYield) return;
+        protectedPoints.Add(point);
         var root = Native.GetAncestor(Native.WindowFromPoint(point), 2);
-        var box = Native.Bounds(hwnd);
-        // Include the pointer's visible tip and the small height change caused
-        // by a progress line. Never reposition a user-placed window.
-        int margin = (int)Math.Ceiling(12 * System.Windows.Media.VisualTreeHelper.GetDpi(this).DpiScaleX);
-        var near = new Native.Box(box.Left - margin, box.Top - margin, box.Right + margin, box.Bottom + margin);
-        if (!near.Contains(point) && root != hwnd && root != layer?.Handle) return;
+        if (!PanelArea().Contains(point) && root != hwnd && root != layer?.Handle) return;
         YieldPanel();
     }
 
-    void BeginPanelControl()
+    bool CanYield => live && !yieldingPanel && IsVisible && WindowState != WindowState.Minimized
+        && Native.GetForegroundWindow() != hwnd;
+
+    Native.Box PanelArea()
     {
-        if (HideDuringControl.IsChecked != true || !live || !IsVisible ||
-            Listening || startingVoice || Native.GetForegroundWindow() == hwnd) return;
-        hiddenDuringControl = true;
-        YieldPanel();
+        var b = Native.Bounds(hwnd);
+        var dpi = System.Windows.Media.VisualTreeHelper.GetDpi(this);
+        int margin = (int)Math.Ceiling(16 * dpi.DpiScaleX);
+        // SizeToContent can update the visual before the native frame catches up.
+        int bottom = Math.Max(b.Bottom, b.Top + (int)Math.Ceiling(ActualHeight * dpi.DpiScaleY));
+        return new(b.Left - margin, b.Top - margin, b.Right + margin, bottom + margin);
+    }
+
+    void CheckPanelOverlap()
+    {
+        if ((continuousTarget == 0 && protectedPoints.Count == 0) || !CanYield) return;
+        var area = PanelArea();
+        // During consecutive observations the next point is not known yet.
+        // Stay out of the way across frames instead of resurfacing after each move.
+        if (continuousTarget != 0 && !Listening && !startingVoice &&
+            Native.GetForegroundWindow() == continuousTarget && Native.GetWindowRect(continuousTarget, out var target) &&
+            target.Left < area.Right && target.Right > area.Left && target.Top < area.Bottom && target.Bottom > area.Top)
+            hiddenDuringControl = true;
+        if (hiddenDuringControl || protectedPoints.Any(area.Contains)) YieldPanel();
+    }
+
+    void BeginPanelControl(nint continuous = 0)
+    {
+        continuousTarget = continuous;
+        if (HideDuringControl.IsChecked == true && !Listening && !startingVoice && CanYield)
+        {
+            hiddenDuringControl = true;
+            YieldPanel();
+        }
+        else CheckPanelOverlap();
     }
 
     void EndPanelControl()
     {
+        continuousTarget = 0;
         hiddenDuringControl = false;
         RevealPanel();
     }
@@ -89,6 +117,7 @@ public partial class MainWindow
 
     void RevealPanel()
     {
+        protectedPoints.Clear();
         if (!yieldingPanel || hiddenDuringControl) return;
         yieldingPanel = false;
         if (IsVisible || !IsLoaded) return;

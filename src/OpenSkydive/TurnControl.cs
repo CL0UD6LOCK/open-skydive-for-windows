@@ -25,7 +25,7 @@ internal sealed partial class Agent
         var events = new List<string>();
         var seen = new HashSet<int>();
         var sent = new List<(int Scene, Step Action)>();
-        (Step Action, Sample Frame)? lastGesture = null;
+        (Step Action, Sample Frame, string Before)? lastGesture = null;
         bool desktop = browser == null && !TabCloseRequest.BrowserWindow(target);
         var probes = new SelectionFeedback();
         int misses = 0;
@@ -77,10 +77,12 @@ internal sealed partial class Agent
             var feedback = new
             {
                 desktop,
+                dragInput = SystemDrag ? "system" : "windowMessages",
                 avoid = sent.Where(a => a.Scene == scene && prior != null).Select(a => a.Action.Text).Union(probes.Tried).ToArray(),
                 lastGesture = lastGesture is { } last ? new
                 {
                     last.Action.Op, last.Action.Text, last.Action.X, last.Action.Y, last.Action.Direction,
+                    beforeObservation = last.Before,
                     sourceChanged = last.Frame.Differs(frame, last.Action.Op == "key" ? null : last.Action),
                     destination = last.Action.Op != "drag" ? null : new
                     {
@@ -253,7 +255,7 @@ internal sealed partial class Agent
                         }
                         if (plan.State != "setup") played = true;
                         sent.Add((state, s));
-                        lastGesture = grid == null ? (s, view.LocalFrame!) : null;
+                        lastGesture = grid == null ? (s, view.LocalFrame!, evidence) : null;
                     }
                     catch (TargetUnavailableException e) when (Progress == "")
                     {

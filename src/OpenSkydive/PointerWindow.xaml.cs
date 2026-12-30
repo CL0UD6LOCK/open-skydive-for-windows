@@ -9,6 +9,7 @@ namespace OpenSkydive;
 public partial class PointerWindow : Window
 {
     nint handle;
+    internal Action<Pt>? Avoid { get; init; }
     Pt? last;
     public PointerWindow()
     {
@@ -27,6 +28,7 @@ public partial class PointerWindow : Window
     internal Point ArrowTip() => ((FrameworkElement)Arrow.Content).TranslatePoint(new Point(9.2, 4.6), this);
     internal async Task Move(Pt to, Box bounds, CancellationToken ct)
     {
+        Avoid?.Invoke(to);
         var start = last ?? new Pt(bounds.Left + Math.Min(70, bounds.Width / 4), bounds.Top + 60);
         var duration = Math.Clamp(60 + double.Hypot(to.X - start.X, to.Y - start.Y) * 0.12, 85, 215);
         var clock = Stopwatch.StartNew();
@@ -39,6 +41,7 @@ public partial class PointerWindow : Window
         }
         Place(to);
         await Task.Delay(20, ct);
+        Avoid?.Invoke(to);
         Place(to);
     }
     internal async Task Click(Target target, ControlRef control, CancellationToken ct, Pt? verifiedPoint = null,
@@ -50,6 +53,7 @@ public partial class PointerWindow : Window
         for (int attempt = 0; ; attempt++)
         {
             target.Guard(ct);
+            Avoid?.Invoke(verifiedPoint ?? control.Rect.Center);
             var p = verifiedPoint ?? await ControlReader.Locate(target, control, ct);
             if (verifiedPoint == null && last != p) await Move(p, Bounds(target.Handle), ct);
             try

@@ -15,7 +15,9 @@ internal sealed partial class Agent(IPlanner planner, Action<string> status, boo
     internal List<string> Dispatched { get; } = [];
     internal Action<Pt>? Avoid { get; init; }
     internal Action? Reveal { get; init; }
-    internal bool SystemDrag { get; init; }
+    internal bool SystemMouse { get; init; }
+    internal bool SystemDragOnly { get; init; }
+    bool SystemDrag => SystemMouse || SystemDragOnly;
     internal bool VisualFirst { get; set; }
     internal int VisualRounds { get; private set; }
     internal int ModelCalls { get; private set; }
@@ -413,7 +415,7 @@ internal sealed partial class Agent(IPlanner planner, Action<string> status, boo
         {
             await PointerWindow.DispatchOnce(target, commit =>
             {
-                if (FrameWatch.Changed(target, view, s, ct))
+                if (FrameWatch.Changed(target, view, s, ct, settle: TurnBased))
                     throw new TargetUnavailableException("落点附近画面已变化，未执行点击。");
                 s.Button?.Recheck();
                 WindowImage.Click(target, view.Bounds, point, ct, button, commit, Attempted);
@@ -423,7 +425,7 @@ internal sealed partial class Agent(IPlanner planner, Action<string> status, boo
         {
             if (browser != null) await Read(() => { browser.Check(target, view, control); return true; }, ct);
             await PointerWindow.DispatchOnce(target, commit =>
-                WindowImage.PointerGesture(target, control, view, s, point, SystemDrag, commit, Attempted, ct),
+                WindowImage.PointerGesture(target, control, view, s, point, SystemMouse, commit, Attempted, ct),
                 TimeSpan.FromSeconds(3), ct);
         }
         else if (control != null)
@@ -453,7 +455,7 @@ internal sealed partial class Agent(IPlanner planner, Action<string> status, boo
         else if (Keypad(s))
         {
             Pt? hover = null;
-            if (SystemDrag && s.X is >= 0 and <= 1000 && s.Y is >= 0 and <= 1000)
+            if (SystemMouse && s.X is >= 0 and <= 1000 && s.Y is >= 0 and <= 1000)
             {
                 hover = WindowImage.PointFor(view.Bounds, s);
                 Avoid?.Invoke(hover.Value);
@@ -583,7 +585,7 @@ internal sealed partial class Agent(IPlanner planner, Action<string> status, boo
             history.Add($"已定位并激活目标应用「{opened.Name}」，来源「{opened.Source}」，对应当前进程 {target.Process}。可用控件已出现时直接继续，仅有明确加载迹象时等待，不要重复打开或切回启动器。");
         var message = DirectMessage.Parse(goal);
         bool detail = false;
-        var pointer = new PointerWindow();
+        var pointer = new PointerWindow { Avoid = Avoid };
         var first = target;
         var firstBrowser = browser;
         Snapshot? last = null;
@@ -806,7 +808,7 @@ internal sealed partial class Agent(IPlanner planner, Action<string> status, boo
                         view = view with { Feedback = attempts.Observe(target, last, Signature(last)) };
                     var unchanged = beforeGesture != null && view.Image == beforeGesture;
                     const string noEffect = "操作后画面未变化，未确认效果。";
-                    var hint = SystemDrag ? "请检查画布焦点和快捷键。" : "可在设置开启系统鼠标兼容模式。";
+                    var hint = SystemMouse ? "请检查画布焦点和快捷键。" : "可在设置开启系统鼠标兼容模式。";
                     if (unchanged)
                     {
                         history.Add(noEffect + "依据当前画面与目标自行判断等待、换手势、调整拖放终点或使用可见的等效入口。不可重放相同操作或假定已完成。");
@@ -1361,7 +1363,8 @@ internal sealed partial class Agent(IPlanner planner, Action<string> status, boo
         var end = WindowImage.PointFor(view.Bounds, dest);
         if (start == end || Sensitive.IsMatch(action.Text))
             throw new TargetUnavailableException("拖动目标无效，未按下鼠标。");
-        var note = UiLang.Pick("拖动", "Drag") + $" · {action.Text} ({action.X},{action.Y}) → ({dest.X},{dest.Y})";
+        var note = (SystemDrag ? UiLang.Pick("主鼠标拖动", "System drag") : UiLang.Pick("2 号光标拖动", "Secondary drag"))
+            + $" · {action.Text} ({action.X},{action.Y}) → ({dest.X},{dest.Y})";
         status(note);
         // The panel may cover the middle of a long gesture, even if both ends are clear.
         foreach (var p in WindowImage.DragPath(start, end).Prepend(start)) Avoid?.Invoke(p);
@@ -1377,8 +1380,7 @@ internal sealed partial class Agent(IPlanner planner, Action<string> status, boo
             Desktop.CheckPixel(target, end, ct);
             return true;
         }, ct);
-        var current = await FrameWatch.ReadLocal(target, view.Bounds, ct);
-        if (view.LocalFrame == null || view.LocalFrame.Differs(current, action) || view.LocalFrame.Differs(current, dest))
+        if (await Read(() => FrameWatch.Changed(target, view, action, ct, settle: TurnBased, destination: dest), ct))
             throw new TargetUnavailableException("拖动起点或终点已变化，尚未按下。请按新画面重新定位。");
         popups.CheckParents(target);
         Progress = UiLang.Pick(" 已尝试拖动，请核实当前画面。", " Drag attempted. Check the result.");

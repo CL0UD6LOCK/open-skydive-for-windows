@@ -91,6 +91,8 @@
             <CheckBox x:Name="AutoVision" Content="{DynamicResource UiVision}" FontSize="13" Margin="0,1,0,8" IsChecked="True"/>
             <CheckBox x:Name="HideDuringControl" Content="{DynamicResource UiHide}" FontSize="13" Margin="0,1,0,8"
                 ToolTip="{DynamicResource UiHideHelp}"/>
+            <CheckBox x:Name="UseSystemDrag" Content="{DynamicResource UiSystemDrag}" FontSize="13" Margin="0,1,0,8"
+                ToolTip="{DynamicResource UiDragHelp}"/>
             <CheckBox x:Name="UseSystemMouse" Content="{DynamicResource UiSystemMouse}" FontSize="13" Margin="0,1,0,8"
                 ToolTip="{DynamicResource UiMouseHelp}"/>
             <CheckBox x:Name="ReadAloud" Content="{DynamicResource UiAloud}" IsChecked="True" FontSize="13"/>

@@ -69,12 +69,21 @@ internal static class FrameWatch
         }
         return false;
     }
-    internal static bool Changed(Target t, Snapshot view, Step point, CancellationToken ct)
+    // Runs on a worker before committing input. Only a return to the original
+    // observation can clear a transient change. Never adopt the new frame here.
+    internal static bool Changed(Target t, Snapshot view, Step point, CancellationToken ct,
+        bool settle = false, Step? destination = null)
     {
-        var current = Sample.From(WindowImage.Frame(t,view.Bounds,Size,ct));
         var first = Reference(view);
-        return first.Differs(current, point) || point.Adjusted && (first.Differs(current, null, true) ||
-            view.Feedback?.Tried.Any(p => first.Differs(current, point with { X = p[0], Y = p[1] }, true)) == true);
+        for (int attempt = 0; ; attempt++)
+        {
+            var current = Sample.From(WindowImage.Frame(t, view.Bounds, Size, ct));
+            if (!first.Differs(current, point) && (destination == null || !first.Differs(current, destination)))
+                return point.Adjusted && (first.Differs(current, null, true) ||
+                    view.Feedback?.Tried.Any(p => first.Differs(current, point with { X = p[0], Y = p[1] }, true)) == true);
+            if (!settle || point.Adjusted || attempt >= 2) return true;
+            if (ct.WaitHandle.WaitOne(attempt == 0 ? 55 : 95)) ct.ThrowIfCancellationRequested();
+        }
     }
 
     internal static async Task<bool> Monitor(Target t, Snapshot view, Task<Plan> pending, CancellationToken ct)

@@ -46,6 +46,7 @@ public partial class MainWindow : Window
     public MainWindow()
     {
         InitializeComponent();
+        ToolTipOpening += (_, e) => { if (Busy) e.Handled = true; };
         InitApi();
         InitUpdates();
         LanguageChoice.SelectedIndex = UiLang.English ? 1 : 0;
@@ -68,12 +69,18 @@ public partial class MainWindow : Window
             if (!saved) Inform(UiLang.Pick("无法保存语言设置。","Language changed for this session only."), true);
         };
         Goal.PreviewMouseLeftButtonDown += (_, _) => PauseForEdit();
-        AutoVision.IsChecked = VisionPreference.Enabled;
+        AutoVision.IsChecked = TogglePreference.Vision.Enabled;
+        UseSystemDrag.IsChecked = TogglePreference.Drag.Enabled;
+        UseSystemDrag.Click += (_, _) =>
+        {
+            if (!TogglePreference.Drag.Save(UseSystemDrag.IsChecked == true))
+                Inform(UiLang.Pick("无法保存设置，本次选择仅在当前会话生效。", "Settings could not be saved. Session only."), true);
+        };
         UpdateVisionMode();
         AutoVision.Click += (_, _) =>
         {
             UpdateVisionMode();
-            if (!VisionPreference.Save(AutoVision.IsChecked == true))
+            if (!TogglePreference.Vision.Save(AutoVision.IsChecked == true))
                 Inform(UiLang.Pick("无法保存设置，本次选择仅在当前会话生效。", "Settings could not be saved. Session only."), true);
         };
         SourceInitialized += (_, _) =>
@@ -94,6 +101,7 @@ public partial class MainWindow : Window
         };
         SizeChanged += (_, _) =>
         {
+            CheckPanelOverlap();
             if (!IsLoaded || Busy || Settings.Visibility != Visibility.Visible &&
                 Tools.Visibility != Visibility.Visible) return;
             var area = SystemParameters.WorkArea;
@@ -230,6 +238,7 @@ public partial class MainWindow : Window
         Goal.IsReadOnly = busy && !live;
         Mic.IsEnabled = !busy || live;
         AutoVision.IsEnabled = !busy;
+        UseSystemDrag.IsEnabled = UseSystemMouse.IsEnabled = !busy;
         HideDuringControl.IsEnabled = !busy;
         UpdateSend();
     }
@@ -315,11 +324,13 @@ public partial class MainWindow : Window
             return await Resolve(WorkspaceApps.Requested(change.Text, goal), goal, ct);
         }
         var agent = new Agent(testPlanner ?? model, Status, vision, Switch)
-            { Avoid = Avoid, Reveal = RevealPanel, SystemDrag = UseSystemMouse.IsChecked == true, Closures = closures,
+            { Avoid = Avoid, Reveal = RevealPanel, SystemMouse = UseSystemMouse.IsChecked == true,
+              SystemDragOnly = UseSystemDrag.IsChecked == true, Closures = closures,
               RenewTimeout = () => cts.CancelAfter(TimeSpan.FromSeconds(120)) };
         var monitor = new DispatcherTimer { Interval = TimeSpan.FromMilliseconds(50) };
         monitor.Tick += (_, _) =>
         {
+            if (continuousTarget != 0 && !hiddenDuringControl) CheckPanelOverlap();
             if (!agent.ExpectedFocusChange && !cts.IsCancellationRequested && (agent.ActiveTarget ?? target)?.Active == false)
             {
                 if (live && Native.GetForegroundWindow() == hwnd) PauseForEdit();
@@ -515,7 +526,7 @@ public partial class MainWindow : Window
             if (command != null) TestImageTarget = target;
             await target.Activate(cts.Token);
             if (!live) Hide();
-            else BeginPanelControl();
+            else BeginPanelControl(agent.TurnBased || agent.TrackMotion ? target.Handle : 0);
             monitor.Start();
             if (!agent.TrackMotion && stages == null && tabClose == null && browser == null && target.Handle == previous?.Handle && target.Pid == previous.Pid)
                 browser = previousBrowser;

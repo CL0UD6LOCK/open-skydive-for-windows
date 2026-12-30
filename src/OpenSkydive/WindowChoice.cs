@@ -18,27 +18,29 @@ internal sealed class ForegroundTracker : IDisposable
     public void Dispose() => timer.Stop();
 }
 
-internal static class VisionPreference
+internal sealed class TogglePreference(string name, bool defaultValue)
 {
     const string Key = @"Software\OpenSkydive";
-    internal static bool Enabled
+    internal static readonly TogglePreference Vision = new("AutoVision", true);
+    internal static readonly TogglePreference Drag = new("SystemDragOnly", false);
+    internal bool Enabled
     {
         get
         {
             try
             {
                 using var key = Registry.CurrentUser.OpenSubKey(Key);
-                return key?.GetValue("AutoVision") is not 0;
+                return key?.GetValue(name) is int value ? value == 1 : defaultValue;
             }
             catch (Exception ex) when (ex is UnauthorizedAccessException or System.IO.IOException or System.Security.SecurityException) { return false; }
         }
     }
-    internal static bool Save(bool enabled)
+    internal bool Save(bool enabled)
     {
         try
         {
             using var key = Registry.CurrentUser.CreateSubKey(Key);
-            key.SetValue("AutoVision", enabled ? 1 : 0, RegistryValueKind.DWord);
+            key.SetValue(name, enabled ? 1 : 0, RegistryValueKind.DWord);
             return true;
         }
         catch (Exception ex) when (ex is UnauthorizedAccessException or System.IO.IOException or System.Security.SecurityException) { return false; }

@@ -56,13 +56,15 @@ internal static partial class Acceptance
     sealed class PlanReplies(params object[] replies) : HttpMessageHandler
     {
         public int Calls;
-        protected override Task<HttpResponseMessage> SendAsync(HttpRequestMessage req, CancellationToken ct)
+        public Action<int, string>? Inspect { get; init; }
+        protected override async Task<HttpResponseMessage> SendAsync(HttpRequestMessage req, CancellationToken ct)
         {
+            if (Inspect != null) Inspect(Calls + 1, await req.Content!.ReadAsStringAsync(ct));
             var content = JsonSerializer.Serialize(replies[Calls++]);
-            return Task.FromResult(new HttpResponseMessage
+            return new HttpResponseMessage
             {
                 Content = JsonContent.Create(new { choices = new[] { new { message = new { content } } } })
-            });
+            };
         }
     }
 

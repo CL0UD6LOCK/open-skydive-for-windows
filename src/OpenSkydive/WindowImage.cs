@@ -174,15 +174,24 @@ internal static partial class WindowImage
             Check(start);
             MouseInput(middle ? 0x20u : 2u);
             pressed = true;
-            await Task.Delay(40, ct);
-            foreach (var p in path)
+            // Keep the initial press and the drop visible across rendered frames.
+            // Schedule against elapsed time: individual Task.Delay calls can round
+            // up to an entire extra timer tick on Windows.
+            await Task.Delay(65, ct);
+            var clock = System.Diagnostics.Stopwatch.StartNew();
+            int duration = Math.Clamp(path.Length * 8, 220, 600);
+            for (int i = 0; i < path.Length; i++)
             {
+                var p = path[i];
                 Check(p);
                 MouseInput(1, p);
                 expected = p;
                 pointer.Place(p);
-                await Task.Delay(16, ct);
+                int remaining = (i + 1) * duration / path.Length - (int)clock.ElapsedMilliseconds;
+                if (remaining > 0) await Task.Delay(remaining, ct);
             }
+            await Task.Delay(65, ct);
+            Check(path[^1]);
         }
         finally
         {
