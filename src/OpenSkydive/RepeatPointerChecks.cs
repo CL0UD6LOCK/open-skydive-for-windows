@@ -20,8 +20,10 @@ internal static partial class Acceptance
             void Log(string line) => File.AppendAllText(mode[2..] + ".txt", $"{clock.ElapsedMilliseconds}ms {line}\n");
             string id = "SkyTabs-" + Guid.NewGuid().ToString("N");
             bool shape = mode == "--repeat-pointer-shape-test";
-            bool live = mode == "--repeat-pointer-live";
-            string goal = shape ? "完成当前网页中依次出现的全部黄色方块点击训练" : "完成当前浏览器页面的 aim trainer";
+            bool reaction = mode == "--reaction-rounds-live";
+            bool live = reaction || mode == "--repeat-pointer-live";
+            string goal = reaction ? "完成当前浏览器页面的反应速度测试，尽可能快，做完五轮后停下，不要登录或保存成绩。" :
+                shape ? "完成当前网页中依次出现的全部黄色方块点击训练" : "完成当前浏览器页面的 aim trainer";
             Target? page = null;
             try
             {
@@ -79,7 +81,7 @@ internal static partial class Acceptance
                       place();
                     </script>
                     """, ct);
-                page = await Browser.Launch(live ? new Uri("https://humanbenchmark.com/tests/aim") : new Uri(path),
+                page = await Browser.Launch(live ? new Uri("https://humanbenchmark.com/tests/" + (reaction ? "reactiontime" : "aim")) : new Uri(path),
                     ct, Path.Combine(folder, "profile"), BrowserKind.Edge, live ? null : id);
                 if (live)
                 {
@@ -102,13 +104,26 @@ internal static partial class Acceptance
                 finally
                 {
                     Log($"calls={agent.ModelCalls} modelMs={agent.ModelMs} images={agent.VisualRounds} " +
-                        $"actions={agent.Count} outcome={agent.Outcome}");
+                        $"actions={agent.Count} localFrames={agent.LocalFrames} outcome={agent.Outcome}");
                 }
                 await Task.Delay(220, ct);
                 if (live)
                 {
                     page.Guard(ct);
                     var result = WindowImage.Capture(page, new Snapshot(Bounds(page.Handle),[]),ct);
+                    if (reaction)
+                    {
+                        File.WriteAllBytes("reaction-result.jpg", Convert.FromBase64String(result.Image!));
+                        // One start, four continuations and five responses. Independently
+                        // check the result screen only after the agent has stopped.
+                        var ended = await Task.Run(() => ReactionResultsVisible(page, ct), ct)
+                            .WaitAsync(TimeSpan.FromSeconds(5), ct);
+                        if (!ended || agent.Count != 10 || string.IsNullOrWhiteSpace(agent.Outcome))
+                            throw new Exception($"Expected five rounds and the results screen. resultsVisible={ended}");
+                        Log("PASS five rounds. Inspect reaction-result.jpg for the final score.");
+                        code = 0;
+                        return;
+                    }
                     File.WriteAllBytes("practice-result.jpg", Convert.FromBase64String(result.Image!));
                     if (agent.Count < 30 || agent.ModelCalls > 8 || string.IsNullOrWhiteSpace(agent.Outcome))
                         throw new Exception("Incomplete live practice or too many visual rounds");
@@ -137,5 +152,15 @@ internal static partial class Acceptance
             }
         };
         return app.Run();
+    }
+
+    static bool ReactionResultsVisible(Target target, CancellationToken ct)
+    {
+        var browser = new Browser(new Uri("https://humanbenchmark.com/tests/reactiontime"));
+        var view = browser.Inspect(target, ct, false, false);
+        if (view.Location?.AbsolutePath.TrimEnd('/') != "/tests/reactiontime") return false;
+        var labels = browser.VisibleLabels(target, view, ct);
+        var empty = new SubmissionReceipt([]);
+        return labels.Confirms(empty, "Save score") && labels.Confirms(empty, "Try again");
     }
 }

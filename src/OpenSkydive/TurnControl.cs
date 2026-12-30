@@ -3,6 +3,48 @@ using Sample = OpenSkydive.FrameWatch.Sample;
 
 namespace OpenSkydive;
 
+// A cue can recur at the same pixel on every turn. Retire the previous
+// point attempts only after observing the surface under the click change.
+// Grid moves, setup controls and non-point gestures keep their own history.
+internal sealed class TurnClicks
+{
+    readonly List<(int Scene, Step Action)> attempts = [];
+    Sample? previous;
+    internal bool Advanced { get; private set; }
+
+    internal bool Tried(int scene, Step action) =>
+        attempts.Any(a => a.Scene == scene && Agent.SameTurnGesture(a.Action,action));
+
+    internal void Record(int scene, Step action, Sample frame)
+    {
+        attempts.Add((scene,action));
+        previous=frame;
+        Advanced=false;
+    }
+
+    internal void Observe(Sample frame)
+    {
+        if (previous is not { } source || source.Width!=frame.Width || source.Height!=frame.Height) return;
+        var point=attempts[^1].Action;
+        int x=(frame.Width-1)*point.X/1000, y=(frame.Height-1)*point.Y/1000;
+        int radius=Math.Max(5,Math.Min(frame.Height,frame.Width)/12);
+        int changed=0,total=0;
+        for (int row=Math.Max(0,y-radius);row<=Math.Min(frame.Height-1,y+radius);row+=2)
+        for (int col=Math.Max(0,x-radius);col<=Math.Min(frame.Width-1,x+radius);col+=2)
+        {
+            int i=(row*frame.Width+col)*3;
+            var a=source.Pixels;
+            var b=frame.Pixels;
+            if (Math.Abs(a[i]-b[i])+Math.Abs(a[i+1]-b[i+1])+Math.Abs(a[i+2]-b[i+2])>130) changed++;
+            total++;
+        }
+        if (total<9 || changed<total*.55) return;
+        attempts.Clear();
+        previous=null;
+        Advanced=true;
+    }
+}
+
 internal sealed partial class Agent
 {
     internal bool TurnBased { get; set; }
@@ -25,6 +67,7 @@ internal sealed partial class Agent
         var events = new List<string>();
         var seen = new HashSet<int>();
         var sent = new List<(int Scene, Step Action)>();
+        var clicks = new TurnClicks();
         (Step Action, Sample Frame, string Before)? lastGesture = null;
         bool desktop = browser == null && !TabCloseRequest.BrowserWindow(target);
         var probes = new SelectionFeedback();
@@ -105,6 +148,7 @@ internal sealed partial class Agent
             SteeringFrame?.Invoke(view);
 #endif
             var frame = view.LocalFrame!;
+            clicks.Observe(frame);
             if (previousBounds != view.Bounds) { prior = null; lastGesture = null; }
             previousBounds = view.Bounds;
             int scene = SceneKey(frame, prior?.Region);
@@ -113,6 +157,7 @@ internal sealed partial class Agent
             var feedback = new
             {
                 desktop,
+                clickSurfaceChanged=clicks.Advanced,
                 dragInput = SystemDrag ? "system" : "windowMessages",
                 avoid = sent.Where(a => a.Scene == scene && prior != null).Select(a => a.Action.Text).Union(probes.Tried).ToArray(),
                 lastGesture = lastGesture is { } last ? new
@@ -189,7 +234,7 @@ internal sealed partial class Agent
             }
             Step[] steps;
             GridLayout? grid = null;
-            var series=PointerProgram.Compile(frame,plan,played,!desktop);
+            var series=PointerProgram.Compile(frame,plan,played,!desktop,clicks.Advanced);
             if (plan.State=="program")
             {
                 if (series==null)
@@ -251,8 +296,9 @@ internal sealed partial class Agent
                 }
             }
             else selection = null;
-            bool fresh = seen.Add(key);
-            budget.Observe(Count, fresh && seen.Count > 1, RenewTimeout);
+            bool roundChanged = clicks.Advanced && grid == null;
+            bool fresh = seen.Add(key) || roundChanged;
+            budget.Observe(Count, roundChanged || fresh && seen.Count > 1, RenewTimeout);
             int reserve=series==null ? steps.Length : 1;
             if (budget.NeedsRevision(Count, reserve, plan.StepBudget))
             {
@@ -276,10 +322,12 @@ internal sealed partial class Agent
                     if (series == null) s = steps[i];
                     else
                     {
-                        var next=await NextTargetFrame(target,view,series,i==0,batchStart+30000,ct);
+                        var next=await NextTargetFrame(target,view,series,clicks,i==0,batchStart+30000,ct);
                         if (next == null)
                         {
-                            events.Add($"本机在规则 {series.RuleIndex} 等待超时或目标改变，还剩 {series.Actions} 次。不要重复启动。");
+                            events.Add(series.NeedsReview
+                                ? "信号响应后，画面未回到原等待状态。请区分中间结果（可能要点击继续）与最终结果。"
+                                : $"本机在规则 {series.RuleIndex} 等待超时或目标改变，还剩 {series.Actions} 次。核对是否已进入新阶段。");
                             if (Count==before)
                             {
                                 Retry("等待画面信号超时，未点击。请重新判断当前状态。");
@@ -296,7 +344,9 @@ internal sealed partial class Agent
                         }
                     }
                     int state = SceneKey(view.LocalFrame!, grid?.Region);
-                    if ((series==null || i==0) && sent.Any(a => a.Scene == state && SameTurnGesture(a.Action, s)))
+                    bool roundPoint=plan.State is "choose" or "program";
+                    if ((series==null || i==0) && (roundPoint && clicks.Tried(state,s) ||
+                        sent.Any(a => a.Scene == state && SameTurnGesture(a.Action, s))))
                     {
                         Retry($"当前画面已试过 {s.Op} {s.Text}，请重新判断手势或目标，勿重放相同操作。");
                         completed = false; break;
@@ -336,7 +386,8 @@ internal sealed partial class Agent
                         if (series!=null && i>0) misses=0;
                         if (plan.State != "setup") played = true;
                         else observedTab = null;
-                        sent.Add((state, s));
+                        if (roundPoint) clicks.Record(state,s,view.LocalFrame!);
+                        else sent.Add((state, s));
                         lastGesture = grid == null ? (s, view.LocalFrame!, evidence) : null;
                     }
                     catch (TargetUnavailableException e) when (Progress == "")
@@ -399,7 +450,7 @@ internal sealed partial class Agent
     }
 
     async Task<(Sample,Step)?> NextTargetFrame(Target target, Snapshot view, PointerProgram series,
-        bool first, long stopAt, CancellationToken ct)
+        TurnClicks clicks, bool first, long stopAt, CancellationToken ct)
     {
         var bounds=view.Bounds;
         long deadline = Math.Min(stopAt,Environment.TickCount64+series.TimeoutMs);
@@ -411,10 +462,12 @@ internal sealed partial class Agent
             if (Bounds(target.Handle)!=bounds) return null;
             var t = Environment.TickCount64;
             var frame = await FrameWatch.ReadLocal(target,bounds,ct);
+            clicks.Observe(frame);
             LocalFrames++;
             CaptureMs += Environment.TickCount64-t;
             if (Environment.TickCount64>=deadline) return null;
             if (series.Next(frame) is { } step) return (frame,step);
+            if (series.NeedsReview) return null;
         } while (Environment.TickCount64<deadline);
         return null;
     }

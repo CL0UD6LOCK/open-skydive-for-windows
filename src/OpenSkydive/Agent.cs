@@ -11,6 +11,11 @@ internal sealed partial class Agent(IPlanner planner, Action<string> status, boo
     static readonly Regex SendIntent = new(@"发送|发给|发到|发.{0,12}(表情|贴纸|消息|图片|文件|视频)|\b(send|post|share)\b", RegexOptions.IgnoreCase);
     public string? Outcome { get; private set; }
     internal static bool IsSensitive(string text) => Sensitive.IsMatch(text);
+    // A prohibition in the goal is not a requested account or save action.
+    // Keep the original instructions for the planner and all on-screen checks.
+    internal static bool SensitiveTurnGoal(string goal) => IsSensitive(Regex.Replace(goal,
+        @"(?:^|[\s,，。.!！;；])(?:请?(?:不要|无需|不用|禁止|别|不)\s*(?:登录|保存)(?:\s*(?:或|和|、)\s*(?:登录|保存))*|(?:do not|don't|never|without)\s+(?:sign in|save|log in)(?:\s+(?:or|and)\s+(?:sign in|save|log in))*\b)",
+        " ", RegexOptions.IgnoreCase | RegexOptions.CultureInvariant));
     public int Count { get; private set; }
     internal List<string> Dispatched { get; } = [];
     internal Action<Pt>? Avoid { get; init; }
@@ -846,7 +851,7 @@ internal sealed partial class Agent(IPlanner planner, Action<string> status, boo
                 return;
             }
             if (TurnBased && stages == null && planner is DeepSeek player && message == null &&
-                !IsSensitive(goal) && !CloseWindow && !NewDocument && Image == null && tabClose == null)
+                !SensitiveTurnGoal(goal) && !CloseWindow && !NewDocument && Image == null && tabClose == null)
             {
                 await PlayTurns(player, target, goal, browser, pointer, ct);
                 return;

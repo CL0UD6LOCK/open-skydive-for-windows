@@ -18,7 +18,9 @@ internal static partial class Acceptance
             var id = "SkyTabs-" + Guid.NewGuid().ToString("N");
             var report = mode[2..] + ".txt";
             var kind = mode == "--reaction-chrome-test" ? BrowserKind.Chrome : BrowserKind.Edge;
-            bool program = mode == "--reaction-program-test";
+            bool rounds = mode == "--reaction-rounds-test";
+            bool program = rounds || mode == "--reaction-program-test";
+            int expectedClicks = rounds ? 2 * trials : trials + 1;
             var watch = Stopwatch.StartNew();
             void Log(string line) => File.AppendAllText(report, $"{watch.ElapsedMilliseconds}ms {line}\n");
             Target? target = null;
@@ -41,21 +43,34 @@ internal static partial class Acceptance
                       button { width:100vw; height:100vh; border:0; background:#bf3341; color:white; font:600 36px system-ui; }
                       button.go { background:#168550; }
                       button.done { background:#294160; }
+                      button.intermission { background:#2988c9; }
                     </style>
                     <button aria-label="{{id}}">Click to start · {{trials}} rounds</button>
                     <script>
                       const surface=document.querySelector('button'), scores=[];
+                      const rounds={{(rounds ? "true" : "false")}};
                       let phase='start', start;
+                      if(rounds) {
+                        surface.className='intermission';
+                        surface.textContent='Reaction time · {{trials}} rounds · Click to start, then click when green';
+                      }
                       function finish(message) {
-                        phase='done'; surface.className='done';
+                        phase='done'; surface.className=rounds ? 'intermission' : 'done';
                         surface.textContent=message.startsWith('scores=') ? 'Complete · {{trials}} / {{trials}}' : message;
                         document.title='{{id}} '+message;
                       }
                       surface.addEventListener('click', e=>{
                         if(!e.isTrusted || e.pointerType!=='mouse' || e.button!==0) return finish('invalid');
-                        if(phase==='go') scores.push(Math.round(performance.now()-start));
-                        else if(phase!=='start') return finish('premature');
-                        if(scores.length==={{trials}}) return finish('scores='+scores.join(','));
+                        if(phase==='done') return finish('extra');
+                        if(phase==='go') {
+                          scores.push(Math.round(performance.now()-start));
+                          if(scores.length==={{trials}}) return finish('scores='+scores.join(','));
+                          if(rounds) {
+                            phase='continue'; surface.className='intermission';
+                            surface.textContent=scores.at(-1)+' ms · '+scores.length+' / {{trials}} · Click to continue';
+                            return;
+                          }
+                        } else if(phase!=='start' && phase!=='continue') return finish('premature');
                         phase='wait'; surface.className=''; surface.textContent='Wait for green · '+scores.length+' / {{trials}}';
                         setTimeout(()=>requestAnimationFrame(()=>{
                           if(phase!=='wait') return;
@@ -72,7 +87,8 @@ internal static partial class Acceptance
                 int frames;
                 if (program)
                 {
-                    string goal = $"完成当前网页的反应速度训练。先点击一次开始，然后每次等背景变绿立即点击一次，恢复红色后自动进入下一轮，共 {trials} 次变绿，完成后停下。";
+                    string goal = rounds ? "完成当前网页的反应速度练习" :
+                        $"完成当前网页的反应速度训练。先点击一次开始，然后每次等背景变绿立即点击一次，恢复红色后自动进入下一轮，共 {trials} 次变绿，完成后停下。";
                     var model = Live();
                     var route = await model.Decide(goal, ct);
                     Log($"route={route.Mode}@{route.App} turnBased={route.TurnBased} routingCalls=1");
@@ -85,9 +101,9 @@ internal static partial class Acceptance
                         Log($"runMs={run.ElapsedMilliseconds} calls={agent.ModelCalls} modelMs={agent.ModelMs} " +
                             $"images={agent.VisualRounds} actions={agent.Count} outcome={agent.Outcome}");
                     }
-                    if (agent.Count != trials + 1 || string.IsNullOrWhiteSpace(agent.Outcome))
-                        throw new Exception("Expected one start and five reactions");
-                    if (agent.ModelCalls is < 1 or > 4) throw new Exception("Expected local execution between cues");
+                    if (agent.Count != expectedClicks || string.IsNullOrWhiteSpace(agent.Outcome))
+                        throw new Exception($"Expected exactly {expectedClicks} actions and a final result");
+                    if (!rounds && agent.ModelCalls is < 1 or > 4) throw new Exception("Expected local execution between cues");
                     frames = agent.LocalFrames;
                     await Task.Delay(200, ct);
                 }
@@ -101,7 +117,7 @@ internal static partial class Acceptance
                 if (!title.StartsWith(prefix) || Pointer() != primary) throw new Exception("No verified final score.");
                 var times = title[prefix.Length..].Split(' ')[0].Split(',').Select(int.Parse).ToArray();
                 if (times.Length != trials || times.Any(t => t <= 0)) throw new Exception("Incomplete measurements.");
-                File.AppendAllText(report, $"ok=True trustedClicks={trials + 1} premature=0 frames={frames} primaryUnchanged=True " +
+                File.AppendAllText(report, $"ok=True trustedClicks={expectedClicks} premature=0 extra=0 frames={frames} primaryUnchanged=True " +
                     $"rafToClickMs={string.Join(",",times)} medianMs={times.Order().ElementAt(trials/2)} meanMs={times.Average():F1}");
                 result = 0;
             }
