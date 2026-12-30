@@ -11,6 +11,7 @@ internal sealed class PopupTracker
     readonly HashSet<nint> visible = [];
     internal nint NewOwnedSurface { get; private set; }
     internal bool InPopup => parents.Count > 0;
+    internal Target? Root => InPopup ? parents.Last().Parent : null;
     internal bool NewOwnedDialog(nint h, Target parent) =>
         !visible.Contains(h) && Pid(h) == parent.Pid && Shown(h) && OwnedBy(h, parent);
     internal string? Recipient => parents.TryPeek(out var entry) ? entry.Recipient : null;
@@ -109,4 +110,12 @@ internal sealed class PopupTracker
             ? "前台已切换到点击前就显示的窗口，已停止。"
             : "前台已切换，未能确认新窗口属于本次操作，已停止。");
     }
+}
+
+internal sealed partial class Agent
+{
+    // ActiveTarget tracks the live keyboard/mouse destination. A transient
+    // panel can disappear between the last dispatch and the next user turn.
+    internal Target? ContextTarget => popups.Root ??
+        (LastWorker?.ActiveTarget is { } leaf && leaf == ActiveTarget ? LastWorker.ContextTarget : ActiveTarget);
 }

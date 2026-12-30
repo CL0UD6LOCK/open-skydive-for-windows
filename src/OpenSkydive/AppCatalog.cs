@@ -62,6 +62,36 @@ internal static class AppCatalog
     const string Launcher = "Steam";
     internal static bool MentionsLauncher(string goal) => Mentions(goal, Launcher);
 
+    // Resolve a product to its existing top-level window before asking a
+    // launcher for another copy. Local metadata, never arbitrary tab titles.
+    internal static List<Target> RunningProducts(IEnumerable<Target> windows, IEnumerable<string> names, CancellationToken ct)
+    {
+        var keys = names.Where(s => !string.IsNullOrWhiteSpace(s)).Select(Compact).ToHashSet(StringComparer.OrdinalIgnoreCase);
+        if (keys.Count == 0) return [];
+        List<Target> exact = [], products = [];
+        foreach (var group in windows.GroupBy(t => t.Pid))
+        {
+            ct.ThrowIfCancellationRequested();
+            var app = group.First();
+            var process = Compact(app.Process);
+            if (keys.Contains(process)) { exact.AddRange(group); continue; }
+            // Avoid querying every process on every task. An architecture
+            // suffix or related spelling is a hint, never proof of identity.
+            var stem = Regex.Replace(process, @"(?i)[._-]?(?:win|x|arm)?(?:32|64)$", "");
+            if (stem.Length < 2 || !keys.Any(k => k.StartsWith(stem, StringComparison.OrdinalIgnoreCase) ||
+                k.Length >= 3 && stem.StartsWith(k, StringComparison.OrdinalIgnoreCase))) continue;
+            try
+            {
+                using var p = Process.GetProcessById(app.Pid);
+                var info = p.MainModule?.FileVersionInfo;
+                if (info != null && new[] { info.ProductName, info.FileDescription, Path.GetFileNameWithoutExtension(info.OriginalFilename) }
+                    .Any(s => s != null && keys.Contains(Compact(s)))) products.AddRange(group);
+            }
+            catch (Exception e) when (e is ArgumentException or InvalidOperationException or System.ComponentModel.Win32Exception or IOException) { }
+        }
+        return exact.Count > 0 ? exact : products;
+    }
+
     internal static AppOption? LibraryMatch(IEnumerable<string> names, CancellationToken ct)
     {
         var keys = names.Select(Compact).ToHashSet(StringComparer.OrdinalIgnoreCase);
@@ -79,7 +109,7 @@ internal static class AppCatalog
     {
         var keys = names.Select(Compact).ToHashSet(StringComparer.OrdinalIgnoreCase);
         if (keys.Count == 0) return null;
-        var running = Native.Windows().Where(t => keys.Contains(Compact(t.Process))).ToList();
+        var running = RunningProducts(Native.Windows(), keys, ct);
         if (running.Count > 1) throw new InvalidOperationException("有多个匹配的窗口，请补充窗口标题。");
         if (running.Count == 1)
         {

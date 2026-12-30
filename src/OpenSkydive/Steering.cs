@@ -7,6 +7,7 @@ internal sealed record Revision(string Goal, string? App, string[] Dispatched, s
 public partial class MainWindow
 {
     readonly List<Revision> revisions = [];
+    WorkflowPause? pausedWorkflow;
     string? queued;
     bool editing, live, finished;
     bool yieldingPanel, hiddenDuringControl;
@@ -16,6 +17,7 @@ public partial class MainWindow
     void ClearRevisions()
     {
         revisions.Clear();
+        pausedWorkflow = null;
         editing = false;
         queued = null;
     }
@@ -128,11 +130,15 @@ public partial class MainWindow
 
     void SaveRevision(string goal, Agent agent, Target? target, Browser? browser)
     {
-        previous = agent.ActiveTarget ?? target ?? previous;
-        previousBrowser = previous?.Handle == target?.Handle ? browser : null;
+        pausedWorkflow = agent.PausedWorkflow;
+        if ((agent.ContextTarget ?? target) is { } context)
+        {
+            previous = context;
+            previousBrowser = context.Handle == target?.Handle && context.Pid == target.Pid ? browser : null;
+        }
         revisions.Add(new(goal, previous?.Process, agent.Dispatched.TakeLast(10).ToArray(), agent.Progress));
         if (revisions.Count > 6) revisions.RemoveAt(1);
-        var note = UiLang.Pick($"已暂停 · 已执行 {agent.Count} 步", $"Paused · Actions taken: {agent.Count}");
+        var note = UiLang.Pick($"已暂停 · 已执行 {agent.Count} 步", $"Paused · Actions taken: {agent.Count}") + agent.PendingActivity;
         RememberTurn(goal, note);
         Message(note, false);
         if (queued == null) Inform(note + UiLang.Pick("，输入补充后按 Enter，Esc 结束", ". Enter to resume, Esc to stop."));

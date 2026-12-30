@@ -93,6 +93,8 @@ These two demos use developer test windows. The controller observes pixels and s
 
 - **Find the target.** Describe the task in English or Chinese. The agent uses the request and recent conversation to choose a window and match the relevant controls.
 - **Act and check.** It uses Windows accessibility controls, keyboard input and a visible software cursor. When controls are missing, automatic vision can inspect a window image. Some tasks use native app features, including Excel automation.
+- **Work across windows.** Start an activity, do something in a second app, then return to stop it. OpenSkydive keeps track of the original window and checks the control after each transition. The app must expose recognizable start and stop states to Windows.
+- **Check outgoing messages.** The agent distinguishes stickers from emoji. After picking a sticker it checks the conversation, clicks Send once if the sticker is still a draft, and looks for a new outgoing message before reporting success.
 - **Change direction.** Press **Ctrl + Alt + Space** during a task to pause and add constraints. Save recurring preferences or aliases in **Manage memory**.
 
 Desktop Word and Excel are required for their respective workflows. For another cross-app task, try “Take a desktop screenshot and put it in a new Word document.”

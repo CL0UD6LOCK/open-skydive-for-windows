@@ -10,7 +10,14 @@ internal static class App
         var app = new Application();
         UiLang.Initialize(args.Length != 0);
 #if DEVTOOLS
+        if (args is ["--workflow-test" or "--workflow-live" or "--workflow-sandbox"]) return Acceptance.WorkflowCheck(app, args[0]);
         if (args is ["--measure-window", var process]) return Acceptance.MeasureWindow(process);
+        if (args is ["--measure-pair", var source, var start]) return Acceptance.MeasureWindow(source, pairName: start);
+        if (args is ["--check-running-product", var product, var expected])
+        {
+            var found = AppCatalog.RunningProducts(Native.Windows(), [product], default);
+            return found is [var activeProduct] && activeProduct.Process.Equals(expected, StringComparison.OrdinalIgnoreCase) ? 0 : 1;
+        }
         if (args is ["--measure-control", var appProcess, var match]) return Acceptance.MeasureWindow(appProcess, controlName: match);
         if (args is ["--measure-button", var appName, var label]) return Acceptance.MeasureWindow(appName, label);
         if (args is ["--update-live"]) return Task.Run(Acceptance.VerifyPublicUpdate).GetAwaiter().GetResult();

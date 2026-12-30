@@ -12,14 +12,18 @@ public partial class MainWindow
     PendingSelection? pendingChoice;
     internal PendingSelection? PendingChoice => pendingChoice;
     Target? previous;
-    (nint Handle, int Pid) foregroundId;
+    ForegroundAnchor foregroundAnchor = new(0, 0, []);
+    (nint Handle, int Pid) foregroundId => (foregroundAnchor.Handle, foregroundAnchor.Pid);
     internal Target? TestBrowser { get; private set; }
     Browser? previousBrowser;
     void RememberForeground(nint handle)
     {
         if (Busy || handle == 0 || handle == hwnd) return;
         var pid = Native.Pid(handle);
-        if (pid != Environment.ProcessId && pid != 0) foregroundId = (handle, pid);
+        if (pid == Environment.ProcessId || pid == 0) return;
+        if (foregroundId == (handle, pid) && foregroundAnchor.Owners.Length == 0 && Native.GetWindow(handle, 4) == 0)
+            return;
+        foregroundAnchor = ForegroundAnchor.Capture(handle, pid);
     }
     void ResetChat(object sender, RoutedEventArgs e)
     {
@@ -122,16 +126,22 @@ public partial class MainWindow
         var key = WorkspaceApps.Canonical(name.Trim()).ToLowerInvariant();
         if (key.EndsWith(".exe")) key = key[..^4];
         var windows = Native.Windows();
-        var foreground = windows.FirstOrDefault(w => w.Handle == foregroundId.Handle && w.Pid == foregroundId.Pid);
         if (key is "current" or "last")
         {
-            var hint = key == "current" ? foreground : previous;
-            var context = WindowChoice.Match(windows, hint);
+            // Let a closing popup return focus and visibility to its owner.
+            // Only a miss incurs a second enumeration. No activation or input
+            // occurs until the original identity has been resolved.
+            var anchor = foregroundAnchor;
+            var recent = previous;
+            var closeWindow = decision?.CloseWindow == true;
+            var context = WindowChoice.Context(windows, key == "last", anchor, recent, closeWindow);
             if (context != null) return context;
-            if (foregroundId.Handle == 0 && key == "current" && WindowChoice.Match(windows, previous) is { } recent)
-                return recent;
-            throw new InvalidOperationException("上下文窗口已关闭或不可用，请在指令里加上应用名。");
+            await Task.Delay(90, ct);
+            return WindowChoice.Context(Native.Windows(), key == "last", anchor, recent, closeWindow) ??
+                throw new InvalidOperationException(UiLang.Pick("暂时无法定位原窗口，未切换到其他窗口。",
+                    "Could not locate the original window. No other window was selected."));
         }
+        var foreground = foregroundAnchor.Match(windows);
         if (existingOnly)
         {
             var names = AppCatalog.ProductNames(goal, decision ?? new("operate", name)).Append(key)

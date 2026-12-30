@@ -122,7 +122,7 @@ internal sealed partial class Agent(IPlanner planner, Action<string> status, boo
         return !Sensitive.IsMatch(description);
     }
     static async Task<T> Read<T>(Func<T> task, CancellationToken ct) => await Task.Run(task, ct).WaitAsync(TimeSpan.FromSeconds(5), ct);
-    internal static async Task SendText(Target target, ControlRef item, string text, CancellationToken ct,
+    internal static async Task SendText(Target target, ControlRef? item, string text, CancellationToken ct,
         Action<int>? sent = null, EditorSession? editor = null)
     {
         string value = Normalize(text);
@@ -153,6 +153,8 @@ internal sealed partial class Agent(IPlanner planner, Action<string> status, boo
         bool field = c.Role is "Edit" or "ComboBox" || checkPage != null;
         var before = field ? (await InspectEditor(t, c, checkPage, ct)).Value
             : await Read(() => Desktop.ReadText(c), ct);
+        if (s.Chat == "compose" && !string.IsNullOrEmpty(before?.TrimEnd('\r', '\n', '\u200b')))
+            throw new InvalidOperationException(UiLang.Pick("消息输入区已有草稿，未混入新内容。", "The composer already has a draft. No text added."));
         bool replaceBody = !replaceQuery && s.Purpose == "replace";
         bool paste = checkPage != null && !replaceQuery &&
             (c.KeyboardOnly || replaceBody || s.Purpose == "insert" || s.Text.IndexOfAny(['\n', '\t']) >= 0);
@@ -388,6 +390,13 @@ internal sealed partial class Agent(IPlanner planner, Action<string> status, boo
         }
         if (s.Button != null && !string.IsNullOrEmpty(button) && s.Button.Name != button)
             throw new TargetUnavailableException("目标按钮上方存在其他控件，未点击。");
+        if (s is { Chat: "send", Purpose: "submit" } && !string.IsNullOrWhiteSpace(button) && !DirectMessage.IsSendLabel(button))
+            throw new TargetUnavailableException(UiLang.Pick("落点不在发送按钮上，未点击。", "Not over the Send button. No click."));
+        if (BodyClick(s) && !string.IsNullOrWhiteSpace(button))
+            throw new TargetUnavailableException(UiLang.Pick("输入区落点是按钮，正在重新定位。", "The composer target is a button. Relocating."));
+        if (s is { Op: "point", Chat: "send", Purpose: not "submit" } && DirectMessage.Parse(goal) is { } picker &&
+            !picker.CanPick(s, s.Button?.Name ?? button ?? label))
+            throw new TargetUnavailableException(UiLang.Pick("内容类别不符，正在重新定位。", "Wrong media category. Relocating."));
         if (s.Op is "click" or "point" or "key" && DirectMessage.Parse(goal) is { } message &&
             !WithinMessage(message, s, s.Button?.Name ?? button ?? label))
             throw new InvalidOperationException("该动作与本次消息指令不符，未执行。");
@@ -477,7 +486,9 @@ internal sealed partial class Agent(IPlanner planner, Action<string> status, boo
         Count++;
         Progress = "";
         history.Add(msg + (control?.Function is { } hint ? $"（{hint}）" : "") +
-            (s.Op == "type" ? " 已输入：" + s.Text : ""));
+            (s.Op == "type" ? " 已输入：" + s.Text : "") +
+            (replaceQuery && !search && string.IsNullOrEmpty(s.Chat)
+                ? " 只填入了搜索框，尚未按 Enter。若需要查询且仍无结果，请在焦点未变时按一次 Enter，不要重填、反复等待或重新打开入口。" : ""));
         Dispatched.Add(history[^1]);
         return button;
     }
@@ -584,6 +595,7 @@ internal sealed partial class Agent(IPlanner planner, Action<string> status, boo
         if (opened != null)
             history.Add($"已定位并激活目标应用「{opened.Name}」，来源「{opened.Source}」，对应当前进程 {target.Process}。可用控件已出现时直接继续，仅有明确加载迹象时等待，不要重复打开或切回启动器。");
         var message = DirectMessage.Parse(goal);
+        Snapshot? conversation = null;
         bool detail = false;
         var pointer = new PointerWindow { Avoid = Avoid };
         var first = target;
@@ -608,12 +620,24 @@ internal sealed partial class Agent(IPlanner planner, Action<string> status, boo
         Interaction? pendingInteraction = null;
         var trials = new InputTrials();
         HashSet<(nint Window, string Role, string Name, string? Owner, Box Area)> activated = [];
+        // Animated counters and a changed label defeat a full-frame equality
+        // check. Remember each start/stop transition across intervening steps.
+        HashSet<(nint Window, string? Owner, string Key, string Label)> transitions = [];
+        bool redirectedTransition = false;
         MadeProgress();
         bool starting = browser == null && (opened is { Source: not "运行中" } || JustStarted(target));
         long startupUntil = starting ? Environment.TickCount64 + 10000 : 0;
         long retryAfter = 0;
         try
         {
+            if (planner is DeepSeek sender && sender.TakePendingSend(goal) is { } draft)
+            {
+                if (target.Handle != draft.Window.Handle || target.Pid != draft.Window.Pid)
+                    throw new InvalidOperationException(UiLang.Pick("原草稿窗口已变化，未发送。", "The original draft window changed. Nothing sent."));
+                ActiveTarget = target;
+                await VerifyMessage(draft.Goal, draft.Request, target, browser, pointer, null, draft.Content, ct);
+                return;
+            }
             if (TurnBased && stages == null && planner is DeepSeek player && message == null &&
                 !IsSensitive(goal) && !CloseWindow && !NewDocument && Image == null && tabClose == null)
             {
@@ -946,14 +970,7 @@ internal sealed partial class Agent(IPlanner planner, Action<string> status, boo
                             throw new InvalidPlanException();
                         if (step.Chat != "navigate" && !message.Matches(step))
                             throw new InvalidOperationException($"当前会话与收件人「{message.To}」不一致或无法核实，未发送。");
-                        if (step.Op == "key" && step.Chat != "send")
-                            throw new InvalidPlanException();
-                        if (step.Op == "type" && step.Chat == "navigate" && !step.Text.Equals(message.To, StringComparison.OrdinalIgnoreCase))
-                            throw new InvalidOperationException("搜索词与收件人不符，未输入。");
-                        if (step.Chat == "send" && step.Op is not ("click" or "point") &&
-                            !(step.Op == "key" && step.Key.Equals("enter", StringComparison.OrdinalIgnoreCase)))
-                            throw new InvalidPlanException();
-                        plan = plan with { Finish = step.Chat == "send" };
+                        plan = plan with { Actions = [PrepareMessage(message, step, view)], Finish = false };
                     }
                 }
                 catch (InvalidPlanException) when (!repairing)
@@ -961,7 +978,7 @@ internal sealed partial class Agent(IPlanner planner, Action<string> status, boo
                     repairing = true;
                     needImage = failed.Count > 0 || view.Image != null;
                     history.Add(message == null ? "上一轮动作或参数不受支持，整轮都未执行。请改用规定的控件、按键或请求看图，禁止重复已经完成的步骤。" :
-                        "本轮未执行。每轮只给一个动作，填写 chat=navigate、compose 或 send，后两种要填实际会话名 recipient。");
+                        "本轮未执行。填写 chat 和实际会话名 recipient。表情包要先切换到贴纸图片分类，不选普通 emoji。选择媒体时 chat=send 且 purpose=sticker 或 emoji。文本只需 compose 填写，后续会核对草稿并发送。");
                     status(UiLang.Pick("正在调整操作方式", "Adjusting approach"));
                     continue;
                 }
@@ -1153,6 +1170,19 @@ internal sealed partial class Agent(IPlanner planner, Action<string> status, boo
                     var alreadyClosed = Closures.Used;
                     var priorCount = Count;
                     var priorWrites = writesStarted;
+                    bool transition = action.Op == "click" && item != null &&
+                        (PairedControl.CanStart(item) || PairedControl.IsStop(item));
+                    var transitionKey = (target.Handle, item?.Owner, item?.ProviderId is { Length: > 0 } provider
+                        ? provider : item?.Rect.Center.ToString() ?? "", item?.Name ?? "");
+                    if (transition && transitions.Contains(transitionKey))
+                    {
+                        if (redirectedTransition)
+                            throw new InvalidOperationException(UiLang.Pick("已执行过该状态切换，未再次触发。", "This transition already ran. No repeat click."));
+                        redirectedTransition = true;
+                        history.Add("同一控件的这一状态切换已经派发，不可再次启动或停止。核实当前状态，继续其他尚未完成的目标。");
+                        expectChange = true;
+                        break;
+                    }
                     try
                     {
                         bool verifyPoint = allowReaim && PointAttempts.Eligible(action);
@@ -1167,6 +1197,7 @@ internal sealed partial class Agent(IPlanner planner, Action<string> status, boo
                         if (webWork != null && browser != null && WebWork.IsSubmission(action, view))
                             webWork.BeforeSubmit = await Read(() => browser.VisibleLabels(target, view, ct), ct);
                         var button = await Dispatch(target, goal, browser, view, action, history, pointer, attempts, ct);
+                        if (transition) transitions.Add(transitionKey);
                         if (action.Op == "click" && item?.State is "Expanded" or "Collapsed")
                         {
                             history.Add(item.State == "Collapsed"
@@ -1207,15 +1238,29 @@ internal sealed partial class Agent(IPlanner planner, Action<string> status, boo
                         requestedCorrection = false;
                         deferredImage = 0;
                         Controls.Reconsider(target);
-                        if (message != null && action.Chat == "send")
-                        {
-                            Outcome = UiLang.Pick("已执行一次发送操作，请在会话中核实送达情况。", "Sent once. Check delivery in the conversation.");
-                            return;
-                        }
                         if (message != null && action.Chat == "compose")
                             history.Add("上一步识别到的会话标题：" + message.To);
                         var recipient = action.Chat == "compose" ? message?.To : null;
-                        if (follow && await popups.AfterClick(target, ct, recipient) is { } nextWindow)
+                        var nextWindow = follow ? await popups.AfterClick(target, ct, recipient) : null;
+                        if (message != null)
+                        {
+                            if (action.Chat == "navigate") conversation = null;
+                            else if (!view.InPopup) conversation ??= view;
+                            if (action.Chat == "send" || action.Chat == "compose" && action.Op == "type" || BodyClick(action))
+                            {
+                                if (nextWindow != null) target = ActiveTarget = nextWindow;
+                                Switching = false;
+                                if (BodyClick(action))
+                                {
+                                    if (nextWindow != null) throw new InvalidOperationException("输入区所在窗口已改变，未输入。");
+                                    await WritePaintedMessage(target, action.Expected!, ct);
+                                }
+                                await VerifyMessage(goal, message, target, browser, pointer, conversation ?? view,
+                                    action.Op == "type" ? action.Text : BodyClick(action) ? action.Expected : null, ct);
+                                return;
+                            }
+                        }
+                        if (nextWindow != null)
                         {
                             target = ActiveTarget = nextWindow;
                             pendingInteraction = null;

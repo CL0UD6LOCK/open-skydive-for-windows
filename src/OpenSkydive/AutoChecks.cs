@@ -14,7 +14,7 @@ internal static partial class Acceptance
     // Read-only foreground timing. No screenshots or network calls. Output
     // only durations, counts and the provider choice, never window contents.
     sealed class StopBeforeAction : Exception;
-    internal static int MeasureWindow(string process, string? buttonName = null, string? controlName = null)
+    internal static int MeasureWindow(string process, string? buttonName = null, string? controlName = null, string? pairName = null)
     {
         var output = "window-times.txt";
         File.WriteAllText(output, "");
@@ -31,9 +31,18 @@ internal static partial class Acceptance
             t.Guard(ct);
             var reader = new ControlReader();
             var watch = Stopwatch.StartNew();
-            var view = reader.Observe(t, true, Log, ct).GetAwaiter().GetResult();
+            var view = reader.Observe(t, pairName == null, Log, ct).GetAwaiter().GetResult();
             var observe = watch.ElapsedMilliseconds;
             Log($"observeMs={observe} legacy={reader.UsesLegacy(t)} controls={view.Items.Count}");
+            if (pairName != null)
+            {
+                var button = view.Items.Single(c => c.Name == pairName && PairedControl.CanStart(c));
+                var pair = PairedControl.Bind(t, button, view.Items);
+                var point = ControlReader.Locate(t, button, ct).GetAwaiter().GetResult();
+                if (!Hit(t.Handle, point) || pair.Running) throw new Exception("Invalid start button");
+                Log($"ok=True pairCandidates={view.Items.Count(PairedControl.CanStart)} clicks=0");
+                return 0;
+            }
             if (controlName != null)
             {
                 var item = view.Items.Single(i => i.HostedLabel != null && i.Name.Contains(controlName, StringComparison.OrdinalIgnoreCase));
@@ -118,6 +127,7 @@ internal static partial class Acceptance
             var chatImage = MockChatImage();
             var panelImage = MockChatImage(popup: true);
             var toolbarImage = MockChatImage(true);
+            var categoryImage = MockChatImage(category:true);
             var send = new Step("point", Text: "发送笑脸贴纸", Chat: "send", Recipient: "文件传输助手");
             var request = DirectMessage.Parse(MessageGoal) ?? throw new InvalidOperationException("消息解析失败");
             if (DirectMessage.Parse("打开微信，然后对着文件传输助手发第一个表情包")?.To != "文件传输助手" ||
@@ -169,6 +179,10 @@ internal static partial class Acceptance
                     VisualButton.Resolve(toolbar, icon).Button != smile)
                     throw new InvalidOperationException("模拟工具栏定位失败 " + System.Text.Json.JsonSerializer.Serialize(picker));
                 var reply = await model.Next(MessageGoal, target, new Snapshot(new Box(0, 0, 800, 500), [], chatImage), [], ct);
+                var category = await model.Next(MessageGoal, target, new Snapshot(new Box(0,0,800,500), [], categoryImage),
+                    ["已点按表情入口，尚未选择内容。"], ct);
+                if (category.Actions is not [{ Op:"point", Chat:"compose", Purpose:not ("emoji" or "sticker"), X: > 487 and < 864, Y: > 800 and < 938 }])
+                    throw new InvalidOperationException("未先切到贴纸分类 " + System.Text.Json.JsonSerializer.Serialize(category));
                 if (reply.Actions is not [{ Op: "point", Chat: "send", Recipient: "文件传输助手", X: > 50 and < 325, Y: > 460 and < 860 } step] ||
                     !Agent.WithinMessage(request, step, ""))
                     throw new InvalidOperationException("模拟会话贴纸规划失败 " + System.Text.Json.JsonSerializer.Serialize(reply));
@@ -203,8 +217,34 @@ internal static partial class Acceptance
         }
     }
 
+    static void CheckWindowContexts()
+    {
+        Target owner = new(101, 9, "host", "Draft");
+        var sibling = owner with { Handle = 102 };
+        var panel = owner with { Handle = 103, Title = "Options" };
+        var foreign = owner with { Handle = 104, Pid = 17 };
+        var anchor = new ForegroundAnchor(panel.Handle, panel.Pid, [106, owner.Handle]);
+        Target[] visible = [sibling, foreign, owner];
+        if (WindowChoice.Context([.. visible, panel], false, anchor, sibling) != panel ||
+            WindowChoice.Context(visible, false, anchor, sibling) != owner ||
+            WindowChoice.Context(visible, true, anchor, panel) != owner ||
+            WindowChoice.Context(visible, true, anchor, sibling) != sibling ||
+            WindowChoice.Context(visible, true, anchor, null) != owner ||
+            WindowChoice.Context(visible, false, new(0, 0, []), owner) != owner)
+            throw new InvalidOperationException("当前窗口、弹窗所属窗口与上次操作窗口混淆");
+        if (WindowChoice.Context([sibling, foreign], false, anchor, owner) != null ||
+            WindowChoice.Context(visible, false, anchor, owner, closeWindow: true) != null ||
+            WindowChoice.Context(visible, true, anchor, null, closeWindow: true) != null ||
+            WindowChoice.Context(visible, true, anchor, owner with { Handle = 105 }) != null ||
+            WindowChoice.Context(visible, true, anchor, panel with { Process = "changed" }) != null ||
+            WindowChoice.Context([.. visible, panel with { Pid = foreign.Pid }], false, anchor, owner) != null ||
+            WindowChoice.Context([owner with { Pid = foreign.Pid }], false, anchor, owner) != null)
+            throw new InvalidOperationException("错误接管了同名窗口、同进程其他窗口或被复用的句柄");
+    }
+
     static async Task AutoTest(MainWindow main, Process child)
     {
+        CheckWindowContexts();
         var p = new Step("point", X: 300, Y: 500);
         if (!Agent.SamePoint(p, p with { X = 305, Text = "another label" }) || Agent.SamePoint(p, p with { X = 680 }))
             throw new InvalidOperationException("视觉重复点击判定错误");
@@ -404,6 +444,9 @@ internal static partial class Acceptance
             late.Owner = root;
             if ((await transition)?.Handle != new WindowInteropHelper(late).Handle)
                 throw new InvalidOperationException("未跟随延迟就绪的弹窗");
+            var anchor = ForegroundAnchor.Capture(new WindowInteropHelper(late).Handle, t.Pid);
+            if (tracker.Root != t || anchor.Match([t]) != t)
+                throw new InvalidOperationException("弹窗覆盖了原操作窗口的上下文");
             root.Activate();
             await FocusTest(t, ct);
             tracker = new PopupTracker();

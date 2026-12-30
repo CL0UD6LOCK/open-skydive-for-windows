@@ -6,6 +6,41 @@ namespace OpenSkydive;
 // and a planner-supplied name cannot grant permission to send.
 internal sealed record DirectMessage(string To, string Content)
 {
+    // The category is part of the user's request, not a property of the
+    // picker button (many apps put stickers and emoji behind the same icon).
+    public string Kind => Content.StartsWith('“') || Content.StartsWith('"') || Content.StartsWith('「') ? "text" :
+        Regex.IsMatch(Content, @"表情包|贴纸|貼圖|\bstickers?\b", RegexOptions.IgnoreCase) ? "sticker" :
+        Regex.IsMatch(Content, @"表情|\bemojis?\b|\bemoticons?\b", RegexOptions.IgnoreCase) ? "emoji" : "text";
+
+    internal static bool IsSubmitFollowup(string goal) => Regex.IsMatch(goal.Trim(),
+        @"^(?:(?:请|帮我|直接|现在)?(?:点击?|按下?)?(?:发送|发出去|发出)(?:按钮)?[啊呀吧呢]?|(?:please )?(?:(?:click|press) )?send(?: it)?(?: now)?)[!！。.]*$",
+        RegexOptions.IgnoreCase | RegexOptions.CultureInvariant);
+
+    internal string Body(string proposed, DateTimeOffset now)
+    {
+        // Resolve a clock request at composition, not at task planning time.
+        var stamp = (Content.Contains("毫秒") ? now.ToUnixTimeMilliseconds() : now.ToUnixTimeSeconds()).ToString(System.Globalization.CultureInfo.InvariantCulture);
+        if (Regex.IsMatch(Content, @"^(?:一个|个|一条)?(?:当前|现在|此刻)?的?(?:毫秒(?:级)?)?时间戳$|^(?:(?:a|the) )?(?:current )?(?:unix )?timestamp$", RegexOptions.IgnoreCase))
+            return stamp;
+        if (Regex.IsMatch(Content, @"^(?:一个|个|一条)?(?:当前|现在|此刻)的?(?:本地)?时间$|^(?:the )?current time$", RegexOptions.IgnoreCase))
+            return now.ToString("HH:mm:ss", System.Globalization.CultureInfo.InvariantCulture);
+        if (Content is ['“', .., '”'] or ['"', .., '"'] or ['「', .., '」']) proposed = Content[1..^1];
+        else proposed = proposed.Replace("{{timestamp}}", stamp).Replace("{{time}}", now.ToString("HH:mm:ss", System.Globalization.CultureInfo.InvariantCulture));
+        if (string.IsNullOrWhiteSpace(proposed) || proposed.Length > 4096 || proposed.Any(char.IsControl))
+            throw new InvalidOperationException(UiLang.Pick("消息正文必须是单行，未按回车。", "Message must be a single line. No Enter key sent."));
+        return proposed;
+    }
+
+    internal bool CanPick(Step action, string label)
+    {
+        if (Kind == "text" || action.Op is not ("click" or "point") || IsSendLabel(label) || IsSendLabel(action.Text)) return false;
+        var name = label + " " + action.Text;
+        if (Kind == "sticker" && Regex.IsMatch(name, @"emojis?|普通表情|系统表情|默认表情|表情符号|^\s*(?:[\ud83c-\ud83e][\udc00-\udfff]\s*)+$", RegexOptions.IgnoreCase))
+            return false;
+        if (action.Purpose != null) return action.Purpose == Kind;
+        return Regex.IsMatch(name, Kind == "sticker" ? @"表情包|贴纸|貼圖|\bstickers?\b" : @"表情(?!包)|\bemojis?\b", RegexOptions.IgnoreCase);
+    }
+
     // Keep quoted names literal, including words that could start a verb phrase.
     const string Name = """(?<to>“[^“”\r\n]{1,40}”|「[^「」\r\n]{1,40}」|"[^"\r\n]{1,40}"|[^“”「」"，,。！!？?、：:\r\n]{1,40}?)""";
     const string SendVerb = @"\s*(?:(?:[，,]\s*)?(?:随便|随机|随意|任意)地?\s*)?(?:发送|发|传送)";
@@ -30,7 +65,7 @@ internal sealed record DirectMessage(string To, string Content)
     }
 
     internal bool Matches(Step step) => To.Equals(step.Recipient?.Trim(), StringComparison.OrdinalIgnoreCase);
-    internal static bool IsSendLabel(string label) =>
+    internal static bool IsSendLabel(string? label) => label != null &&
         Regex.IsMatch(label.Trim(), @"^(发送|发出|send)(\s*[(（].{1,18}[)）])?$", RegexOptions.IgnoreCase);
 
     internal bool Allows(Step step, string label)

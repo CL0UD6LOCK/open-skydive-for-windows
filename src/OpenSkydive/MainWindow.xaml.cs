@@ -273,6 +273,7 @@ public partial class MainWindow : Window
         var selected = command == null ? null : fixtureTarget;
         var tabClose = TabCloseRequest.Parse(goal);
         TaskStage[]? stages = null;
+        WorkPhase[]? workflow = null;
         var web = selected == null && tabClose == null && !TabCloseRequest.MentionsTabClosure(goal) ? Destination.FromGoal(goal) : null;
         Browser? browser = null;
         var api = CurrentApi();
@@ -286,9 +287,13 @@ public partial class MainWindow : Window
         {
             turns.Clear();
             revisions.Clear();
+            pausedWorkflow = null;
             pendingChoice = null;
+            previous = null;
+            previousBrowser = null;
         }
         lastEndpoint = api.BaseUrl;
+        var resume = WorkflowPause.Continue(goal) ? pausedWorkflow : null;
         if (goal.Length == 0) { Inform(UiLang.Pick("请输入要执行的任务。", "Enter a task first."), true); return; }
         if (!Native.RegisterHotKey(hwnd, 102, 0x4000, 27))
         {
@@ -323,15 +328,34 @@ public partial class MainWindow : Window
                 return await Resolve(change.Text, goal, ct, decision);
             return await Resolve(WorkspaceApps.Requested(change.Text, goal), goal, ct);
         }
+        var previousTurn = turns.LastOrDefault();
+        List<AppOption> phaseOptions = [];
+        async Task<Target> LocatePhase(WorkPhase phase, CancellationToken ct)
+        {
+            var request = phase.TargetDecision;
+            if (request.App is not ("current" or "last"))
+            {
+                var windows = Native.Windows();
+                var names = AppCatalog.ProductNames(phase.Text, request);
+                var existing = await Task.Run(() => AppCatalog.RunningProducts(windows, names, ct), ct);
+                if (existing.Count != 0)
+                    return WindowChoice.Choose(existing, phase.Text, foregroundAnchor.Match(windows), previous, phase.Op == "open")
+                        ?? throw new InvalidOperationException(UiLang.Pick("有多个同名窗口，无法确定操作目标。", "Multiple matching windows. Could not identify the target."));
+                if (AppCatalog.Select(phaseOptions, request) is { } match)
+                    return await match.Open(ct);
+            }
+            return await Resolve(request.App, phase.Text, ct, request, resolver: model);
+        }
         var agent = new Agent(testPlanner ?? model, Status, vision, Switch)
             { Avoid = Avoid, Reveal = RevealPanel, SystemMouse = UseSystemMouse.IsChecked == true,
-              SystemDragOnly = UseSystemDrag.IsChecked == true, Closures = closures,
+              SystemDragOnly = UseSystemDrag.IsChecked == true, Closures = resume?.Closures ?? closures,
               RenewTimeout = () => cts.CancelAfter(TimeSpan.FromSeconds(120)) };
         var monitor = new DispatcherTimer { Interval = TimeSpan.FromMilliseconds(50) };
         monitor.Tick += (_, _) =>
         {
             if (continuousTarget != 0 && !hiddenDuringControl) CheckPanelOverlap();
-            if (!agent.ExpectedFocusChange && !cts.IsCancellationRequested && (agent.ActiveTarget ?? target)?.Active == false)
+            var owner = agent.FocusOwner;
+            if (!owner.ExpectedFocusChange && !cts.IsCancellationRequested && (owner.ActiveTarget ?? target)?.Active == false)
             {
                 if (live && Native.GetForegroundWindow() == hwnd) PauseForEdit();
                 else { interrupted = UiLang.Pick("已停止，目标窗口失去焦点。", "Stopped. The target window lost focus."); cts.Cancel(); }
@@ -341,7 +365,6 @@ public partial class MainWindow : Window
         Tools.Visibility = Visibility.Collapsed;
         Running(true);
         Message(goal, true);
-        if (live) SetConversation(false);
         try
         {
             bool automatic = target == null;
@@ -394,12 +417,24 @@ public partial class MainWindow : Window
                 openOnly = web.OpenOnly;
                 if (address != null) browser = new Browser(address);
             }
+            else if (automatic && resume != null)
+            {
+                if (resume.Uncertain) throw new InvalidOperationException(UiLang.Pick(
+                    "暂停前的动作可能已生效，请指定下一步，未重放。", "An action may have taken effect. Specify the next step to avoid replay.") +
+                    (resume.Sessions.Count > 0 ? UiLang.Pick(" 先前启动的操作可能仍在运行。", " An earlier activity may still be running.") : ""));
+                workflow = resume.Phases;
+                target = resume.Foreground;
+            }
             else if (automatic)
             {
                 Inform(UiLang.Pick("正在思考…", "Thinking…"));
                 PackagedApps.Warm();
-                var options = await Task.Run(() => AppCatalog.Discover(goal, cts.Token), cts.Token);
-                var decision = await model.Decide(goal, cts.Token, options);
+                var draft = model.PendingSend(goal);
+                if (draft == null && DirectMessage.IsSubmitFollowup(goal) && previousTurn != null &&
+                    DirectMessage.Parse(previousTurn.User) != null)
+                    throw new InvalidOperationException(UiLang.Pick("上一轮没有可核实的未发草稿，未重复发送。", "No verified unsent draft from the previous request. Nothing sent."));
+                var options = draft == null ? await Task.Run(() => AppCatalog.Discover(goal, cts.Token), cts.Token) : [];
+                var decision = draft == null ? await model.Decide(goal, cts.Token, options) : new Decision("operate", "last");
                 cts.Token.ThrowIfCancellationRequested();
                 agent.VisualFirst = decision.Mode == "operate" && decision.Visual;
                 agent.TrackMotion = decision.Mode == "operate" && decision.TrackMotion;
@@ -457,7 +492,17 @@ public partial class MainWindow : Window
                         agent.PriorWindows = Native.Windows().Select(w => w.Handle).ToHashSet();
                     decision = decision with { Mode = "operate", Stages = null };
                 }
-                if (stages == null && (decision.Mode == "browserSteps" || decision.Stages is { Length: > 0 } || TaskStage.NeedsSequence(goal)))
+                if (draft != null)
+                {
+                    target = draft.Window;
+                }
+                else if (decision.Mode == "workflow")
+                {
+                    phaseOptions = options;
+                    workflow = WorkPhase.Bind(goal, decision.Workflow);
+                    target = await LocatePhase(workflow[0], cts.Token);
+                }
+                else if (stages == null && (decision.Mode == "browserSteps" || decision.Stages is { Length: > 0 } || TaskStage.NeedsSequence(goal)))
                 {
                     stages = TaskStage.Validate(goal, decision);
                     target = new TabCloseRequest(TabCloseRequest.BrowserProcess(decision.App), null).Resolve(foregroundId);
@@ -528,17 +573,18 @@ public partial class MainWindow : Window
             if (!live) Hide();
             else BeginPanelControl(agent.TurnBased || agent.TrackMotion ? target.Handle : 0);
             monitor.Start();
-            if (!agent.TrackMotion && stages == null && tabClose == null && browser == null && target.Handle == previous?.Handle && target.Pid == previous.Pid)
+            if (workflow == null && !agent.TrackMotion && stages == null && tabClose == null && browser == null && target.Handle == previous?.Handle && target.Pid == previous.Pid)
                 browser = previousBrowser;
             if (browser != null) await browser.WaitReady(target, cts.Token);
             var currentBrowserHandle = target.Handle;
-            if (!openOnly) await agent.Run(target, goal, cts.Token, browser, opened, tabClose, stages);
+            if (workflow != null) await agent.RunWorkflow(target, resume?.Goal ?? goal, workflow, LocatePhase, cts.Token, resume);
+            else if (!openOnly) await agent.Run(target, goal, cts.Token, browser, opened, tabClose, stages);
             monitor.Stop();
             target = agent.ActiveTarget ?? target;
             var report = UiLang.Pick($"已执行 {agent.Count} 步   ·   {watch.Elapsed.TotalSeconds:0.0} 秒", $"Actions taken: {agent.Count}   ·   {watch.Elapsed.TotalSeconds:0.0} s");
             if (agent.VisualRounds > 0) report += UiLang.Pick($"   ·   看图 {agent.VisualRounds} 次", $"   ·   Visual checks: {agent.VisualRounds}");
-            previous = target;
-            previousBrowser = target.Handle == currentBrowserHandle ? browser : null;
+            previous = agent.ContextTarget ?? target;
+            previousBrowser = previous.Handle == currentBrowserHandle ? browser : null;
             var summary = openOnly ? UiLang.Pick("已打开 ", "Opened ") + (web?.Address?.Host ?? target.AppLabel) : agent.Outcome ?? agent.CalculationReport ?? UiLang.Pick("已操作 ", "Used ") + target.AppLabel;
             if (agent.Outcome == null && agent.CalculationReport != null && target.Process.Equals("Notepad", StringComparison.OrdinalIgnoreCase) && agent.DidWrite)
                 summary += UiLang.Pick("\n已写入记事本", "\nWritten to Notepad");
@@ -569,6 +615,7 @@ public partial class MainWindow : Window
                     UiLang.Pick($"读取窗口控件失败（0x{e.HResult:X8}），任务未完成。", $"Control read failed (0x{e.HResult:X8}). Task incomplete."),
                 _ => UiLang.Diagnostic(ex.Message)
             };
+            reason += agent.PendingActivity;
             var progress = tableTask ? (target == null ? "" : UiLang.Pick("（已新建工作簿，未自动保存，请检查表内内容。）", " Check the new unsaved workbook."))
                 : browser != null && target != null
                 ? UiLang.Pick($"（已打开浏览器，已执行 {agent.Count} 步页面操作）", $" Browser opened. Page actions: {agent.Count}.")
@@ -588,14 +635,30 @@ public partial class MainWindow : Window
             hud.Close(); activeHud = null; run = null;
             // ForegroundTracker ignores events during an operation. Carry the
             // actual final foreground into the next "current window" request.
-            if (live && (agent.ActiveTarget ?? target) is { Active: true } current)
-                RememberForeground(current.Handle);
+            var context = agent.ContextTarget ?? target;
+            if (!finished && !editing && agent.Count > 0 && context != null)
+            {
+                // Keep the last window that was actually acted on, even if
+                // a later observation failed before a reply was produced.
+                previous = context;
+                previousBrowser = context.Handle == target?.Handle && context.Pid == target.Pid ? browser : null;
+            }
+            if (live)
+            {
+                if (agent.ActiveTarget is { Active: true } active) RememberForeground(active.Handle);
+                else if (context != null && (context.Active ||
+                    agent.Count > 0 && Native.GetForegroundWindow() == hwnd && Native.Pid(context.Handle) == context.Pid))
+                    RememberForeground(context.Handle);
+            }
             if (editing && !finished) SaveRevision(goal, agent, target, browser);
             else
             {
                 revisions.Clear();
+                pausedWorkflow = null;
                 if (Listening) EndVoice();
             }
+            if (!ReferenceEquals(previousTurn, turns.LastOrDefault()))
+                model.RememberDraft(agent.LastWorker ?? agent, turns.LastOrDefault());
             Running(false);
             if (CaptureThumb.Source != null)
             {
