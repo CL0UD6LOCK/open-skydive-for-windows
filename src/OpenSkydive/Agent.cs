@@ -41,9 +41,17 @@ internal sealed partial class Agent(IPlanner planner, Action<string> status, boo
     public string? CalculationReport { get; private set; }
     public string Progress { get; private set; } = "";
     int writesStarted;
+    bool verifiedWrite;
+    WebWork? webWork;
     readonly Dictionary<string, string> written = [];
     static string Identity(ControlRef c) => string.Join(".", c.Element.GetRuntimeId());
     static string Normalize(string text) => text.Replace("\r\n", "\n").Replace('\r', '\n');
+    internal static bool MatchesTemplate(string? before, string? expected)
+    {
+        if (string.IsNullOrWhiteSpace(expected) || string.IsNullOrWhiteSpace(before)) return false;
+        static IEnumerable<string> Lines(string text) => Normalize(text).Split('\n').Select(line => line.TrimEnd());
+        return Lines(before).SequenceEqual(Lines(expected));
+    }
     internal static string Remainder(string previous, string next)
     {
         if (previous.Length == 0) return next;
@@ -87,8 +95,8 @@ internal sealed partial class Agent(IPlanner planner, Action<string> status, boo
                     s.Text is { Length: > 0 and <= 200 } && !s.Text.Any(char.IsControl):
                     break;
                 case "point" when screen.Image != null && plan.Actions.Length == 1 && s.X is >= 0 and <= 1000 && s.Y is >= 0 and <= 1000 && s.Text is { Length: <= 100 } && !s.Text.Any(char.IsControl): break;
-                case "type" when screen.Get(s.Id).Editable && s.Text is { Length: > 0 and <= 1500 } &&
-                    !s.Text.Any(c => char.IsControl(c) && c != '\n' && c != '\r'):
+                case "type" when screen.Get(s.Id).Editable && s.Text is { Length: > 0 and <= 4096 } &&
+                    !s.Text.Any(c => char.IsControl(c) && c != '\n' && c != '\r' && !(c == '\t' && screen.Page != null)):
                     break;
                 case "key" when s.Key != null && Keys.ContainsKey(s.Key) &&
                     (!MenuKey(s) || !plan.Finish && plan.Actions.Length == 1 && screen.Page == null &&
@@ -134,13 +142,21 @@ internal sealed partial class Agent(IPlanner planner, Action<string> status, boo
             await Task.Delay(18, ct);
         }
     }
-    async Task<ControlRef> Write(Target t, ControlRef c, Step s, string id, bool replaceQuery, CancellationToken ct, Action? checkPage)
+    async Task<ControlRef> Write(Target t, ControlRef c, Step s, string id, bool replaceQuery, CancellationToken ct,
+        Action? checkPage, PointerWindow pointer)
     {
+        verifiedWrite = false;
         // Preserve document-specific line endings. Text fields and embedded
         // editors use the same probe regardless of the host application.
         bool field = c.Role is "Edit" or "ComboBox" || checkPage != null;
         var before = field ? (await InspectEditor(t, c, checkPage, ct)).Value
             : await Read(() => Desktop.ReadText(c), ct);
+        bool replaceBody = !replaceQuery && s.Purpose == "replace";
+        bool paste = checkPage != null && !replaceQuery &&
+            (c.KeyboardOnly || replaceBody || s.Purpose == "insert" || s.Text.IndexOfAny(['\n', '\t']) >= 0);
+        if (replaceBody && (!paste || webWork?.CanReplace != true || s.Append ||
+            !MatchesTemplate(before, s.Expected)))
+            throw new TargetUnavailableException(UiLang.Pick("原文与模板不符，未覆盖。请重新观察并定位插入位置。", "Template changed. Locate an insertion point instead."));
         if (newBody != null && (id != newBody || !DidWrite && before != ""))
             throw new InvalidOperationException("新文档或正文内容已变化，未写入。");
         if (replaceQuery && before == s.Text)
@@ -152,9 +168,9 @@ internal sealed partial class Agent(IPlanner planner, Action<string> status, boo
         }
         if (replaceQuery && before == null)
             throw new InvalidOperationException("无法读取搜索框内容，未改动原文。");
-        if (replaceQuery && before is { Length: > 0 })
+        if ((replaceBody || replaceQuery) && before is { Length: > 0 })
         {
-            if (!c.SearchField && c.Role != "Edit")
+            if (!replaceBody && !c.SearchField && c.Role != "Edit")
                 throw new InvalidOperationException("无法核实搜索框，已保留原有内容。");
             await Read(() => Desktop.CheckKeyboard(t, c, ct), ct);
             t.Guard(ct);
@@ -174,12 +190,34 @@ internal sealed partial class Agent(IPlanner planner, Action<string> status, boo
         }
         // A remount is recoverable only when the entire resulting prefix can
         // be proven. Preserve unknown selections and unreadable documents.
-        var editor = before != null
+        var editor = !paste && before != null
             ? await Read(() => new EditorSession(t, c, replaceQuery ? "" : before, checkPage, ct), ct)
             : null;
-        writesStarted++;
-        await SendText(t, c, s.Text, ct, i => Progress = UiLang.Pick(
-            $" 已派发 {i}/{s.Text.Length} 个字符，请检查输入框。", $" Sent {i}/{s.Text.Length} characters. Check the field."), editor);
+        if (paste)
+        {
+            var owner = new System.Windows.Interop.WindowInteropHelper(pointer).EnsureHandle();
+            await using var clip = await TemporaryClipboard.Text(owner, s.Text, ct);
+            await Read(() =>
+            {
+                checkPage!();
+                Desktop.CheckKeyboard(t, c, ct);
+                if (EditorContent.Text(c) != before || replaceBody && Desktop.SelectionIncomplete(c, before!))
+                    throw new TargetUnavailableException("正文或选区已变，未粘贴。请重新观察。");
+                return true;
+            }, ct);
+            clip.Check();
+            t.Guard(ct);
+            writesStarted++;
+            Progress = UiLang.Pick(" 已尝试粘贴正文，未重复操作。", " Paste attempted once.");
+            PasteShortcut();
+            await Task.Delay(230, CancellationToken.None);
+        }
+        else
+        {
+            writesStarted++;
+            await SendText(t, c, s.Text, ct, i => Progress = UiLang.Pick(
+                $" 已派发 {i}/{s.Text.Length} 个字符，请检查输入框。", $" Sent {i}/{s.Text.Length} characters. Check the field."), editor);
+        }
         // Wait for the editor's accessibility provider to catch up. Never send the text twice.
         for (int attempt = 0; attempt < 5; attempt++)
         {
@@ -193,13 +231,20 @@ internal sealed partial class Agent(IPlanner planner, Action<string> status, boo
             var after = await Read(() => field ? EditorContent.Text(c) : Desktop.ReadText(c), ct);
             if (after == null)
             {
-                if (!replaceQuery && newBody == null && CalculationReport == null) break;
+                if (!replaceQuery && !paste && webWork == null && newBody == null && CalculationReport == null) break;
                 if (attempt < 4) continue;
                 throw new InvalidOperationException(replaceQuery ? "无法回读搜索词，未按回车。" : "未能回读正文，未重复写入。");
             }
-            bool exact = replaceQuery || (s.Append || before == "") && before != null;
-            var expected = exact && !replaceQuery ? before + s.Text : s.Text;
-            if (exact ? after == expected : after.Contains(expected, StringComparison.Ordinal)) break;
+            bool exact = replaceBody || replaceQuery || (s.Append || before == "") && before != null;
+            var expected = exact && !replaceQuery && !replaceBody ? before + s.Text : s.Text;
+            // EditorContent.Text strips provider paragraph markers. Apply the
+            // same normalization to multiline input, never trim indentation.
+            if (paste) expected = expected.TrimEnd('\n', '\u200b');
+            if (exact ? after == expected : after != before && after.Contains(expected, StringComparison.Ordinal))
+            {
+                verifiedWrite = !replaceQuery;
+                break;
+            }
             if (attempt == 4)
             {
                 int index = 0;
@@ -268,6 +313,7 @@ internal sealed partial class Agent(IPlanner planner, Action<string> status, boo
         if (Bounds(target.Handle) != view.Bounds) throw new MovedPointException();
         bool visualTarget = s.Op == "point" || s.Id == 0 && s.Op is "rightClick" or "scroll";
         var control = s.Op == "key" || visualTarget ? null : view.Get(s.Id);
+        if (control?.KeyboardOnly == true && s.Op != "type") throw new TargetUnavailableException("该输入框已聚焦，直接使用 type。");
         var id = s.Op == "type" ? target.Handle + ":" + Identity(control!) : "";
         bool replaceQuery = search || s.Op == "type" && control!.SearchField && !s.Append;
         if (s.Op == "type")
@@ -389,7 +435,7 @@ internal sealed partial class Agent(IPlanner planner, Action<string> status, boo
             if (s.Op == "type")
             {
                 var writtenField = await Write(target, control, s, id, replaceQuery, ct,
-                    browser == null ? null : () => browser.Check(target, view, control));
+                    browser == null ? null : () => browser.Check(target, view, control), pointer);
                 if (search)
                 {
                     await Read(() =>
@@ -627,7 +673,24 @@ internal sealed partial class Agent(IPlanner planner, Action<string> status, boo
                 await InsertImage(target, prepared ?? await Read(() => Desktop.Inspect(target, ct), ct), Image, ct);
                 return;
             }
+            if ((browser != null || TabCloseRequest.BrowserWindow(target)) && planner is IWebRequirements reviewer && message == null)
+            {
+                status(UiLang.Pick("正在核对网页任务目标…", "Checking the web task…"));
+                ModelCalls++;
+                var requirements = await reviewer.Requirements(goal, ct);
+                if (requirements.Write || requirements.Submit)
+                {
+                    if (browser == null)
+                    {
+                        browser = firstBrowser = await Read(() => Browser.Attach(target, ct), ct);
+                        starting = false;
+                    }
+                    webWork = new WebWork(requirements);
+                    history.Add($"本次任务必要结果：正文写入={requirements.Write}，最终提交={requirements.Submit}。区分本次动作和页面历史状态。");
+                }
+            }
             if (browser != null) history.Add("已打开用户指定的网站，浏览器在前台。");
+            int incomplete = 0, resultChecks = 0;
             int stagnant = 0;
             var observed = new HashSet<int>();
             for (int round = 0; ; round++)
@@ -752,7 +815,7 @@ internal sealed partial class Agent(IPlanner planner, Action<string> status, boo
                         throw new InvalidOperationException(noEffect + hint);
                     if (plan.NeedVision)
                     {
-                        if (detail || browser != null || plan.Actions is { Length: > 0 })
+                        if (detail || plan.Actions is { Length: > 0 })
                             throw new InvalidOperationException("仍无法辨认目标，已停止，未重复点击。");
                         history.Add("已提供目标窗口画面。即将重新观察高清画面，禁止再请求看图，不要重复点按。看不到目标时请说明缺少哪项。");
                         status(UiLang.Pick("正在重新检查高清画面", "Checking the high-resolution view"));
@@ -795,6 +858,41 @@ internal sealed partial class Agent(IPlanner planner, Action<string> status, boo
                 }
                 else last = view;
                 target.Guard(ct);
+                if (plan.Actions == null) throw new InvalidPlanException();
+                if (webWork != null && string.IsNullOrWhiteSpace(plan.Problem))
+                {
+                    if (webWork.Submitted)
+                    {
+                        // After the irreversible action, only observe. An old
+                        // status, a second submit or an empty finish is not proof.
+                        var proof = plan.Evidence?.Trim();
+                        if (plan is { Finish: true, Actions.Length: 0 } && proof is { Length: > 0 and <= 160 } &&
+                            browser != null && webWork.NewReceipt(proof,
+                                await Read(() => browser.VisibleLabels(target, view, ct), ct)))
+                        {
+                            Outcome = UiLang.Pick("已提交一次。页面反馈为“", "Submitted once. Page feedback “") + proof + "”";
+                            Progress = "";
+                            return;
+                        }
+                        if (++resultChecks > 3)
+                            throw new InvalidOperationException(UiLang.Pick("已派发一次提交，未核实本次结果，未重发。", "Submitted once. Result unverified. No retry."));
+                        history.Add("尚未匹配到本次新增的结果文字。只观察变化，evidence 逐字引用单个新状态，不要翻译，不加解释。禁止再次提交。");
+                        needImage = autoVision;
+                        await Task.Delay(350 * resultChecks, ct);
+                        continue;
+                    }
+                    bool submitting = plan.Actions.Any(s => s != null && WebWork.IsSubmission(s, view));
+                    if (submitting && (!webWork.MaySubmit || plan.Actions.Length != 1) ||
+                        webWork.Pending && plan is { Actions.Length: 0, Finish: true })
+                    {
+                        if (++incomplete > 2) throw new InvalidOperationException(webWork.Missing);
+                        history.Add(webWork.Reminder);
+                        status(UiLang.Pick("正在核对未完成的步骤…", "Checking remaining steps…"));
+                        needImage = autoVision;
+                        continue;
+                    }
+                    if (webWork.Pending || submitting) plan = plan with { Finish = false };
+                }
                 if (baseline != null)
                 {
                     if (view.Image == null || target != first)
@@ -1096,7 +1194,21 @@ internal sealed partial class Agent(IPlanner planner, Action<string> status, boo
                             popups.BeforeClick(target);
                             Switching = true;
                         }
+                        if (webWork != null && browser != null && WebWork.IsSubmission(action, view))
+                            webWork.BeforeSubmit = await Read(() => browser.VisibleLabels(target, view, ct), ct);
                         var button = await Dispatch(target, goal, browser, view, action, history, pointer, attempts, ct);
+                        webWork?.Record(action, view, verifiedWrite, history);
+                        if (webWork != null)
+                        {
+                            incomplete = 0;
+                            if (webWork.Submitted)
+                            {
+                                Progress = UiLang.Pick(" 已派发一次提交，未重发。", " Submission dispatched once.");
+                                needImage = autoVision;
+                            }
+                            else if (webWork.NeedsBody && browser != null && action.Op == "click" && item?.Role == "Hyperlink")
+                                needImage = autoVision;
+                        }
                         if (!alreadyClosed && Closures.Used)
                         {
                             if (browser == null && !TabCloseRequest.BrowserWindow(target) && SavePrompt.DiscardRequested(goal))
@@ -1228,6 +1340,8 @@ internal sealed partial class Agent(IPlanner planner, Action<string> status, boo
                 }
                 if (plan.Finish && !expectChange)
                 {
+                    if (webWork is { Written: true, Submitted: false })
+                        Outcome = UiLang.Pick("已写入并核对正文。", "Editor text verified.");
                     if (lastPoint != null) Outcome = UiLang.Pick("已派发画面点击，应用是否接受该操作尚未核实。", "Clicked. App response unverified.");
                     if (browser != null && media) Outcome = view.Page?.Playing == true ? UiLang.Pick("检测到播放进度正在前进。", "Playback is advancing.") : UiLang.Pick("已操作网页，未能确认播放进度。", "Page interaction complete. Playback unverified.");
                     if (result != null && !DidWrite) throw new InvalidOperationException($"计算结果 {result} 尚未写入。");

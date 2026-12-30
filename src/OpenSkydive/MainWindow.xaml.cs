@@ -546,6 +546,8 @@ public partial class MainWindow : Window
                 JsonException => UiLang.Pick("模型返回格式不正确，请简化指令。", "Invalid model response. Check JSON support or simplify your request."),
                 System.Net.Http.HttpRequestException => UiLang.Pick("无法连接模型，请检查地址和网络。", "Cannot connect to model. Check URL and network."),
                 System.Windows.Automation.ElementNotAvailableException => UiLang.Pick("控件已改变，请重新下达指令。", "The control changed. Try again."),
+                System.Runtime.InteropServices.COMException e when string.IsNullOrWhiteSpace(e.Message) =>
+                    UiLang.Pick($"读取窗口控件失败（0x{e.HResult:X8}），任务未完成。", $"Control read failed (0x{e.HResult:X8}). Task incomplete."),
                 _ => UiLang.Diagnostic(ex.Message)
             };
             var progress = tableTask ? (target == null ? "" : UiLang.Pick("（已新建工作簿，未自动保存，请检查表内内容。）", " Check the new unsaved workbook."))

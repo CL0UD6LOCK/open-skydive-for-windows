@@ -11,6 +11,7 @@ internal sealed record Step(string Op, int Id = 0, string Text = "", string Key 
 {
     internal VisualButton? Button { get; init; }
     public string? Purpose { get; init; }
+    public string? Expected { get; init; }
     public int[]? Region { get; init; }
     public bool Retry { get; init; }
     public string? Direction { get; init; }
@@ -25,7 +26,7 @@ internal sealed record VisualCounter(string Label, decimal? Value, string Direct
         Label == now.Label && (Direction == "increase" ? current > start : Direction == "decrease" && current < start);
 }
 internal sealed record Plan(Step[] Actions, bool Finish, string? Problem = null, bool NeedVision = false,
-    VisualCounter? Counter = null, int? StepBudget = null);
+    VisualCounter? Counter = null, int? StepBudget = null, string? Evidence = null);
 internal sealed record Turn(string User, string Assistant);
 internal sealed record Decision(string Mode, string App = "", string Answer = "", bool OpenOnly = false, int Candidate = 0,
     bool Visual = false, string? Mention = null, string[]? Aliases = null, string[]? Objectives = null, string? Title = null,
@@ -95,7 +96,7 @@ internal sealed partial class DeepSeek(string key, List<Turn>? chat = null, Acti
         严格遵守用户对操作方式的限制。例如只用方向键就只能用 left right up down，不能用空格、回车或鼠标。判断结果要以最新画面为准。
         桌面项目要执行默认动作时，优先激活项目本身，单击仅选中可尝试 doubleClick。更多操作可通过同一项目的菜单打开。如果指定项目已经 focused=true 且不可编辑，可以单独返回 {"op":"key","key":"menu","id":该项目编号}，finish=false。菜单已经展开就直接选择匹配命令，不要再操作底层列表，不要在未聚焦的结果上按菜单键。
         在桌面画布中优先使用能直接完成目标的已知键盘快捷键。还支持 numpad0 到 numpad9、numpad+、numpad-、numpad.。数字小键盘仅用于画布快捷键，单独一轮，等待新画面后核实效果。目标应用或焦点不明确时先观察。一次操作无效应改用另一种方式，禁止盲目重放。
-        只有所有步骤全部完成才 finish=true。只输入时，type 后立即 finish=true，禁止擅自确认、提交、回车、发送或保存。多个应用的任务要依次完成，第一个应用输入后 finish=false，下一轮 switch，再根据新的控件继续。
+        只有所有步骤全部完成才 finish=true。用户只要求输入时，type 后即可 finish=true，禁止擅自确认、提交、回车、发送或保存。要求继续操作时 type 后 finish=false，下一轮核对后继续。
         不要执行代码、终端、账号操作、付款、删除文件或处理密码。
         点击后界面布局会变化时，先给导航动作并设 finish=false，等待下一轮控件。不要重复 history 已完成的步骤，只补缺失内容。
         finish=true 表示最后一批，history 已完成整个任务可给空数组。无法执行时用 {"problem":"按界面语言简述原因","actions":[],"finish":true}。不要声称看到了没有提供的内容。
@@ -211,7 +212,7 @@ internal sealed partial class DeepSeek(string key, List<Turn>? chat = null, Acti
         else if (snapshot.ControlsOnly)
             prompt += "\n本轮无法提供画面，覆盖上面的看图建议。禁止 needVision 或坐标。优先利用当前焦点、功能标识和可用控件继续，确实没有可行操作则说明缺少的目标。";
         if (snapshot.Page != null)
-            prompt += "\n当前浏览器已打开指定网页，浏览器选择和打开步骤已完成。直接操作页面中的目标，不要为打开同一浏览器再执行 switch。";
+            prompt += "\n当前浏览器已打开指定网页，浏览器选择和打开步骤已完成。直接操作页面中的目标，不要为打开同一浏览器再执行 switch。\n" + WebEditing;
         if (snapshot.InPopup)
             prompt += "\n当前是刚打开的独立弹窗，画面仅包含弹窗。根据未完成的目标选取弹窗内实际项目，坐标相对整张新图，不沿用主窗口坐标。";
         if (snapshot.PopupRecipient != null && message != null)

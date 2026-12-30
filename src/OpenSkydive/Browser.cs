@@ -225,6 +225,33 @@ internal sealed class Browser(Uri origin)
                 throw new InvalidOperationException("链接已变更或离开指定站点，未点击。");
         }
     }
+    // Local comparison only. Keep editor values out of the result check and
+    // never ship the surrounding text to the planner.
+    internal string[] VisibleLabels(Target target, Snapshot view, CancellationToken ct)
+    {
+        target.Guard(ct);
+        var doc = Page(target) ?? throw new ElementNotAvailableException();
+        if (!Uri.TryCreate(Url(doc), UriKind.Absolute, out var current) || current != view.Location)
+            throw new ElementNotAvailableException();
+        var labels = view.Items.Where(i => !i.Editable).Select(i => i.Name).ToList();
+        var cache = new CacheRequest();
+        cache.Add(UI.NameProperty);
+        cache.Add(UI.IsPasswordProperty);
+        cache.Add(UI.BoundingRectangleProperty);
+        using var active = cache.Activate();
+        var visible = new AndCondition(new PropertyCondition(UI.ControlTypeProperty, ControlType.Text),
+            new PropertyCondition(UI.IsOffscreenProperty, false));
+        foreach (UI node in doc.FindAll(TreeScope.Descendants, visible))
+        {
+            ct.ThrowIfCancellationRequested();
+            var c = node.Cached;
+            if (!c.IsPassword && !c.BoundingRectangle.IsEmpty && view.Bounds.Contains(Desktop.ToBox(c.BoundingRectangle).Center))
+                labels.Add(c.Name);
+        }
+        target.Guard(ct);
+        return labels.ToArray();
+    }
+
     static int? ReadClock(UI page)
     {
         int? clock = null;

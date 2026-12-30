@@ -63,7 +63,7 @@ internal static class Native
     }
     internal static void ToggleFullScreen() => Send([K(0x7A, 0, 0), K(0x7A, 0, 2)]);
     internal static void NewDocumentShortcut() => Send([K(17, 0, 0), K(78, 0, 0), K(78, 0, 2), K(17, 0, 2)]);
-    internal static void PasteImageShortcut() => Send([K(17, 0, 0), K(86, 0, 0), K(86, 0, 2), K(17, 0, 2)]);
+    internal static void PasteShortcut() => Send([K(17, 0, 0), K(86, 0, 0), K(86, 0, 2), K(17, 0, 2)]);
     internal static Box VirtualScreen()
     {
         var x = GetSystemMetrics(76);

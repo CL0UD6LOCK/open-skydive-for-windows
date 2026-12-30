@@ -17,6 +17,7 @@ internal record ControlRef(int Id, string Role, string Name, Box Rect, UI Elemen
         State is not ("On" or "Off" or "Indeterminate") && !string.IsNullOrWhiteSpace(Name) && !Agent.IsSensitive(Name);
     internal string? ProviderId { get; init; }
     internal bool SearchField { get; init; }
+    internal bool KeyboardOnly => Editable && Focused && (Rect.Width < 4 || Rect.Height < 4);
     public object Describe(Box window) => new
     {
         id = Id,
@@ -27,6 +28,7 @@ internal record ControlRef(int Id, string Role, string Name, Box Rect, UI Elemen
         canDoubleClick = CanActivate ? true : (bool?)null,
         state = State,
         searchField = SearchField ? true : (bool?)null,
+        keyboardOnly = KeyboardOnly ? true : (bool?)null,
         link = Link,
         focused = Focused,
         editable = Editable,
@@ -215,7 +217,14 @@ internal static partial class Desktop
                     var b = ToBox(c.BoundingRectangle);
                     b = new Box(Math.Max(bounds.Left, b.Left), Math.Max(bounds.Top, b.Top),
                         Math.Min(bounds.Right, b.Right), Math.Min(bounds.Bottom, b.Bottom));
-                    if (b.Width < 4 || b.Height < 4) continue;
+                    // Custom editors can expose just a caret-sized keyboard proxy.
+                    // Never treat a tiny node as a clickable target.
+                    if (b.Width < 4 || b.Height < 4)
+                    {
+                        if (page == null || c.ControlType != ControlType.Edit || !c.HasKeyboardFocus ||
+                            b.Width <= 0 || b.Height <= 0 || e.GetCachedPropertyValue(ValuePattern.IsReadOnlyProperty) is not false)
+                            continue;
+                    }
                     var role = c.ControlType.ProgrammaticName.Split('.').Last();
                     var name = Short(c.Name);
                     if (page != null && role == "Edit" && name.Length == 0) name = Short(c.HelpText);

@@ -41,6 +41,8 @@ internal static class UiLang
     // Keep the original diagnostic available in the tooltip, including native messages.
     internal static string Diagnostic(string message)
     {
+        if (string.IsNullOrWhiteSpace(message))
+            return Pick("应用没有返回错误详情，任务未完成。", "Task incomplete. The app returned no error details.");
         if (!English || !message.Any(c => c is >= '\u4e00' and <= '\u9fff')) return message;
         return message switch
         {

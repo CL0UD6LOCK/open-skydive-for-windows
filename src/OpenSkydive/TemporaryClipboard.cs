@@ -4,7 +4,7 @@ namespace OpenSkydive;
 
 // Ctrl+V is scoped to a verified editor. Keep the previous formats locally and
 // never overwrite a new copy made by the user while the paste is in progress.
-internal sealed class ImageClipboard(nint owner) : IAsyncDisposable
+internal sealed class TemporaryClipboard(nint owner) : IAsyncDisposable
 {
     [DllImport("user32.dll")] static extern bool OpenClipboard(nint h);
     [DllImport("user32.dll")] static extern bool CloseClipboard();
@@ -106,21 +106,27 @@ internal sealed class ImageClipboard(nint owner) : IAsyncDisposable
         originalBitmap = 0;
     }
 
-    internal static async Task<ImageClipboard> Place(DesktopImage image, CancellationToken ct)
+    internal static Task<TemporaryClipboard> Place(DesktopImage image, CancellationToken ct) =>
+        Place(image.Owner, Dib, image.Dib, ct);
+
+    internal static Task<TemporaryClipboard> Text(nint owner, string text, CancellationToken ct) =>
+        Place(owner, 13 /* CF_UNICODETEXT */, System.Text.Encoding.Unicode.GetBytes(text.Replace("\n", "\r\n") + "\0"), ct);
+
+    static async Task<TemporaryClipboard> Place(nint owner, uint format, byte[] bytes, CancellationToken ct)
     {
-        var clip = new ImageClipboard(image.Owner);
+        var clip = new TemporaryClipboard(owner);
         await clip.Open(ct);
         try
         {
             clip.Snapshot();
             ct.ThrowIfCancellationRequested();
-            if (!EmptyClipboard()) throw new InvalidOperationException("无法准备图片剪贴板。");
+            if (!EmptyClipboard()) throw new InvalidOperationException("无法准备临时剪贴板。");
             try
             {
                 Put(RegisterClipboardFormat("ExcludeClipboardContentFromMonitorProcessing"), [1, 0, 0, 0]);
                 Put(RegisterClipboardFormat("CanIncludeInClipboardHistory"), [0, 0, 0, 0]);
                 Put(RegisterClipboardFormat("CanUploadToCloudClipboard"), [0, 0, 0, 0]);
-                Put(Dib, image.Dib);
+                Put(format, bytes);
             }
             catch { clip.Restore(); throw; }
         }

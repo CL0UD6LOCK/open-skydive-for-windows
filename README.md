@@ -124,6 +124,8 @@ For text-only models, turn off **Use screenshots when controls are insufficient*
 
 ## Privacy and control
 
+- Multiline web edits can use the Windows clipboard for one paste. The app attempts to restore its previous contents unless another copy takes place. If a submission cannot be verified, check the page before trying again.
+
 - **Actions run in your foreground session.** They can send messages or change files without another prompt. Keep sensitive apps out of the session. Some software ignores synthetic input. Optional system mouse mode temporarily moves the main pointer.
 - The selected service can receive your instruction, recent conversation, enabled memories, window and control labels, tab titles and action history. **Automatic vision starts enabled** and can send a target-window screenshot on the first planning step. Disabling it still permits control metadata. A request to capture the desktop for a document is a separate local operation.
 - Manage long-term preferences under **… → ⚙ → Manage memory**. They are encrypted for the current Windows user and independent of the conversation. API usage and retries may incur provider charges. Long tasks can take multiple attempts.

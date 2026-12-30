@@ -128,11 +128,11 @@ internal sealed partial class Agent
             return PictureCount(body, true);
         }, ct);
         target.Guard(ct);
-        await using var clip = await ImageClipboard.Place(image, ct);
+        await using var clip = await TemporaryClipboard.Place(image, ct);
         await Read(() => Desktop.CheckKeyboard(target, body, ct), ct);
         target.Guard(ct);
         clip.Check();
-        PasteImageShortcut();
+        PasteShortcut();
         Count++;
         Dispatched.Add("已按一次 Ctrl+V 插入桌面截图");
         Progress = " 已粘贴一次，请核实正文中的图片。";
