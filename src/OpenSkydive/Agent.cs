@@ -738,6 +738,17 @@ internal sealed partial class Agent(IPlanner planner, Action<string> status, boo
         try
         {
             pointer.Begin(target);
+            if (Document is { } source)
+            {
+                if (browser != null || message != null || stages != null || tabClose != null || NewDocument || CloseWindow ||
+                    Image != null || TrackMotion || TurnBased) throw new InvalidPlanException();
+                target = first = await OpenSource(target,source,ct);
+                history.Add($"已在当前应用打开源文件「{source.Name}」并核实活动文档，原文件没有移动。只继续剩余的编辑目标，不要保存或关闭。");
+                if (source.Only) { Outcome = UiLang.Pick("已打开 ", "Opened ") + source.Name; return; }
+                starting = false;
+                needImage = autoVision;
+                MadeProgress();
+            }
             if (planner is DeepSeek sender && sender.TakePendingSend(goal) is { } draft)
             {
                 if (target.Handle != draft.Window.Handle || target.Pid != draft.Window.Pid)

@@ -28,6 +28,21 @@ internal static partial class Acceptance
                 var client = new Target(101, 1, "Studio", name);
                 var panel = new Target(102, 2, "Render", name);
                 var other = panel with { Handle = 103 };
+                Check(LauncherReady.StartupSurface("EditorSplashScreen", name) &&
+                    LauncherReady.StartupSurface("Window", "正在加载…") &&
+                    !LauncherReady.StartupSurface("Editor", "Splash.png - Example Studio"), "splash-class");
+                var stability = new LauncherReady.Stability();
+                var first = new LauncherReady.Sample(client, new Native.Box(10,10,510,350), true);
+                var main = new LauncherReady.Sample(panel, new Native.Box(0,0,1400,900), false);
+                Check(!stability.Ready(first, 0) && !stability.Ready(first, 500) &&
+                    !stability.Ready(null, 600) && !stability.Ready(main, 12000) &&
+                    !stability.Ready(main, 12100), "delayed-main");
+                var changed = main with { Bounds = new Native.Box(0,0,1000,800) };
+                Check(!stability.Ready(changed, 12500) && !stability.Ready(null, 13000) &&
+                    !stability.Ready(changed, 13200) && stability.Ready(changed, 13400), "stable-and-responsive");
+                Check(!stability.Ready(changed with { Target = other }, 14000) &&
+                    !stability.Ready(changed with { Target = other with { Pid = 3 } }, 14500), "identity-replaced");
+                Check(!stability.Ready(first, 16000) && stability.Ready(first, 17900), "frameless-workspace");
                 var system = Path.Combine(Environment.SystemDirectory, "notepad.exe");
                 Check(WorkspaceApps.DesktopPath(name, null, null) == null &&
                     WorkspaceApps.DesktopPath(name, "Studio.exe", null) == null &&
@@ -77,7 +92,7 @@ internal static partial class Acceptance
                     catch (InvalidOperationException) { selected = null; }
                     Check(selected?.Library != true, "in-app-no-launch");
                 }
-                File.WriteAllText(output, "ok=True paths=True exact=True helper=True ambiguousBlocked=True inApp=True actions=0");
+                File.WriteAllText(output, "ok=True paths=True exact=True helper=True ambiguousBlocked=True inApp=True splash=True stableMain=True rebound=True actions=0");
                 return 0;
             }
 

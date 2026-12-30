@@ -63,6 +63,7 @@ internal static class Native
         return b == info.Screen;
     }
     internal static void ToggleFullScreen() => Send([K(0x7A, 0, 0), K(0x7A, 0, 2)]);
+    internal static void OpenDocumentShortcut() => Send([K(17,0,0), K(79,0,0), K(79,0,2), K(17,0,2)]);
     internal static void NewDocumentShortcut() => Send([K(17, 0, 0), K(78, 0, 0), K(78, 0, 2), K(17, 0, 2)]);
     internal static void PasteShortcut() => Send([K(17, 0, 0), K(86, 0, 0), K(86, 0, 2), K(17, 0, 2)]);
     internal static Box VirtualScreen()

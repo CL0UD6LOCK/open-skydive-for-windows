@@ -191,7 +191,8 @@ public partial class MainWindow
             matches = windows.Where(t => t.Title.Contains(key, StringComparison.OrdinalIgnoreCase)).ToList();
         }
         if (notepad && (matches.Count == 0 || goal.Contains("新建记事本"))) return await LaunchNotepad(ct);
-        if (WindowChoice.Choose(matches, goal, foreground, previous, decision?.Mode == "open") is { } match) return match;
+        if (WindowChoice.Choose(LauncherReady.PreferWorking(matches), goal, foreground, previous, decision?.Mode == "open") is { } match)
+            return await LauncherReady.Existing(match, ct);
         if (matches.Count > 1)
             throw new InvalidOperationException("有多个同名窗口，无法确定目标。请在指令中加上文件名或页面标题。");
         var executable = WorkspaceApps.Installed(key, goal);

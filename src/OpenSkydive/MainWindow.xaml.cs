@@ -340,8 +340,8 @@ public partial class MainWindow : Window
                 var names = AppCatalog.ProductNames(phase.Text, request);
                 var existing = await Task.Run(() => AppCatalog.RunningProducts(windows, names, ct), ct);
                 if (existing.Count != 0)
-                    return WindowChoice.Choose(existing, phase.Text, foregroundAnchor.Match(windows), previous, phase.Op == "open")
-                        ?? throw new InvalidOperationException(UiLang.Pick("有多个同名窗口，无法确定操作目标。", "Multiple matching windows. Could not identify the target."));
+                    return await LauncherReady.Existing(WindowChoice.Choose(existing, phase.Text, foregroundAnchor.Match(windows), previous, phase.Op == "open")
+                        ?? throw new InvalidOperationException(UiLang.Pick("有多个同名窗口，无法确定操作目标。", "Multiple matching windows. Could not identify the target.")), ct);
                 if (await AppCatalog.ResolveOption(phase.Text, phaseOptions, request, ct) is { } match)
                     return await match.Open(ct);
             }
@@ -529,7 +529,8 @@ public partial class MainWindow : Window
                 else
                 {
                     if (decision.Mode is not ("operate" or "open")) throw new JsonException();
-                    openOnly = decision.Mode == "open";
+                    agent.Document = LocalDocument.From(goal, decision);
+                    openOnly = decision.Mode == "open" && agent.Document == null;
                     if (stages is [{ Op: "minimize" or "restore" }] || agent.CloseWindow)
                     {
                         // Window management must never launch a fresh instance.
@@ -538,7 +539,7 @@ public partial class MainWindow : Window
                     else
                     {
                         opened = await AppCatalog.ResolveOption(goal, options, decision, cts.Token);
-                        if (opened?.Library != true && await model.ResolveLibraryLaunch(goal, decision, cts.Token) is { } launch)
+                        if (agent.Document == null && opened?.Library != true && await model.ResolveLibraryLaunch(goal, decision, cts.Token) is { } launch)
                         {
                             opened = launch.Option;
                             openOnly = launch.Only;
@@ -576,7 +577,7 @@ public partial class MainWindow : Window
             agent.SharedPointer = new PointerWindow { Avoid = Avoid };
             agent.SharedPointer.Begin(target);
             monitor.Start();
-            if (workflow == null && !agent.TrackMotion && stages == null && tabClose == null && browser == null && target.Handle == previous?.Handle && target.Pid == previous.Pid)
+            if (workflow == null && agent.Document == null && !agent.TrackMotion && stages == null && tabClose == null && browser == null && target.Handle == previous?.Handle && target.Pid == previous.Pid)
                 browser = previousBrowser;
             if (browser != null) await browser.WaitReady(target, cts.Token);
             var currentBrowserHandle = target.Handle;

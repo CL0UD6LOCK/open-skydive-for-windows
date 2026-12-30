@@ -119,7 +119,7 @@ internal static class AppCatalog
             }
             catch (Exception e) when (e is ArgumentException or InvalidOperationException or System.ComponentModel.Win32Exception or IOException) { }
         }
-        return exact.Count > 0 ? exact : products;
+        return LauncherReady.PreferWorking(exact.Count > 0 ? exact : products);
     }
 
     internal static AppOption? LibraryMatch(IEnumerable<string> names, CancellationToken ct)
@@ -141,16 +141,7 @@ internal static class AppCatalog
         if (keys.Count == 0) return null;
         var running = RunningProducts(Native.Windows(), keys, ct);
         if (running.Count > 1) throw new InvalidOperationException("有多个匹配的窗口，请补充窗口标题。");
-        if (running.Count == 1)
-        {
-            var target = running[0];
-            return new(target.Process, "运行中", token =>
-            {
-                token.ThrowIfCancellationRequested();
-                return Task.FromResult(WindowChoice.Match(Native.Windows(), target)
-                    ?? throw new InvalidOperationException("原窗口已关闭，请重试。"));
-            });
-        }
+        if (running.Count == 1) return RunningOption(running[0]);
         var store = await PackagedApps.Find(keys, ct);
         if (store != null) return store;
         foreach (var name in names.Concat(keys))
@@ -160,6 +151,21 @@ internal static class AppCatalog
                 return new(name, "Windows", token => WorkspaceApps.Launch(path, token));
         }
         return null;
+    }
+
+    static AppOption RunningOption(Target window)
+    {
+        // A splash can disappear during model routing. Carry that evidence,
+        // not the stale HWND, into the post-planning window lookup.
+        bool splash = LauncherReady.Splash(window);
+        return new(window.Process, "运行中", token =>
+        {
+            token.ThrowIfCancellationRequested();
+            if (splash) return LauncherReady.Existing(window, token, wasSplash: true);
+            var current = WindowChoice.Match(Native.Windows(), window)
+                ?? throw new InvalidOperationException("原窗口已关闭，请重试。");
+            return LauncherReady.Existing(current, token);
+        });
     }
 
     internal static List<AppOption> Discover(string goal, CancellationToken ct)
@@ -182,14 +188,7 @@ internal static class AppCatalog
         foreach (var group in Native.Windows().Where(w => Mentions(goal, w.Process))
             .GroupBy(w => w.Process, StringComparer.OrdinalIgnoreCase))
         {
-            if (group.Count() != 1) continue;
-            var window = group.Single();
-            options.Add(new(window.Process, "运行中", token =>
-            {
-                token.ThrowIfCancellationRequested();
-                return Task.FromResult(WindowChoice.Match(Native.Windows(), window)
-                    ?? throw new InvalidOperationException("原窗口已关闭，请重试。"));
-            }));
+            if (LauncherReady.PreferWorking(group.ToList()) is [var window]) options.Add(RunningOption(window));
         }
         foreach (var view in new[] { RegistryView.Registry64, RegistryView.Registry32 })
         {
@@ -250,6 +249,7 @@ internal static class AppCatalog
             }
             catch (Exception ex) when (ex is ArgumentException or InvalidOperationException or System.ComponentModel.Win32Exception) { }
         }
+        matches = LauncherReady.PreferWorking(matches);
         if (matches.Count > 1) throw new InvalidOperationException("应用有多个窗口，未自动选择。");
         return matches.SingleOrDefault();
     }
@@ -257,21 +257,15 @@ internal static class AppCatalog
     static async Task<Target> Launch(string exe, uint id, string folder, string name, CancellationToken ct)
     {
         ct.ThrowIfCancellationRequested();
-        if (await Task.Run(() => InFolder(folder), ct) is { } existing) return existing;
+        Target? Find() => InFolder(folder);
+        if (await Task.Run(Find, ct) is { } existing)
+            return await LauncherReady.Existing(existing, ct, registeredLookup: Find);
         var start = new ProcessStartInfo(exe) { UseShellExecute = false, WorkingDirectory = Path.GetDirectoryName(exe)! };
         start.ArgumentList.Add("-applaunch");
         start.ArgumentList.Add(id.ToString(System.Globalization.CultureInfo.InvariantCulture));
         ApiSettings.StripKeys(start);
         ct.ThrowIfCancellationRequested();
         using var client = Process.Start(start);
-        Target? last = null;
-        for (int i = 0; i < 90; i++)
-        {
-            await Task.Delay(300, ct);
-            var current = await Task.Run(() => InFolder(folder), ct);
-            if (current != null && current.Handle == last?.Handle && current.Pid == last.Pid) return current;
-            last = current;
-        }
-        throw new InvalidOperationException($"已请求启动 {name}，未找到稳定的应用窗口。请检查启动器提示。");
+        return await LauncherReady.Wait(Find, ct);
     }
 }

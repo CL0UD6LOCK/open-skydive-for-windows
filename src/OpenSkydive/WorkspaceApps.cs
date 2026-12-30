@@ -95,11 +95,11 @@ internal static class WorkspaceApps
         if (string.IsNullOrEmpty(folder)) return (null, false);
         bool allowHelper = !string.IsNullOrWhiteSpace(publisher) && Path.GetDirectoryName(folder) != null &&
             !InstallRoots.Contains(folder, StringComparer.OrdinalIgnoreCase);
-        var matches = candidates.Where(c => c.Path.Equals(path, StringComparison.OrdinalIgnoreCase) ||
+        var matches = LauncherReady.PreferWorking(candidates.Where(c => c.Path.Equals(path, StringComparison.OrdinalIgnoreCase) ||
             allowHelper && c.Path.StartsWith(folder + "\\", StringComparison.OrdinalIgnoreCase) &&
             publisher!.Equals(c.Company, StringComparison.OrdinalIgnoreCase) && SameName(name, c.Window.Title))
-            .Select(c => c.Window).ToArray();
-        if (matches.Length <= 1) return (matches.SingleOrDefault(), false);
+            .Select(c => c.Window).ToList());
+        if (matches.Count <= 1) return (matches.SingleOrDefault(), false);
         var main = matches.Where(w => SameName(name, w.Title)).ToArray();
         return main.Length == 1 ? (main[0], false) : (null, true);
     }
@@ -128,21 +128,14 @@ internal static class WorkspaceApps
         var name = displayName ?? Path.GetFileNameWithoutExtension(path);
         var publisher = FileVersionInfo.GetVersionInfo(path).CompanyName;
         var existing = await Task.Run(() => FindWindow(path, name, publisher), ct);
-        if (existing.Match != null) return existing.Match;
+        Target? Find() => FindWindow(path, name, publisher).Match;
+        if (existing.Match != null) return await LauncherReady.Existing(existing.Match, ct, registeredLookup: Find);
         if (existing.Ambiguous) throw new InvalidOperationException("有多个匹配的窗口，请补充窗口标题。");
         ct.ThrowIfCancellationRequested();
         var info = new ProcessStartInfo(path) { UseShellExecute = false, WorkingDirectory = Path.GetDirectoryName(path)! };
         ApiSettings.StripKeys(info);
         using var process = Process.Start(info);
-        Target? previous = null;
-        for (int i = 0; i < 75; i++)
-        {
-            await Task.Delay(140, ct);
-            var current = (await Task.Run(() => FindWindow(path, name, publisher), ct)).Match;
-            if (current != null && previous?.Handle == current.Handle && previous.Pid == current.Pid) return current;
-            previous = current;
-        }
-        throw new InvalidOperationException("应用已启动，但未找到唯一的匹配窗口。");
+        return await LauncherReady.Wait(Find, ct);
     }
     public static string Requested(string name, string goal)
     {

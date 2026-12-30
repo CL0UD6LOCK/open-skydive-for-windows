@@ -121,12 +121,15 @@ internal static class PackagedApps
         ct.ThrowIfCancellationRequested();
         // A single-instance app can redirect activation to an older process.
         // Its registered identity survives a change in the launcher's PID.
-        var existing = Native.Windows().Where(t => OwnsWindow(app, t)).ToArray();
-        if (existing.Length == 1) return existing[0];
-        if (existing.FirstOrDefault(t => t.Active) is { } front) return front;
+        int pid = 0;
+        Target? Find()
+        {
+            var windows = LauncherReady.PreferWorking(Native.Windows().Where(t => t.Pid == pid || OwnsWindow(app, t)).ToList());
+            return windows.Count == 1 ? windows[0] : windows.FirstOrDefault(t => t.Active);
+        }
+        if (Find() is { } existing) return await LauncherReady.Existing(existing, ct, registeredLookup: Find);
         var activation = (IApplicationActivationManager)Activator.CreateInstance(
             Type.GetTypeFromCLSID(new Guid("45ba127d-10a8-46ea-8ab7-56ea9078943c"), true)!)!;
-        int pid;
         try
         {
             // Delegate only the caller's own foreground permission to Windows activation.
@@ -135,16 +138,6 @@ internal static class PackagedApps
         }
         catch (COMException) { throw new InvalidOperationException($"Windows 无法打开 {app.Name}，请检查安装状态。"); }
         finally { Marshal.ReleaseComObject(activation); }
-        nint previous = 0;
-        for (var attempt = 0; attempt < 80; attempt++)
-        {
-            ct.ThrowIfCancellationRequested();
-            var windows = Native.Windows().Where(t => t.Pid == pid || OwnsWindow(app, t)).ToArray();
-            var target = windows.Length == 1 ? windows[0] : windows.FirstOrDefault(t => t.Active);
-            if (target != null && target.Handle == previous && (target.Active || attempt >= 10)) return target;
-            previous = target?.Handle ?? 0;
-            await Task.Delay(125, ct);
-        }
-        throw new InvalidOperationException($"已请求打开 {app.Name}，未找到对应窗口。");
+        return await LauncherReady.Wait(Find, ct);
     }
 }

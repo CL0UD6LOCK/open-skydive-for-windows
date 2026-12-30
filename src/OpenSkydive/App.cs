@@ -10,6 +10,7 @@ internal static class App
         var app = new Application();
         UiLang.Initialize(args.Length != 0);
 #if DEVTOOLS
+        if (args is ["--portrait-live" or "--portrait-resume"]) return Acceptance.DocumentOpenCheck(app,args[0]);
         if (args is ["--handoff-live"]) return Acceptance.VerificationHandoff(app);
         if (args is ["--webgl-live" or "--webgl-system-live"]) return Acceptance.WebGL(app, args[0]);
         if (args is ["--reaction-test" or "--reaction-chrome-test"]) return Acceptance.ReactionTest(app, args[0]);
