@@ -76,6 +76,7 @@ Dictation requires a matching Windows speech pack and microphone access.
 | [OpenAI](https://platform.openai.com/api-keys) | `OPENAI_API_KEY` | `gpt-4.1-mini` · `OPENAI_MODEL` |
 | OpenAI-compatible | `OPENSKYDIVE_BASE_URL` + `OPENSKYDIVE_API_KEY` | `OPENSKYDIVE_MODEL` |
 
+- **DeepSeek** automatically adjusts reasoning for each step. Simple actions stay fast. Complex plans, unfamiliar screens and retries can take longer and use more tokens. The selected model stays the same.
 - For **manual setup**, select a provider and enter the model ID and key. For remote gateways include the HTTPS base URL without `/chat/completions`.
 - For **local models**, start [Ollama](https://ollama.com/) or [LM Studio](https://lmstudio.ai/), then select **Find local models**. Choose a JSON-capable chat model.
 - **Test connection** checks JSON and may incur charges. Vision requires `image_url`. **Save locally** encrypts credentials for your Windows account.

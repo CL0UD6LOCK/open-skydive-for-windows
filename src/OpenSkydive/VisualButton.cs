@@ -48,8 +48,9 @@ internal sealed record VisualButton(string Name, Box Rect, IAccessible? Node = n
         var matches = view.Buttons.Where(button =>
         {
             var name = Label(button.Name);
-            if (name.Length < 2 || !hint.EndsWith(name, StringComparison.OrdinalIgnoreCase)) return false;
-            if (step.Chat == "send" && !hint.Equals(name, StringComparison.OrdinalIgnoreCase)) return false;
+            if (name.Length < 2) return false;
+            if (step.Chat == "send" ? !hint.Equals(name, StringComparison.OrdinalIgnoreCase) &&
+                !DirectMessage.SameSubmitLabel(step, hint, name) : !hint.EndsWith(name, StringComparison.OrdinalIgnoreCase)) return false;
             var c = button.Rect.Center;
             var radius = Math.Clamp(3 * Math.Max(button.Rect.Width, button.Rect.Height), 48, 144);
             return double.Hypot(p.X - c.X, p.Y - c.Y) <= radius;

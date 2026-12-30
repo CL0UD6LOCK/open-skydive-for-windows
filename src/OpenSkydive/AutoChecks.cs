@@ -172,7 +172,8 @@ internal static partial class Acceptance
                 var route = await model.Decide(goal, ct);
                 if (route is not { Mode: "operate", App: "current", Visual: true }) throw new InvalidOperationException("未选择当前窗口首轮视觉 " + route);
                 var first = await model.Next(goal, target, view, [], ct);
-                if (!first.NeedVision || first.Actions is { Length: > 0 }) throw new InvalidOperationException("控件不足时模型未请求看图");
+                if (!first.NeedVision || first.Actions is { Length: > 0 })
+                    throw new InvalidOperationException("控件不足时模型未请求看图 " + System.Text.Json.JsonSerializer.Serialize(first));
                 var visual = await model.Next(goal, target, view with { Image = image }, [], ct);
                 if (visual.Actions is not [{ Op: "point", X: > 580 and < 920, Y: > 300 and < 675 }])
                     throw new InvalidOperationException("未定位蓝色区域");

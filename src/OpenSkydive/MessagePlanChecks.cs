@@ -36,6 +36,16 @@ internal static partial class Acceptance
                 if (action is not { Op:"type", Id:2, Text:"拉了", Chat:"compose" })
                     throw new Exception("Body did not resolve to one verified input");
             var painted = screen with { Items=[] };
+            var hint = box with { Role="Input", Editable=false, Name="" };
+            var edge = visual with { Text="消息输入区", X=500, Y=630, Expected="拉了" };
+            var partial = screen with { Items=[row,hint,search] };
+            Step Align(Snapshot view) => Agent.NormalizeMessagePlan(goal, request, new([edge], false), view).Actions.Single();
+            if (!hint.Rect.Contains(WindowImage.PointFor(screen.Bounds, Align(partial))) ||
+                Align(partial with { Items=[hint] }) != edge ||
+                Align(partial with { Items=[row,hint,box] }) != edge ||
+                Align(partial with { Items=[row,hint with { SearchField=true }] }) != edge ||
+                Align(partial with { Items=[row,hint,search with { Rect=new(300,300,600,326) }] }) != edge)
+                throw new Exception("Incorrect correction of a near-miss on an input field");
             var labeled = visual with { Text="Type a message", Label="Message", Expected="拉了" };
             if (Check(painted, labeled) != labeled) throw new Exception("Lost visual target metadata");
             foreach (var step in new[] { visual, visual with { Expected="" },
@@ -77,6 +87,18 @@ internal static partial class Acceptance
             var field = new ControlRef(3, "Edit", "消息输入框", new(8,365,635,453), null!, true, true);
             var partial = new ControlRef(4, "Input", "", new(8,365,635,453), null!, false, false);
             var views = new Snapshot[] { new(screen,[row,field]), new(screen,[],image), new(screen,[row,partial],image) };
+            var composer = new Box(0, 366, 650, 499);
+            int firstMisses = 0;
+            async Task VerifyRepair(Snapshot view)
+            {
+                var request = DirectMessage.Parse(goal)!;
+                var repair = await model.LocateComposer(request,
+                    view with { ReasoningRetries = 1 }, timeout.Token);
+                if (repair != null) repair = Agent.NormalizeMessagePlan(goal, request, repair, view);
+                if (repair?.Actions is not [{ Op:"point", Chat:"compose", Purpose:"body", Expected:"拉了" } corrected] ||
+                    !composer.Contains(WindowImage.PointFor(screen, corrected)))
+                    throw new Exception("Visual recovery missed the message box");
+            }
             foreach (var view in views)
             {
                 List<string> history = ["点按 文件传输助手"];
@@ -89,12 +111,14 @@ internal static partial class Acceptance
                 if (plan.Actions is not [{ Chat:"compose" } action] || !request.Matches(action) ||
                     (action.Op == "type" ? action.Text : action.Expected) != "拉了")
                     throw new Exception("Wrong body or recipient");
+                if (action.Op == "point" && !composer.Contains(WindowImage.PointFor(screen, action)))
+                {
+                    firstMisses++;
+                    VerifyRepair(view).GetAwaiter().GetResult();
+                }
             }
-            var repair = model.LocateComposer(DirectMessage.Parse(goal)!, views[1], timeout.Token).GetAwaiter().GetResult();
-            if (repair?.Actions is not [{ Op:"point", Chat:"compose", Purpose:"body", Expected:"拉了" } corrected] ||
-                !new Box(0, 366, 650, 499).Contains(WindowImage.PointFor(screen, corrected)))
-                throw new Exception("Visual recovery missed the message box");
-            File.AppendAllText(report, "ok=True desktopActions=0");
+            if (firstMisses == 0) VerifyRepair(views[1]).GetAwaiter().GetResult();
+            File.AppendAllText(report, $"ok=True desktopActions=0 initialMisses={firstMisses} correctionVerified=True");
             return 0;
         }
         catch (Exception ex) { File.AppendAllText(report, ex.ToString()); return 1; }

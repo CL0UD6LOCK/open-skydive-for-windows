@@ -42,7 +42,7 @@ internal sealed partial class DeepSeek
             selected 为 true 时，从界面反馈的 options 选一个合法终点。否则只需选一个己方对象试探点选，查看界面提示，不需要预先算出走法。
             即使某个对象被攻击，也要考虑其他己方对象能否帮它解围，例如拦截、反击。若为直接落子的任务，不要试探，返回 0。
             tone 只是格子内部的亮暗估计。index 必须是列表中的编号。
-            """, user, ct)).Value.Index;
+            """, user, ct, AdaptiveReasoning.Turn(view))).Value.Index;
     }
     internal async Task<TurnDecision> DecideTurn(string goal, Snapshot view, object progress,
         IReadOnlyList<string> events, GridLayout? previous, object feedback, CancellationToken ct)
@@ -86,6 +86,6 @@ internal sealed partial class DeepSeek
             wait 对方回合、界面变化中或正加载。只给 state 和 evidence。不要替对方行动。
             done 仅在已看到用户要求的终局或指定目标达成时给 {"state":"done","evidence":"可见的结果依据"}。中间选中、成功开局、一次移动或对方思考不能作为整局已完成依据。不得再开新局。
             blocked 没有足够证据、安全操作途径或需要其他授权时返回 state 和 evidence。
-            """, user, ct)).Value;
+            """, user, ct, AdaptiveReasoning.Turn(view))).Value;
     }
 }

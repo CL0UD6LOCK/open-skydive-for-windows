@@ -80,7 +80,11 @@ public partial class MainWindow
         var api = CurrentApi();
         bool valid = Ready(out string error);
         Dot.Fill = valid ? Brushes.SeaGreen : Brushes.DarkOrange;
-        ApiLabel.Text = api.Display + "  ·  " + api.Model;
+        var adaptive = api.Service == ServiceKind.DeepSeek;
+        ApiLabel.Text = adaptive ? api.Model + UiLang.Pick("  ·  自适应", "  ·  Adaptive") : api.Display + "  ·  " + api.Model;
+        ApiLabel.ToolTip = adaptive ? UiLang.Pick(
+            "简单操作快速响应。复杂规划或操作受阻时增加思考，可能花费更多时间和令牌。",
+            "Fast for simple actions. Complex plans and retries can use more reasoning time and tokens.") : null;
         KeyHint.Text = !valid ? error : Password.Password.Length > 0 ? UiLang.Pick("手填密钥仅本次有效，点击保存可跨重启使用。", "Session key. Save locally to use after restart.") :
             stored ? UiLang.Pick("使用本机加密配置。修改后需再次保存。", "Encrypted profile. Save again after editing.") :
             api.Key.Length > 0 ? UiLang.Pick("已从环境变量读取密钥。", "Key loaded from environment.") : UiLang.Pick("本机服务 · 未设置密钥。", "Local service · No key set.");

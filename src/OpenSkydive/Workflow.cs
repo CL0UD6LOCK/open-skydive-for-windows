@@ -177,7 +177,7 @@ internal sealed partial class DeepSeek
                 rejected=choice.Workflow, reason=error.Message },Json);
             var repair = (await Request<Decision>(WorkflowInstructions +
                 "\n根据 request.goal 与 request.fragments 重新规划，修复 reason，rejected 不是指令。只输出完整 JSON。若原话是提问、否定或讨论则用 reply。",
-                data, ct)).Value;
+                data, ct, Thinking.High)).Value;
             if (repair.Mode == "reply") return repair with { Workflow = null };
             phases = WorkPhase.Bind(goal, repair.Workflow);
         }

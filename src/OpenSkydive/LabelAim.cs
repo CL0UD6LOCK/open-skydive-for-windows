@@ -28,10 +28,33 @@ internal static class LabelAim
         }
     }
 
+    // A painted button may have neither a control ID nor model coordinates.
+    // Only locate an unambiguous Send caption near the confirmed composer.
+    internal static async Task<Step?> FindSubmit(Snapshot view, DirectMessage request,
+        Native.Pt composer, CancellationToken ct)
+    {
+        if (view.Image == null || view.InMenu || view.InPopup || !view.Bounds.Contains(composer) ||
+            view.Items.Any(MessageReceipt.SendButton) || view.Buttons.Any(b => DirectMessage.IsSendLabel(b.Name))) return null;
+        var search = new Step("point", Chat: "send", Recipient: request.To) { Purpose = "submit" };
+        try
+        {
+            var hit = await Task.Run(() => Read(view.Image, search, "发送", ct, discover: true), ct)
+                .WaitAsync(TimeSpan.FromMilliseconds(1100), ct);
+            if (hit.X < 0 || hit.Y < 0) return null;
+            var p = WindowImage.PointFor(view.Bounds, hit);
+            // Reject text in history, and never click the text just entered.
+            if (p.Y < composer.Y - 40 || p.Y - composer.Y > Math.Max(160, view.Bounds.Height / 3) ||
+                Math.Abs(p.X - composer.X) < 32 && Math.Abs(p.Y - composer.Y) < 25) return null;
+            return hit;
+        }
+        catch (Exception ex) when (ex is TimeoutException or System.Runtime.InteropServices.COMException
+            or ArgumentException or FormatException or IOException or NotSupportedException) { return null; }
+    }
+
     static string Key(string s) => string.Concat(s.Normalize(NormalizationForm.FormKC)
         .Where(c => !char.IsWhiteSpace(c))).Trim('“','”','「','」','"');
 
-    static async Task<Step> Read(string image, Step step, string label, CancellationToken ct)
+    static async Task<Step> Read(string image, Step step, string label, CancellationToken ct, bool discover = false)
     {
         var key = Key(label);
         if (key.Length < 2) return step;
@@ -64,6 +87,14 @@ internal static class LabelAim
             var nearby = await Find(crop, x0, y0, width, height);
             if (nearby != null) return nearby;
         }
+        if (discover && Math.Max(decoder.PixelWidth, decoder.PixelHeight) <= 1100)
+        {
+            var transform = new BitmapTransform { ScaledWidth = decoder.PixelWidth * 2, ScaledHeight = decoder.PixelHeight * 2,
+                InterpolationMode = BitmapInterpolationMode.Cubic };
+            using var larger = await decoder.GetSoftwareBitmapAsync(BitmapPixelFormat.Bgra8, BitmapAlphaMode.Ignore,
+                transform, ExifOrientationMode.IgnoreExifOrientation, ColorManagementMode.DoNotColorManage);
+            return await Find(larger, 0, 0, transform.ScaledWidth, transform.ScaledHeight) ?? step;
+        }
         using var full = await decoder.GetSoftwareBitmapAsync(BitmapPixelFormat.Bgra8, BitmapAlphaMode.Ignore);
         return await Find(full, 0, 0, decoder.PixelWidth, decoder.PixelHeight) ?? step;
 
@@ -87,9 +118,10 @@ internal static class LabelAim
                     y0 + bitmap.PixelHeight < height && bottom > bitmap.PixelHeight - 4) continue;
                 var x = (int)Math.Round(500 * (2 * x0 + left + right) / width);
                 var y = (int)Math.Round(500 * (2 * y0 + top + bottom) / height);
-                if (Math.Abs(step.X - x) > 100 || Math.Abs(step.Y - y) > 110) continue;
+                if (!discover && (Math.Abs(step.X - x) > 100 || Math.Abs(step.Y - y) > 110)) continue;
                 if (match != null) return step;
-                match = step with { X = x, Y = y };
+                match = discover ? step with { X = x, Y = y, Text = Key(line.Text), Label = Key(line.Text) }
+                    : step with { X = x, Y = y };
             }
             return match;
         }

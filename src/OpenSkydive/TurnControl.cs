@@ -145,6 +145,9 @@ internal sealed partial class Agent
         while (true)
         {
             var view = await Capture();
+            // Only reconsider a rejected turn proposal. Live sampling and the
+            // inner pointer loop never wait for a reasoning request.
+            if (misses > 0) view = view with { ReasoningRetries = misses };
 #if DEVTOOLS
             SteeringFrame?.Invoke(view);
 #endif

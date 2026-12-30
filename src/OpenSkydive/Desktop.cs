@@ -55,6 +55,8 @@ internal record ControlRef(int Id, string Role, string Name, Box Rect, UI Elemen
 }
 internal record Snapshot(Box Bounds, List<ControlRef> Items, string? Image = null, PageInfo? Page = null, Uri? Location = null)
 {
+    internal int ReasoningRetries { get; init; }
+    internal bool TimeCritical { get; init; }
     internal FrameWatch.Sample? LocalFrame { get; init; }
     internal object? Budget { get; init; }
     internal string? Application { get; init; }

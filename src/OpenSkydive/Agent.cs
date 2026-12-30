@@ -51,7 +51,8 @@ internal sealed partial class Agent(IPlanner planner, Action<string> status, boo
             ? known.Name : target.AppLabel;
         try
         {
-            var context = view with { Budget = budget.Context(Count), Application = app, ActiveFile = Document?.Name };
+            var context = view with { Budget = budget.Context(Count), Application = app, ActiveFile = Document?.Name,
+                TimeCritical = view.TimeCritical || TrackMotion || TurnBased };
             // A failed hit test can have several aliases in the accessibility tree.
             // Hide IDs from this one proposal only. Dispatch still uses the full
             // snapshot and the regular focus, ownership and pixel checks.
@@ -491,7 +492,8 @@ internal sealed partial class Agent(IPlanner planner, Action<string> status, boo
             // fresh real-pointer move. Keep it still until the submenu click.
             if (!followMenu) await pointer.Move(point, view.Bounds, ct);
         }
-        if (s.Button != null && !string.IsNullOrEmpty(button) && s.Button.Name != button)
+        if (s.Button != null && !string.IsNullOrEmpty(button) && s.Button.Name != button &&
+            !DirectMessage.SameSubmitLabel(s, s.Button.Name, button))
             throw new TargetUnavailableException("目标按钮上方存在其他控件，未点击。");
         if (s is { Chat: "send", Purpose: "submit" } && !string.IsNullOrWhiteSpace(button) && !DirectMessage.IsSendLabel(button))
             throw new TargetUnavailableException(UiLang.Pick("落点不在发送按钮上，未点击。", "Not over the Send button. No click."));
@@ -796,6 +798,7 @@ internal sealed partial class Agent(IPlanner planner, Action<string> status, boo
         var message = DirectMessage.Parse(goal);
         Snapshot? conversation = null;
         int composerMisses = 0;
+        int composerMissAt = -1;
         int messageRepairs = 0;
         bool locateComposer = false;
         bool preparedMedia = false;
@@ -821,6 +824,13 @@ internal sealed partial class Agent(IPlanner planner, Action<string> status, boo
         int unreadable = 0;
         bool media = Regex.IsMatch(goal, "播放|看视频|play video", RegexOptions.IgnoreCase);
         int stalls = 0;
+        int RecoveryLevel()
+        {
+            var retries = Math.Max(stalls, Math.Max(failed.Count, messageRepairs));
+            if (missingAtStep == Count) retries = Math.Max(retries, missingRetries);
+            if (composerMissAt == Count) retries = Math.Max(retries, composerMisses);
+            return repairing ? Math.Max(1, retries) : retries;
+        }
         bool timedCompleted = false;
         string? beforeGesture = null;
         List<Step> attemptedGestures = [];
@@ -1046,7 +1056,7 @@ internal sealed partial class Agent(IPlanner planner, Action<string> status, boo
                 else
                 {
                     status(UiLang.Pick($"第 {round + 1} 轮 · 模型规划下一步", $"Round {round + 1} · Planning next action"));
-                    plan = await PlanNext(goal, target, view, history, ct);
+                    plan = await PlanNext(goal, target, view with { ReasoningRetries = RecoveryLevel() }, history, ct);
                 }
                 needImage = false;
                 target.Guard(ct);
@@ -1138,6 +1148,7 @@ internal sealed partial class Agent(IPlanner planner, Action<string> status, boo
                     var visualRecovery = browser == null && message == null && !view.InMenu && !view.InPopup &&
                         failed.LastOrDefault() is { Editable: false, Menu: null } missed && !IsSensitive(missed.Name);
                     var planned = PlanNext(goal, target, view with { Baseline = baseline,
+                        ReasoningRetries = Math.Max(RecoveryLevel(), unchanged ? Math.Max(1, attemptedGestures.Count) : 0),
                         Drawing = Drawing && preparations < 4, PendingMark = pendingMark,
                         RecentStrokes = recentStrokes.Count==0 ? null : recentStrokes.Select(s=>s.Text).ToArray(),
                         LastDrag = browser==null && lastPoint is {Op:"drag"} ? lastPoint : null }, history, ct, visualRecovery,
@@ -1737,6 +1748,7 @@ internal sealed partial class Agent(IPlanner planner, Action<string> status, boo
                     }
                     catch (ComposerFocusException ex) when (message != null && writesStarted == priorWrites && ++composerMisses <= 2)
                     {
+                        composerMissAt = Count;
                         locateComposer = message.Kind == "text" && autoVision;
                         Progress = "";
                         history.Add(ex.Message + " 没有输入或发送。按新画面重新找会话的消息正文区，避开搜索框和无关编辑区。");

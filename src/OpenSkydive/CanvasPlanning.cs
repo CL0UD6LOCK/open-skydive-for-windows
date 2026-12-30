@@ -40,7 +40,7 @@ internal sealed partial class DeepSeek
         object[] user=[new {type="text",text=input},
             new {type="image_url",image_url=new {url="data:image/jpeg;base64,"+view.Image}}];
         CanvasEdit edit;
-        try { (edit,_) = await Request<CanvasEdit>(CanvasPrompt,user,ct); }
+        try { (edit,_) = await Request<CanvasEdit>(CanvasPrompt,user,ct,AdaptiveReasoning.Step(view)); }
         catch (JsonException) { return null; }
         var plan=CanvasStep(view,edit.Mark,edit.Tool,edit.StepBudget,edit.Evidence,edit.Ink);
 #if DEVTOOLS

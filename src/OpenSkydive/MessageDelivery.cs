@@ -21,6 +21,12 @@ internal sealed record MessageReceipt(string State, string Recipient, string Kin
         if (result.State == "draft" && request.Kind == "text" && result.Kind is "" or "text" &&
             composer == ComposerState.Matches && body != null)
             result = result with { Kind = "text", Draft = body, Evidence = "Verified local draft" };
+        // A verbatim visual readback is evidence even if the optional prose
+        // description is omitted. Do not fill in missing recipient or content.
+        if (result.State == "draft" && request.Kind == "text" && result.Kind == "text" &&
+            composer == ComposerState.Unavailable && body != null && result.Draft == body &&
+            string.IsNullOrWhiteSpace(result.Evidence))
+            result = result with { Evidence = "Exact visual draft readback" };
         return result;
     }
 
@@ -28,28 +34,55 @@ internal sealed record MessageReceipt(string State, string Recipient, string Kin
         request.To.Equals(Recipient?.Trim(), StringComparison.OrdinalIgnoreCase) &&
         Kind == request.Kind && !string.IsNullOrWhiteSpace(Evidence);
 
-    internal Step? Submit(DirectMessage request, Snapshot view, string? expected, bool attempted)
+    bool CanSubmit(DirectMessage request, Snapshot view, string? expected, bool attempted) =>
+        !attempted && State == "draft" && Matches(request) && !string.IsNullOrWhiteSpace(Draft) &&
+        (expected == null || Draft == expected) && !view.InMenu && !view.InPopup;
+
+    internal Step? Submit(DirectMessage request, Snapshot view, string? expected, bool attempted,
+        string? missed = null)
     {
-        if (attempted || State != "draft" || !Matches(request) || string.IsNullOrWhiteSpace(Draft) ||
-            expected != null && Draft != expected || view.InMenu || view.InPopup) return null;
-        if (SendId > 0 && view.Items.Any(c => c.Id == SendId && SendButton(c)))
-            return new Step("click", SendId.Value, Chat: "send", Recipient: request.To);
-        if (Key is "enter" or "ctrl+enter" && request.Kind == "text" && expected != null)
-            return new Step("key", Key: Key, Chat: "send", Recipient: request.To) { Purpose = "submit" };
-        if (SendId == null && view.Items.Where(SendButton).ToArray() is [var submit])
-            return new Step("click", submit.Id, Chat: "send", Recipient: request.To);
-        if (SendId == null && view.Image != null && view.Buttons.Where(b => DirectMessage.IsSendLabel(b.Name)).ToArray() is [var button])
-            return new Step("point", Text: button.Name, Chat: "send", Recipient: request.To)
+        if (!CanSubmit(request, view, expected, attempted)) return null;
+        // A model's snapshot-local ID may be stale, zero or already assigned
+        // to a different control. Resolve the current frame before using a key.
+        bool exactText = request.Kind == "text" && expected != null;
+        bool canInfer = SendId == null || exactText;
+        var controls = view.Items.Where(SendButton).ToArray();
+        var native = controls.FirstOrDefault(c => c.Id == SendId && c.Id > 0) ??
+            (canInfer && controls.Length == 1 ? controls[0] : null);
+        var click = native == null ? null : new Step("click", native.Id, Chat: "send", Recipient: request.To);
+        if (click != null && missed != "click") return click;
+        Step? point = null;
+        if (canInfer && controls.Length <= 1 && view.Image != null &&
+            view.Buttons.Where(b => DirectMessage.IsSendLabel(b.Name)).ToArray() is [var button])
+            point = new Step("point", Text: button.Name, Chat: "send", Recipient: request.To)
             {
                 Purpose = "submit", Button = button,
                 X = (button.Rect.Center.X - view.Bounds.Left) * 1000 / view.Bounds.Width,
                 Y = (button.Rect.Center.Y - view.Bounds.Top) * 1000 / view.Bounds.Height
             };
-        if (view.Image != null && X is >= 0 and <= 1000 && Y is >= 0 and <= 1000 &&
+        else if (view.Image != null && X is >= 0 and <= 1000 && Y is >= 0 and <= 1000 &&
             SendLabel != null && DirectMessage.IsSendLabel(SendLabel))
-            return new Step("point", Text: SendLabel, Chat: "send", Recipient: request.To, X: X.Value, Y: Y.Value)
+            point = new Step("point", Text: SendLabel, Chat: "send", Recipient: request.To, X: X.Value, Y: Y.Value)
                 { Purpose = "submit", Label = SendLabel };
-        return null;
+        if (point != null && missed != "point") return point;
+        if (Key is "enter" or "ctrl+enter" && exactText)
+            return new Step("key", Key: Key, Chat: "send", Recipient: request.To) { Purpose = "submit" };
+        return click ?? point;
+    }
+
+    internal async Task<Step?> ResolveSubmit(DirectMessage request, Snapshot view, string? body, bool attempted,
+        string? missed, ComposerState composer, Native.Pt? anchor, CancellationToken ct)
+    {
+        if (!CanSubmit(request, view, body, attempted)) return null;
+        var send = Submit(request, view, body, attempted, missed);
+        if (anchor is { } at && body != null && request.Kind == "text" && !DirectMessage.IsSendLabel(body) &&
+            (send is null or { Op: "point", Button: null } ||
+                send.Op == "key" && (composer != ComposerState.Matches || missed == "key")))
+        {
+            var caption = await LabelAim.FindSubmit(view, request, at, ct);
+            if (caption != null) return caption;
+        }
+        return send?.Op == "point" ? await LabelAim.Resolve(view, send, ct) : send;
     }
 
     internal static bool SendButton(ControlRef c) =>
@@ -187,7 +220,8 @@ internal sealed partial class DeepSeek : IMessageReview
         state=draft 仅当相符的内容完整、唯一地留在当前会话编辑区且未发送。composer=Matches 时程序已逐字读回完整正文，无需再识别或重复数字，不因缩略图看不清文字放弃。只需核对会话和选择发送方式。其他情况 draft 填实际草稿文本，贴纸用简短描述。普通 emoji 不能代替表情包。
         attempted=false 且确认 draft 后自主选择一种方式。给出发送控件 sendId，或图中可见发送按钮的 sendLabel 和中心 x,y（全图千分比）。若消息输入区已聚焦、composer=Matches 且更适合用键盘，可给 key="enter" 或有对应快捷键提示时 key="ctrl+enter"。不再编辑正文，不选表情或联系人。attempted=true 后只能观察。
         上轮定位未成功时根据 feedback 换方法。画面仍在加载或发送则 state=pending，可给 waitMs。需要清晰画面可给 state=inspect，证据不足给 state=unknown。evidence 简述变化，不摘录聊天记录。
-        {"state":"draft","recipient":"实际标题","kind":"text","draft":"实际草稿","evidence":"输入区有唯一草稿","sendId":7}
+        sendId 只能从 current 中的发送按钮读取，不能复用 before 的编号，不存在就省略。仅在画面上看到按钮时返回 sendLabel、x、y，绝不猜编号。键盘未通过检查时要改为按钮。
+        返回字段 state、recipient、kind、draft、evidence；根据真实观察补充 sendId 或 sendLabel 与 x、y 或 key，没有的字段省略。
         """;
 
     public async Task<MessageReceipt> ReviewMessage(DirectMessage request, string? body, Snapshot? before,
@@ -207,7 +241,7 @@ internal sealed partial class DeepSeek : IMessageReview
         }, Json);
         object user = current.Image == null ? input : new object[] { new { type = "text", text = input },
             new { type = "image_url", image_url = new { url = "data:image/jpeg;base64," + current.Image } } };
-        return (await Request<MessageReceipt>(ReceiptPrompt, user, ct)).Value;
+        return (await Request<MessageReceipt>(ReceiptPrompt, user, ct, AdaptiveReasoning.Step(current))).Value;
     }
 }
 
@@ -288,7 +322,7 @@ internal sealed partial class Agent
             finally { Switching = false; }
         }
         if (popups.InPopup) throw new InvalidOperationException(UiLang.Pick("面板仍遮挡会话，无法核实结果。", "The picker still covers the conversation."));
-        string? feedback = null;
+        string? feedback = null, missed = null, draftIssue = null;
         int delay = 0, reviews = 0;
         bool blocked = false;
         for (int retry = 0; retry < 5; retry++)
@@ -350,7 +384,7 @@ internal sealed partial class Agent
                 if (before != null && (attempted || request.Kind != "text") &&
                     Same(before) && composer != ComposerState.Empty) continue;
                 if (reviewed != null && reviews >= 2 && feedback == reviewed.ReviewHint && Same(reviewed)) continue;
-                current = current with { ReviewHint = feedback };
+                current = current with { ReviewHint = feedback, ReasoningRetries = feedback == null ? 0 : reviews };
                 var start = Environment.TickCount64;
                 ModelCalls++;
                 reviews++;
@@ -400,16 +434,19 @@ internal sealed partial class Agent
                 continue;
             }
             UnsentDraft = new MessageDraft(goal, request, target, receipt.Draft);
-            var send = receipt.Submit(request, current, body, attempted);
+            var anchor = paintedComposer is { } painted && painted.Bounds == current.Bounds ? painted.Point :
+                (composedEditor ?? MessageEvidence.Editor(current))?.Rect.Center;
+            var send = await receipt.ResolveSubmit(request, current, body, attempted, missed, composer, anchor, ct);
             if (send == null)
             {
+                draftIssue = UiLang.Pick("未定位到发送按钮", "Send button not located");
                 feedback = "已识别草稿，但缺少可用的发送方式。重新定位发送按钮中心或选择合适的发送快捷键。";
                 continue;
             }
-            if (send.Op == "point") send = await LabelAim.Resolve(current, send, ct);
             if (current.LocalFrame is { } frame && (selected == null || composer != ComposerState.Matches) &&
                 frame.Differs(await FrameWatch.ReadLocal(target, current.Bounds, ct), null, strict: true))
             {
+                draftIssue = UiLang.Pick("会话画面仍在变化", "Conversation still changing");
                 feedback = "画面变化，上一动作未执行。根据最新画面重新判断。";
                 continue;
             }
@@ -432,6 +469,8 @@ internal sealed partial class Agent
                     if (editor == null || composer != ComposerState.Matches || body == null ||
                         !await Read(() => FocusedDraft(target, editor, body, ct), ct))
                     {
+                        missed = "key";
+                        draftIssue = UiLang.Pick("正文框焦点未确认", "Message box focus unverified");
                         feedback = "键盘焦点不在已核对的正文区，未按键。请改用可见的发送按钮。";
                         continue;
                     }
@@ -457,6 +496,8 @@ internal sealed partial class Agent
                         // Only a failed preflight can change methods. Once
                         // pressed, a timeout or missing receipt is read-only.
                         UnsentDraft = draft;
+                        missed = send.Op;
+                        draftIssue = UiLang.Pick("发送按钮位置已变", "Send button moved");
                         feedback = "原按钮在点击前已移动或被遮挡，尚未点击。请重新定位或改用键盘。";
                         continue;
                     }
@@ -478,7 +519,8 @@ internal sealed partial class Agent
             ? UiLang.Pick("已提交一次，未确认送达，未重发。", "Submitted once. Delivery unconfirmed. Not resent.")
             : blocked ? UiLang.Pick("会话或正文已变，未发送。", "Chat or draft changed. Not sent.")
             : UnsentDraft != null
-                ? UiLang.Pick("消息还在输入框，可说“继续发送”。", "Draft ready. Say “send it” to resume.")
+                ? UiLang.Pick($"{draftIssue ?? "未核实当前会话和发送方式"}，未发送。可说“继续发送”。",
+                    $"{draftIssue ?? "Conversation or send action unverified"}. Not sent. Say “send it” to resume.")
                 : UiLang.Pick("未确认目标消息，未发送。", "Message unverified. Nothing sent.");
         throw new InvalidOperationException(DeliveryHint);
     }

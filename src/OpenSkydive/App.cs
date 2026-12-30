@@ -74,6 +74,10 @@ internal static class App
         if (args is ["--contact-search-test"]) return Acceptance.ContactSearchTest(app);
         if (args is ["--message-plan-live"]) return Acceptance.LiveMessagePlan();
         if (args is ["--message-plan-test"]) return Acceptance.MessagePlanTest();
+        if (args is ["--submit-image-test"]) return Acceptance.SubmitImageTest();
+        if (args is ["--adaptive-test"]) return Acceptance.AdaptiveTest();
+        if (args is ["--adaptive-live"]) return Acceptance.AdaptiveLive();
+        if (args is ["--submit-window-test"]) return Acceptance.SubmitWindowTest(app);
         if (args is ["--message-review-live"]) return Acceptance.ReviewSyntheticMessage();
         if (args is ["--aim-test"]) return Acceptance.AimTest(app);
         if (args is ["--system-drag-test"]) return Acceptance.AimTest(app, true);

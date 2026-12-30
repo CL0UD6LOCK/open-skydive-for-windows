@@ -81,7 +81,7 @@ internal sealed partial class DeepSeek
     // Previous chat can contain the whole workflow. Keep model settings and
     // preferences but don't expose other phases as instructions to this one.
     internal DeepSeek ForPhase() => new(key, notify: notify, transport: transport)
-        { Api = Api, Preferences = Preferences };
+        { Api = Api, Preferences = Preferences, thinkingSupport = this.thinkingSupport };
 }
 
 internal sealed partial class Agent

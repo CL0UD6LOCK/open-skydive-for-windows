@@ -76,6 +76,7 @@ Chrome 标签演示使用本机测试页，Excel 演示使用桌面版的自动�
 | [OpenAI](https://platform.openai.com/api-keys) | `OPENAI_API_KEY` | `gpt-4.1-mini` · `OPENAI_MODEL` |
 | OpenAI 兼容服务 | `OPENSKYDIVE_BASE_URL` + `OPENSKYDIVE_API_KEY` | `OPENSKYDIVE_MODEL` |
 
+- **DeepSeek** 默认按步骤调整思考强度。简单操作走快速模式，复杂规划、陌生界面和重试时会增加思考，可能多花时间和令牌。全程使用你选定的模型。
 - 也可以在设置里**手动配置**，选择服务，填入模型 ID 和密钥。远程兼容服务还需填 HTTPS 根地址，去掉末尾的 `/chat/completions`。
 - 使用**本机模型**时，先启动 [Ollama](https://ollama.com/) 或 [LM Studio](https://lmstudio.ai/) 的本地服务，点 **查找本机模型**，选择能返回 JSON 的聊天模型。
 - **测试连接**会发送一条可能计费的 JSON 请求。看图需要支持 `image_url`。点 **保存到本机** 后，密钥按当前 Windows 用户加密保存。

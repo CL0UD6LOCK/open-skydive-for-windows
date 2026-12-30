@@ -14,6 +14,7 @@ internal static partial class Acceptance
 
     static void CheckMessageParsing()
     {
+        CheckSubmitChoices();
         var receipt = System.Text.Json.JsonSerializer.Deserialize<MessageReceipt>(
             """{"State":"outgoing","Recipient":"小蓝","Kind":"text","Evidence":"new","SendId":null,"X":null,"Y":null}""");
         if (receipt?.State != "outgoing") throw new Exception("Optional fields broke receipt verification");
@@ -76,8 +77,10 @@ internal static partial class Acceptance
             var draft = new Snapshot(window, [], MockChatImage(toolbar:true, draft:text));
             var receipt = model.ReviewMessage(request, text, new Snapshot(window, []), draft,
                 false, ComposerState.Matches, timeout.Token).GetAwaiter().GetResult().Ground(request, ComposerState.Matches, text);
-            var send = receipt.Submit(request, draft, text, false);
-            if (send?.Op == "point") send = LabelAim.Resolve(draft, send, timeout.Token).GetAwaiter().GetResult();
+            // Exercise the production resolver, including local text detection
+            // relative to the composer, before evaluating the final landing.
+            var send = receipt.ResolveSubmit(request, draft, text, false, null, ComposerState.Matches,
+                new Pt(315,390), timeout.Token).GetAwaiter().GetResult();
             if (send == null || send.Op == "point" && !new Box(658,426,789,490).Contains(WindowImage.PointFor(window, send)))
                 throw new Exception($"No valid submit action. state={receipt.State} kind={receipt.Kind} action={send?.Op} x={send?.X} y={send?.Y}");
             var sent = new Snapshot(window, [], MockChatImage(toolbar:true, sent:text));
@@ -85,7 +88,18 @@ internal static partial class Acceptance
                 .GetAwaiter().GetResult().Ground(request, ComposerState.Empty, text);
             if (!result.Matches(request) || result.State != "outgoing" || result.Submit(request, sent, text, true) != null)
                 throw new Exception($"Invalid result. state={result.State}, kind={result.Kind}");
-            File.WriteAllText(report, $"ok=True draft={send.Op} key={send.Key} x={send.X} y={send.Y} outgoing=True desktopActions=0");
+            var shortRequest = new DirectMessage(request.To, "到了");
+            var painted = new Snapshot(window, [], MockChatImage(toolbar:true, draft:shortRequest.Content));
+            var visual = model.ReviewMessage(shortRequest, shortRequest.Content, new Snapshot(window, []), painted,
+                false, ComposerState.Unavailable, timeout.Token).GetAwaiter().GetResult()
+                .Ground(shortRequest, ComposerState.Unavailable, shortRequest.Content);
+            if (!visual.Matches(shortRequest) || visual.State != "draft" || visual.Draft != shortRequest.Content)
+                throw new Exception("Short visual draft was not read correctly");
+            var point = visual.ResolveSubmit(shortRequest, painted, shortRequest.Content, false, null,
+                ComposerState.Unavailable, new Pt(315, 390), timeout.Token).GetAwaiter().GetResult();
+            if (point == null || !new Box(658,426,789,490).Contains(WindowImage.PointFor(window, point)))
+                throw new Exception("No verified visual submit for short draft");
+            File.WriteAllText(report, $"ok=True draft={send.Op} key={send.Key} x={send.X} y={send.Y} outgoing=True shortVisual=True desktopActions=0");
             return 0;
         }
         catch (Exception ex) { File.WriteAllText(report, ex.Message); return 1; }
@@ -145,12 +159,18 @@ internal static partial class Acceptance
             {
                 if (!popup) TextAt("表情包   ·   点击贴纸直接发送", 35, 180, 23);
                 dc.DrawRoundedRectangle(Brushes.LightYellow, new Pen(Brushes.Orange, 2), new Rect(40, 230, 220, 200), 12, 12);
-                dc.DrawEllipse(Brushes.Gold, null, new Point(150, 310), 60, 60);
+                // The sticker fixture needs custom artwork. The old plain yellow
+                // emoji contradicted the request. The Emoji tab remains a negative test.
+                var outline = new Pen(Brushes.MidnightBlue, 4) { LineJoin = PenLineJoin.Round };
+                dc.DrawGeometry(Brushes.LightSkyBlue, outline, Geometry.Parse(
+                    "M88,284 L82,244 L126,265 Q150,258 174,265 L218,244 L212,284 C254,396 46,396 88,284 Z"));
+                dc.DrawEllipse(Brushes.Pink, null, new Point(112, 317), 10, 5);
+                dc.DrawEllipse(Brushes.Pink, null, new Point(188, 317), 10, 5);
                 dc.DrawEllipse(Brushes.Black, null, new Point(130, 295), 6, 6);
                 dc.DrawEllipse(Brushes.Black, null, new Point(170, 295), 6, 6);
                 dc.DrawGeometry(null, new Pen(Brushes.Black, 4), Geometry.Parse("M125,325 Q150,357 175,325"));
-                if (!popup) TextAt("笑脸贴纸", 105, 382, 22);
-                else TextAt("搜索       收藏", 35, 455, 20);
+                TextAt("收到啦！", 102, 375, 26);
+                if (popup) TextAt("搜索       收藏", 35, 455, 20);
             }
         }
         var bmp = new RenderTargetBitmap(800, 500, 96, 96, PixelFormats.Pbgra32);
@@ -388,7 +408,7 @@ internal static partial class Acceptance
         if (received is not ["新正文","新正文"]) throw new Exception("富文本草稿或空行混入正文");
     }
 
-    enum TextReviewCase { UnknownThenPartial, WrongRecipient, MisreadTimestamp, Enter, CtrlEnter, NoButton }
+    enum TextReviewCase { UnknownThenPartial, WrongRecipient, MisreadTimestamp, Enter, CtrlEnter, NoButton, StaleId, KeyAndButton }
 
     // A conversation header without a UIA selection forces review of the draft.
     // The first two observations see exactly the same editor and Send button.
@@ -425,6 +445,8 @@ internal static partial class Acceptance
             if (DraftReviews > 1 && current.ReviewHint == null) throw new Exception("缺少重新决策的反馈");
             return Task.FromResult(scenario switch
             {
+                TextReviewCase.StaleId => new MessageReceipt("draft", request.To, "text", "verified", body, SendId: 700),
+                TextReviewCase.KeyAndButton => new MessageReceipt("draft", request.To, "text", "verified", body, SendId: 0, Key: "enter"),
                 TextReviewCase.Enter or TextReviewCase.CtrlEnter =>
                     new MessageReceipt("draft", request.To, "text", "", Key: scenario == TextReviewCase.Enter ? "enter" : "ctrl+enter"),
                 TextReviewCase.NoButton when DraftReviews == 1 =>
@@ -454,7 +476,7 @@ internal static partial class Acceptance
         }
     }
 
-    static async Task CheckReceiptRecovery(StackPanel panel, Target target, CancellationToken ct)
+    static async Task CheckReceiptRecovery(StackPanel panel, Target target, CancellationToken ct, bool quick = false)
     {
         panel.Children.Clear();
         panel.Children.Add(new Button { Content = "小蓝", Height = 40, Focusable = false });
@@ -477,11 +499,12 @@ internal static partial class Acceptance
         };
         foreach (var scenario in Enum.GetValues<TextReviewCase>())
         {
+            if (quick && scenario is not (TextReviewCase.StaleId or TextReviewCase.KeyAndButton or TextReviewCase.WrongRecipient)) continue;
             box.Clear();
             sent.Clear();
             edits = 0;
             bool keyboard = scenario is TextReviewCase.Enter or TextReviewCase.CtrlEnter or TextReviewCase.NoButton;
-            submit.Content = keyboard ? "等待键盘提交" : "发送";
+            submit.Content = keyboard ? "等待键盘提交" : "发送(S)";
             void KeyDown(object sender, System.Windows.Input.KeyEventArgs e)
             {
                 if (e.Key != System.Windows.Input.Key.Enter) return;

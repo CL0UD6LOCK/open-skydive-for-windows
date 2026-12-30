@@ -82,6 +82,15 @@ internal sealed record DirectMessage(string To, string Content)
     internal static bool IsSendLabel(string? label) => label != null &&
         Regex.IsMatch(label.Trim(), @"^&?(?:发[送出]|傳送|發送|发送消息|send(?:\s*message)?)(\s*[(（].{1,18}[)）])?$", RegexOptions.IgnoreCase);
 
+    // A native provider can expose a keyboard mnemonic that UIA omits.
+    // Do not relax target identity for any other action or for unrelated labels.
+    internal static bool SameSubmitLabel(Step step, string a, string b) =>
+        step is { Chat: "send", Purpose: "submit" } && IsSendLabel(a) && IsSendLabel(b) &&
+        Caption(a).Equals(Caption(b), StringComparison.OrdinalIgnoreCase);
+
+    static string Caption(string value) =>
+        Regex.Replace(value.Trim().TrimStart('&'), @"\s*[(（][^()（）]{1,18}[)）]$", "");
+
     internal bool Allows(Step step, string label)
     {
         if (step.Chat is not ("navigate" or "compose" or "send")) return false;

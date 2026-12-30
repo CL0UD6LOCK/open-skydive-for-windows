@@ -37,6 +37,7 @@ internal sealed partial class Agent
     // A subsequent fast scan may only expose the window, or a different
     // editor. Keep the actual UIA identity, never a cached value or index.
     ControlRef? composedEditor;
+    (Box Bounds, Pt Point)? paintedComposer;
 
     static string? DraftText(ControlRef field) =>
         Desktop.ReadText(field)?.TrimEnd('\r', '\n', '\u200b');
@@ -122,6 +123,7 @@ internal sealed partial class Agent
             writesStarted++;
             Progress = UiLang.Pick(" 已尝试输入正文，未重复输入。", " Attempted the message text once.");
             await SendText(target, null, body, ct, initialFocus: focus);
+            paintedComposer = (view.Bounds, at);
             DidWrite = true;
             Progress = "";
             return;
