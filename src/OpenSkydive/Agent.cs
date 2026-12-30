@@ -1536,7 +1536,10 @@ internal sealed partial class Agent(IPlanner planner, Action<string> status, boo
                     }
                     if (action.Op == "drag")
                     {
-                        if (message != null || Sensitive.IsMatch(action.Text) || SendIntent.IsMatch(goal))
+                        // DispatchDrag validates the proposed mark before
+                        // mouse-down. A rejected description may be replanned
+                        // without cancelling a drawing or allowing that drag.
+                        if (message != null || !Drawing && Sensitive.IsMatch(action.Text) || SendIntent.IsMatch(goal))
                             throw new InvalidOperationException("该目标不支持画布拖动。");
                         if (lastPoint is { Op: "drag" } && SameTurnGesture(action, lastPoint) ||
                             action.Points!=null && recentStrokes.Any(s=>SameTurnGesture(action,s)))
@@ -1551,7 +1554,8 @@ internal sealed partial class Agent(IPlanner planner, Action<string> status, boo
                         try { await DispatchDrag(target, view, action, history, pointer, ct, browser); }
                         catch (TargetUnavailableException ex) when (Progress.Length == 0 && ++stalls <= 2)
                         {
-                            history.Add("尚未按下鼠标，按新画面重新定位所有点。" + ex.Message);
+                            history.Add("尚未按下鼠标，按新画面重新定位所有点。" + ex.Message +
+                                (Drawing ? "只提出画布内的笔画，text 只描述当前要画的线条或形状。" : ""));
                             needImage = expectChange = true;
                             break;
                         }

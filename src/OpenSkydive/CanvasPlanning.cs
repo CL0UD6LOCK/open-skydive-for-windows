@@ -21,7 +21,7 @@ internal sealed partial class DeepSeek
         先核对前置条件。用户指定颜色而 swatches 为空、调色板折叠或所需工具被裁切，若 canExpand=true 只返回 {"needSpace":true}，等工具栏展开后观察。否则返回 {} 让通用规划器打开相应面板。不能假定默认色就是指定色。明确要求的颜色必须选中再落笔。仅要求单个几何轮廓时无需填满；多部分主体需画出足以辨认它的轮廓与关键特征，不能把局部闭合当作完成。画笔单击只是点，不能填充封闭区域。
         以 sheet 和实际宽高确定构图比例，在同一坐标系安排主体和必要特征。strokes 末尾的 [左,上,右,下] 是各笔实际轨迹范围（整图千分比）。主体应居中，留出四周空白。用这些位置对齐相邻部位，保持连贯，换工具后也不另起一幅。先给 mark，再决定工具。已经完成的笔画不要重复描、加粗或微调。对称布局时，以主体外框中心为轴，对称的两部分应在中心两侧等距。居中的线段或曲线应横跨中心，两端横坐标平均值等于中心，控制点在中轴。每次只给一个 mark。返回 {"mark":{...},"tool":实际绘制工具的正整数id,"ink":所需前景色块id,"stepBudget":总操作步数预估}。不要返回 actions 数组。
         每一笔必须指定 tool，使用已选工具也要写出它在本轮 tools 里的 id，不得为0。工具必须能完成 mark，不能用当前选中的填色工具画线。ink 从 swatches 选择色块，不改色用0。客户端根据当前选中状态自动准备工具和颜色。pending 是正在准备的笔画，每次重新读取本轮 id，直到落笔前不要改变意图。只有实际画出后才继续下一笔。
-        多部件主体优先用普通铅笔或画笔和一组 stroke 曲线规划轮廓。需要大面积指定色时，先用该色画一个连贯闭合的剪影并填充，再换深浅反差足够的色块，用一组多段 stroke 同时补齐关键细节。不要在相同颜色的底上画同色的线或实心图形，画面中不会显现。用户只允许单色时保留底色作为留白来区分细节。每换一次工具或颜色都要重新观察，能合并的同色笔画放进同一个 pathData，避免逐部件切换工具。
+        多部件主体先画完整轮廓，再上色。默认首个 mark 用普通铅笔或画笔和 stroke 的 pathData 一次给出一条连贯的闭合外轮廓，其他细节各以 M 开始，组成一组笔画。选有反差的轮廓色，内部留白，然后用指定色填充。不要在相同颜色的底上画同色的线或实心图形。用户只允许单色时保留底色作为留白来区分细节。单独的几何图形、用户指定形状工具等才优先用形状的外接框拖动。
         strokes 记录已经执行的轨迹，不代表效果已实现。按最新画面核对。重叠图形的几何中心可能已是目标色，需在仍未着色的连通区域内部落点，避开轮廓。相邻同色区域合并后若细节不清，换对比色画出关键特征。
         mark 的选择（坐标均为整个窗口千分比整数，非画布相对值）：
         1. 用形状工具拖出图形的外接框 {"op":"drag","x":左,"y":上,"endX":右,"endY":下,"text":"这一笔的内容"}。正圆和正方形要加 "equalSides":true。两个相同物体按实际坐标保持等宽高和对齐。
@@ -51,7 +51,11 @@ internal sealed partial class DeepSeek
         object[] user=[new {type="text",text=input},
             new {type="image_url",image_url=new {url="data:image/jpeg;base64,"+view.Image}}];
         CanvasEdit edit;
-        try { (edit,_) = await Request<CanvasEdit>(CanvasPrompt,user,ct,AdaptiveReasoning.Step(view)); }
+        // Spend a small reasoning budget on composition rather than making
+        // the model rediscover the layout separately for each component.
+        var effort=AdaptiveReasoning.Step(view);
+        if (!view.TimeCritical && history.Count==0 && effort==Thinking.Fast) effort=Thinking.Low;
+        try { (edit,_) = await Request<CanvasEdit>(CanvasPrompt,user,ct,effort); }
         catch (JsonException) { return null; }
         if (edit.Complete && view.PendingMark == null && history.Count > 0 && !string.IsNullOrWhiteSpace(edit.Evidence))
             return new Plan([],true,Evidence:edit.Evidence);
