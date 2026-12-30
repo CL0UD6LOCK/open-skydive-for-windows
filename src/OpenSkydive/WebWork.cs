@@ -24,10 +24,12 @@ internal sealed partial class DeepSeek : IWebRequirements
             """, JsonSerializer.Serialize(new { goal }, Json), ct)).Value;
 
     const string WebEditing = """
+        优先沿用现有选项和编辑模式。用户没要求切换时，不要为了确认当前值再点选择器。工具栏的选项按钮、标签和下拉菜单都不是正文。
+        如果下拉菜单遮住正文，且无需改变选项，用 click 点 state=Expanded 的同一入口收起，下一轮定位正文。不要点别的选项或重复展开。
         写作、作答、编辑类任务须看清当前要求和编辑区的模板，再生成用户需要的完整内容。控件不含正文时请求看图。
         仅打开目标、搜索、聚焦、看到原有已完成标志或提交记录都不算完成本次任务。
         允许按题意编写源文本到网页编辑器，保留当前语言、签名和已有逻辑。禁止在终端、控制台或地址栏执行指令。
-        没有可用编辑框时通过看图 point 点正文的合适插入位置，再观察控件。keyboardOnly=true 是已聚焦的编辑器，只用 type，禁止点击它的坐标。
+        没有可用编辑框时通过看图 point 点实际内容区的空行或插入位置，避开上方工具栏，再观察控件。keyboardOnly=true 是已聚焦的编辑器，只用 type，禁止点击它的坐标。
         多行文字按真实换行使用一次 type，会一次性粘贴。若已定位到空行，只插入缺少部分，purpose:"insert"。不要输入 Markdown 围栏。
         仅用户要求重写或页面提供待填写的空白模板时，可用 {"op":"type","id":2,"purpose":"replace","expected":"原模板完整文本","text":"填好后的完整文本"}。
         expected 按画面逐行抄录，不含行号。看不全或有用户草稿时只定位插入。不要手动全选或清空。写入单独一轮。

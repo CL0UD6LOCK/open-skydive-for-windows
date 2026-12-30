@@ -748,6 +748,8 @@ internal sealed partial class Agent(IPlanner planner, Action<string> status, boo
                 if (calculation is { Tail.Length: 0 } && result != null && !DidWrite && !view.InMenu && BodyOf(view) is { } body)
                     plan = new Plan([new Step("type", body.Id, result, Append: calculation.Append)], true);
                 else if (!controlsOnly && (needImage || view.Items.Count == 0 || Controls.UsesImages(target) && !focusedInput ||
+                    autoVision && browser != null && webWork?.NeedsBody == true &&
+                        view.Items.Any(i => i.Focused && i.State == "Expanded") ||
                     autoVision && browser == null && view.Items.All(i => !i.Editable &&
                         (string.IsNullOrWhiteSpace(i.Name) || i.Role is "Custom" or "Pane" or "Image"))))
                     plan = new Plan([], false, NeedVision: true);
@@ -1197,6 +1199,13 @@ internal sealed partial class Agent(IPlanner planner, Action<string> status, boo
                         if (webWork != null && browser != null && WebWork.IsSubmission(action, view))
                             webWork.BeforeSubmit = await Read(() => browser.VisibleLabels(target, view, ct), ct);
                         var button = await Dispatch(target, goal, browser, view, action, history, pointer, attempts, ct);
+                        if (action.Op == "click" && item?.State is "Expanded" or "Collapsed")
+                        {
+                            history.Add(item.State == "Collapsed"
+                                ? "刚才点的是折叠的展开控件。核对是否已展开。保留当前选项时，可点击已展开的入口收起，再继续原目标。"
+                                : "刚才点的是已展开的入口。核对是否已收起，继续原目标，不要再打开相同菜单。");
+                            if (browser != null) needImage = autoVision;
+                        }
                         webWork?.Record(action, view, verifiedWrite, history);
                         if (webWork != null)
                         {

@@ -493,7 +493,27 @@ internal static partial class Desktop
         }
         if (e.TryGetCurrentPattern(ExpandCollapsePattern.Pattern, out pattern))
         {
-            commit(); ((ExpandCollapsePattern)pattern).Expand(); return;
+            var expander = (ExpandCollapsePattern)pattern;
+            var current = expander.Current.ExpandCollapseState;
+            if (current is not (ExpandCollapseState.Collapsed or ExpandCollapseState.Expanded) ||
+                item.State != current.ToString())
+                throw new TargetUnavailableException("展开状态已变化，请重新观察。");
+            t.Guard(ct);
+            commit();
+            try
+            {
+                if (current == ExpandCollapseState.Expanded) expander.Collapse();
+                else expander.Expand();
+            }
+            catch (InvalidOperationException ex)
+            {
+                // Some providers signal an error even if the requested state
+                // has already been reached. Only observe, never toggle again.
+                var expected = current == ExpandCollapseState.Expanded ? "Collapsed" : "Expanded";
+                if (StateOf(e, false) != expected)
+                    throw new InvalidOperationException(UiLang.Pick("菜单状态未能核实，未重复点击。", "Menu state unverified. No repeat click."), ex);
+            }
+            return;
         }
         throw new TargetUnavailableException("这个控件不支持独立点按。已保留主鼠标位置。");
     }
