@@ -40,6 +40,7 @@ internal record Snapshot(Box Bounds, List<ControlRef> Items, string? Image = nul
 {
     internal FrameWatch.Sample? LocalFrame { get; init; }
     internal object? Budget { get; init; }
+    internal bool CheckingSubmission { get; init; }
     internal VisualCounter? Baseline { get; init; }
     internal bool InPopup { get; init; }
     internal bool InMenu => Items.Count > 0 && Items[0].Menu != null;

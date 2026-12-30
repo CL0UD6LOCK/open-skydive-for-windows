@@ -690,12 +690,17 @@ internal sealed partial class Agent(IPlanner planner, Action<string> status, boo
                 }
             }
             if (browser != null) history.Add("已打开用户指定的网站，浏览器在前台。");
-            int incomplete = 0, resultChecks = 0;
+            int incomplete = 0;
             int stagnant = 0;
             var observed = new HashSet<int>();
             for (int round = 0; ; round++)
             {
                 pointer.Hide();
+                if (webWork is { Submitted: true } submitted)
+                {
+                    await VerifySubmission(submitted, browser, target, goal, ct);
+                    return;
+                }
                 status(UiLang.Pick($"第 {round + 1} 轮 · 观察 {target.Process}", $"Round {round + 1} · Observing {target.Process}"));
                 popups.CheckParents(target);
                 var observedAt = Environment.TickCount64;
@@ -863,26 +868,6 @@ internal sealed partial class Agent(IPlanner planner, Action<string> status, boo
                 if (plan.Actions == null) throw new InvalidPlanException();
                 if (webWork != null && string.IsNullOrWhiteSpace(plan.Problem))
                 {
-                    if (webWork.Submitted)
-                    {
-                        // After the irreversible action, only observe. An old
-                        // status, a second submit or an empty finish is not proof.
-                        var proof = plan.Evidence?.Trim();
-                        if (plan is { Finish: true, Actions.Length: 0 } && proof is { Length: > 0 and <= 160 } &&
-                            browser != null && webWork.NewReceipt(proof,
-                                await Read(() => browser.VisibleLabels(target, view, ct), ct)))
-                        {
-                            Outcome = UiLang.Pick("已提交一次。页面反馈为“", "Submitted once. Page feedback “") + proof + "”";
-                            Progress = "";
-                            return;
-                        }
-                        if (++resultChecks > 3)
-                            throw new InvalidOperationException(UiLang.Pick("已派发一次提交，未核实本次结果，未重发。", "Submitted once. Result unverified. No retry."));
-                        history.Add("尚未匹配到本次新增的结果文字。只观察变化，evidence 逐字引用单个新状态，不要翻译，不加解释。禁止再次提交。");
-                        needImage = autoVision;
-                        await Task.Delay(350 * resultChecks, ct);
-                        continue;
-                    }
                     bool submitting = plan.Actions.Any(s => s != null && WebWork.IsSubmission(s, view));
                     if (submitting && (!webWork.MaySubmit || plan.Actions.Length != 1) ||
                         webWork.Pending && plan is { Actions.Length: 0, Finish: true })
@@ -1212,8 +1197,10 @@ internal sealed partial class Agent(IPlanner planner, Action<string> status, boo
                             incomplete = 0;
                             if (webWork.Submitted)
                             {
-                                Progress = UiLang.Pick(" 已派发一次提交，未重发。", " Submission dispatched once.");
-                                needImage = autoVision;
+                                // Transfer to an observation-only loop, with no
+                                // path back to a click, key, or submission.
+                                Progress = "";
+                                break;
                             }
                             else if (webWork.NeedsBody && browser != null && action.Op == "click" && item?.Role == "Hyperlink")
                                 needImage = autoVision;
@@ -1347,6 +1334,7 @@ internal sealed partial class Agent(IPlanner planner, Action<string> status, boo
                     }
                     if (action.Op is "click" or "doubleClick" or "point" && !plan.Finish) { expectChange = true; break; }
                 }
+                if (webWork?.Submitted == true) continue;
                 if (plan.Finish && !expectChange)
                 {
                     if (webWork is { Written: true, Submitted: false })

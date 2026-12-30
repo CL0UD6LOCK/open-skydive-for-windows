@@ -26,7 +26,7 @@ internal sealed record VisualCounter(string Label, decimal? Value, string Direct
         Label == now.Label && (Direction == "increase" ? current > start : Direction == "decrease" && current < start);
 }
 internal sealed record Plan(Step[] Actions, bool Finish, string? Problem = null, bool NeedVision = false,
-    VisualCounter? Counter = null, int? StepBudget = null, string? Evidence = null);
+    VisualCounter? Counter = null, int? StepBudget = null, string? Evidence = null, string? Detail = null);
 internal sealed record Turn(string User, string Assistant);
 internal sealed record Decision(string Mode, string App = "", string Answer = "", bool OpenOnly = false, int Candidate = 0,
     bool Visual = false, string? Mention = null, string[]? Aliases = null, string[]? Objectives = null, string? Title = null,
@@ -190,6 +190,7 @@ internal sealed partial class DeepSeek(string key, List<Turn>? chat = null, Acti
         (await Request<TableSpec>(GridPrompt,JsonSerializer.Serialize(new { goal, localDate=DateTime.Today },Json),ct)).Value;
     public async Task<Plan> Next(string goal, Target target, Snapshot snapshot, List<string> history, CancellationToken ct)
     {
+        if (snapshot.CheckingSubmission) return await ReadResult(goal, snapshot, history, ct);
         var message = DirectMessage.Parse(goal);
         var timed = message == null && snapshot.Page == null && TimedControl.Seconds(goal) is int seconds
             ? new { seconds, ids = snapshot.Items.Where(c => TimedControl.StopLabel(c) != null).Select(c => c.Id) } : null;

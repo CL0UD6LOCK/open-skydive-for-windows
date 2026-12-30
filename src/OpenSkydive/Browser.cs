@@ -227,13 +227,14 @@ internal sealed class Browser(Uri origin)
     }
     // Local comparison only. Keep editor values out of the result check and
     // never ship the surrounding text to the planner.
-    internal string[] VisibleLabels(Target target, Snapshot view, CancellationToken ct)
+    internal SubmissionReceipt VisibleLabels(Target target, Snapshot view, CancellationToken ct)
     {
         target.Guard(ct);
         var doc = Page(target) ?? throw new ElementNotAvailableException();
         if (!Uri.TryCreate(Url(doc), UriKind.Absolute, out var current) || current != view.Location)
             throw new ElementNotAvailableException();
-        var labels = view.Items.Where(i => !i.Editable).Select(i => i.Name).ToList();
+        var labels = view.Items.Where(i => !i.Editable)
+            .Select(i => new SubmissionReceipt.Fragment(i.Name, i.Rect)).ToList();
         var cache = new CacheRequest();
         cache.Add(UI.NameProperty);
         cache.Add(UI.IsPasswordProperty);
@@ -246,10 +247,10 @@ internal sealed class Browser(Uri origin)
             ct.ThrowIfCancellationRequested();
             var c = node.Cached;
             if (!c.IsPassword && !c.BoundingRectangle.IsEmpty && view.Bounds.Contains(Desktop.ToBox(c.BoundingRectangle).Center))
-                labels.Add(c.Name);
+                labels.Add(new(c.Name, Desktop.ToBox(c.BoundingRectangle)));
         }
         target.Guard(ct);
-        return labels.ToArray();
+        return new(labels);
     }
 
     static int? ReadClock(UI page)
