@@ -111,6 +111,8 @@ internal static partial class Acceptance
                     AttachmentChecks();
                     await WorkflowOutputChecks(ct);
                     File.AppendAllText(log,"output identity and recipient checks passed\n");
+                    await CheckRetryBoundaries(ct);
+                    File.AppendAllText(log,"checkpoint rejects changed files and uncertain dispatches\n");
                     await AttachmentWindowCheck(ct);
                     File.AppendAllText(log,"one-shot file drop passed\n");
                     await CheckPairedControls(ct);
@@ -128,6 +130,36 @@ internal static partial class Acceptance
             catch (Exception e) { File.AppendAllText(log,e.ToString()); app.Shutdown(1); }
         };
         return app.Run();
+    }
+
+    static async Task CheckRetryBoundaries(CancellationToken ct)
+    {
+        const string goal = "打开计时台开始采样，然后停止采样，把视频发给消息台里的小蓝";
+        var phases = WorkPhase.Bind(goal, [Sampler[0], Sampler[2],
+            new("deliver", "把视频发给消息台里的小蓝", "消息台", From:1, Kind:"video", Recipient:"小蓝")]);
+        var old = new Target(1,1,"Fixture","Closed");
+        var state = new WorkflowState();
+        var pause = new WorkflowPause(goal, phases, old, [old,old], ["started","stopped"], [],
+            new CloseBudget(), false, false, state) { RetryLookup = true };
+        if (!WorkflowPause.Continue("继续") || !WorkflowPause.Continue("resume") || WorkflowPause.Continue("暂停"))
+            throw new Exception("Unexpected resume intent");
+        string path=Path.GetTempFileName();
+        async Task Reject(WorkflowPause invalid)
+        {
+            try { await invalid.ResolveRetry((_,_)=>throw new Exception("Unexpected app launch on retry"),ct); }
+            catch (InvalidOperationException) { return; }
+            throw new Exception("Unsafe resume accepted");
+        }
+        try
+        {
+            await File.WriteAllTextAsync(path,"first",ct);
+            state.Files[1]=WorkflowOutput.TestFile(path);
+            await Reject(pause with { Uncertain = true });
+            await Reject(pause with { Entered = true });
+            await File.AppendAllTextAsync(path,"changed",ct);
+            await Reject(pause);
+        }
+        finally { File.Delete(path); }
     }
 
     static void CheckWorkflowGrounding()
@@ -251,7 +283,10 @@ internal static partial class Acceptance
                 await agent.RunWorkflow(first, FlowTask, Sampler, Resolve, segment.Token);
                 if (fail || pause) throw new Exception("Failure swallowed");
             }
-            catch (InvalidOperationException ex) when (fail && ex.Message.Contains("simulated failure")) { }
+            catch (InvalidOperationException ex) when (fail && ex.Message.Contains("simulated failure"))
+            {
+                if (agent.PausedWorkflow != null) throw new Exception("Retried a workflow after emergency cleanup");
+            }
             catch (OperationCanceledException) when (pause)
             {
                 if (agent.PausedWorkflow is not { Uncertain:false, Results.Length:1 } state ||

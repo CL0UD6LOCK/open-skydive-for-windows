@@ -1,3 +1,4 @@
+using System.IO;
 using System.Runtime.InteropServices;
 using System.Text;
 using Microsoft.Win32.SafeHandles;
@@ -9,7 +10,10 @@ namespace OpenSkydive;
 // IDs and classic desktop registrations have different activation paths.
 internal static class PackagedApps
 {
-    sealed record Entry(string Name, string Id, string? Desktop = null);
+    internal sealed record Entry(string Name, string Id, string? Desktop = null)
+    {
+        internal string? Stem => Path.GetFileNameWithoutExtension(Desktop);
+    }
     static readonly object Gate = new();
     static Task<List<Entry>>? cache;
     static long expires;
@@ -54,7 +58,7 @@ internal static class PackagedApps
                     object? target = item.ExtendedProperty("System.Link.TargetParsingPath");
                     object? args = item.ExtendedProperty("System.Link.Arguments");
                     if (target is string file && args is null or string &&
-                        WorkspaceApps.DesktopPath(name, file, args as string) is { } path)
+                        WorkspaceApps.DesktopPath(name, file, args as string, id) is { } path)
                         result.Add(new(name, id, path));
                 }
                 catch (COMException) { } // One broken entry must not hide the rest.
@@ -63,13 +67,22 @@ internal static class PackagedApps
         catch (COMException) { /* Some desktops do not expose the virtual folder. */ }
         return result;
     }
+    // Prefer an exact registered label. An executable alias must still
+    // identify a single installed target, even across different folders.
+    internal static Entry[] Matches(IEnumerable<Entry> entries, HashSet<string> keys, bool desktopOnly = false)
+    {
+        var labels = entries.Where(e => (!desktopOnly || e.Desktop != null) && keys.Contains(AppCatalog.Compact(e.Name)));
+        var candidates = labels.Any() ? labels : entries.Where(e => e.Stem is { } stem &&
+            (keys.Contains(AppCatalog.Compact(stem)) || keys.Contains(AppCatalog.Compact(stem) + ".exe")));
+        return candidates.DistinctBy(e => e.Desktop ?? e.Id, StringComparer.OrdinalIgnoreCase).Take(2).ToArray();
+    }
+
     internal static async Task<AppOption?> Find(HashSet<string> keys, CancellationToken ct, bool desktopOnly = false)
     {
         List<Entry> entries;
         try { entries = await Index().WaitAsync(TimeSpan.FromSeconds(2), ct); }
         catch (TimeoutException) { return null; }
-        var matches = entries.Where(e => (!desktopOnly || e.Desktop != null) && keys.Contains(AppCatalog.Compact(e.Name)))
-            .DistinctBy(e => e.Desktop ?? e.Id, StringComparer.OrdinalIgnoreCase).ToArray();
+        var matches = Matches(entries, keys, desktopOnly);
         if (matches.Length > 1) throw new InvalidOperationException("有多个匹配的应用，请用开始菜单里的全名。");
         if (matches.Length == 0) return null;
         return Option(matches[0]);
@@ -85,10 +98,18 @@ internal static class PackagedApps
         var index = Index();
         ct.ThrowIfCancellationRequested();
         if (!index.IsCompletedSuccessfully) yield break;
-        foreach (var group in index.Result.Where(e => e.Desktop != null && AppCatalog.Mentions(goal, e.Name))
-            .GroupBy(e => AppCatalog.Compact(e.Name), StringComparer.OrdinalIgnoreCase))
-            if (group.DistinctBy(e => e.Desktop, StringComparer.OrdinalIgnoreCase).ToArray() is [var app])
+        var desktop = index.Result.Where(e => e.Desktop != null).ToArray();
+        var names = desktop.Select(e => e.Name).Concat(desktop.Select(e => e.Stem!))
+            .Distinct(StringComparer.OrdinalIgnoreCase);
+        var seen = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        foreach (var name in names)
+        {
+            ct.ThrowIfCancellationRequested();
+            if (!AppCatalog.Mentions(goal, name)) continue;
+            var keys = new HashSet<string>(StringComparer.OrdinalIgnoreCase) { AppCatalog.Compact(name) };
+            if (Matches(desktop, keys) is [var app] && seen.Add(app.Desktop!))
                 yield return Option(app);
+        }
     }
 
     [ComImport, Guid("2e941141-7f97-4756-ba1d-9decde894a3d"), InterfaceType(ComInterfaceType.InterfaceIsIUnknown)]

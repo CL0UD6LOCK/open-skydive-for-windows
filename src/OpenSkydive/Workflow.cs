@@ -141,7 +141,7 @@ internal sealed partial class DeepSeek
         fragments 是按原话提供的编号片段，仅作索引。模型决定如何分组。每阶段 through 为覆盖至的最后一个片段编号，自动从前一步之后接续，递增到末尾。不用抄写 text。打开应用后立即在同一个应用操作合并成一段。若片段内部需切开，可改为全部阶段用 text 逐字摘取连续不重叠的原文，省略分隔标点；两种方式不可混搭。
         示例 fragments 为 打开计时台 / 开始计时 / 然后在当前文档输入日期 / 最后停止计时 ，则 {"mode":"workflow","workflow":[{"op":"start","through":2,"app":"Timer","mention":"计时台"},{"op":"operate","through":3,"app":"current"},{"op":"stop","through":4,"reuse":1}]}。
         app 填应用正式名称，mention 为原话所提的应用名。任何阶段的 app=current 都指用户发出命令时的前台窗口，last 为对话上一次窗口。用户说当前浏览器/网页时用 app=current,browser=true，绝不新开站点。返回计划内某个阶段的窗口用 reuse（从1开始的阶段序号，不是片段编号）。仅打开用 open，成对启停用 start 和 stop，stop 必须 reuse 指向 start。其余用 operate，单独保留消息的收件人和内容。
-        逐阶段指定交互能力。需要先看图时 visual=true。依次点击新出现的目标、打靶、轮流下棋、选牌等每一次都要观察一个新局面的活动用 turnBased=true；持续按键控制移动或躲避用 trackMotion=true。两者二选一，绘图用 drawing=true，新建文档用 newDocument=true。
+        逐阶段指定交互能力。需要先看图时 visual=true。依次点击新出现的目标、打靶、按颜色或画面信号快速反应、轮流下棋、选牌等每一次都要观察一个新局面的活动用 turnBased=true；持续按键控制移动或躲避用 trackMotion=true。两者二选一，绘图用 drawing=true，新建文档用 newDocument=true。
         若后续明确要求把本轮新产生的文件发送给某人，单列 {"op":"deliver","through":末片段编号,"app":"接收应用","mention":"原文应用名","from":来源start的阶段号,"kind":"video或audio或image","recipient":"收件人原文"}。文件来自前面已停止的操作，不能查找旧文件，不能发文字代替，不要在其他阶段填写 from/kind/recipient。
         """;
 

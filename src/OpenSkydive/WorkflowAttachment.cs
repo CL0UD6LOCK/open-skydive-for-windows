@@ -153,7 +153,12 @@ internal sealed partial class Agent
             var editor=MessageEvidence.Editor(view);
             bool local=baseline==null && selected!=null && editor!=null && MessageEvidence.NamedComposer(editor);
             AttachmentView check;
-            if (local) check=new("composer",recipient,Id:editor!.Id);
+            // A freshly added, explicitly self-attributed file receipt can
+            // be checked without asking vision to transcribe a filename.
+            if (submitted && target==initial && baseline!=null &&
+                MessageEvidence.NewOutgoing(baseline,view,request,name,attachment:true))
+                check=new("outgoing",recipient,name,Single:true);
+            else if (local) check=new("composer",recipient,Id:editor!.Id);
             else
             {
                 if (autoVision) view=await WithImage(target,null,view,false,ct,detail:true);
@@ -203,7 +208,7 @@ internal sealed partial class Agent
                     recipient.Equals(c.Name,StringComparison.OrdinalIgnoreCase)).ToArray();
                 if (rows is [var row]) await Click(view,new("click",row.Id));
                 else if (rows.Length==0 && view.Image!=null && check.X is >=0 and <=1000 && check.Y is >=0 and <=1000)
-                    await Click(view,new("point",Text:recipient,X:check.X.Value,Y:check.Y.Value,Chat:"compose"){Purpose="body"});
+                    await Click(view,new("point",Text:recipient,X:check.X.Value,Y:check.Y.Value));
                 else throw Unverified();
                 continue;
             }

@@ -7,8 +7,8 @@ namespace OpenSkydive;
 
 internal static partial class Acceptance
 {
-    // Isolate the local visual feedback and mouse dispatch pipeline. This is
-    // intentionally not a measurement of planner or network latency.
+    // The baseline isolates the local feedback loop. Program mode starts from
+    // a natural-language request and never gets the baseline's click helper.
     internal static int ReactionTest(Application app, string mode)
     {
         app.ShutdownMode = ShutdownMode.OnExplicitShutdown;
@@ -18,15 +18,19 @@ internal static partial class Acceptance
             var id = "SkyTabs-" + Guid.NewGuid().ToString("N");
             var report = mode[2..] + ".txt";
             var kind = mode == "--reaction-chrome-test" ? BrowserKind.Chrome : BrowserKind.Edge;
+            bool program = mode == "--reaction-program-test";
+            var watch = Stopwatch.StartNew();
+            void Log(string line) => File.AppendAllText(report, $"{watch.ElapsedMilliseconds}ms {line}\n");
             Target? target = null;
             var result = 1;
             try
             {
-                using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(45));
+                using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(program ? 95 : 45));
                 var ct = timeout.Token;
                 var folder = Directory.CreateTempSubdirectory(id).FullName;
                 var file = Path.Combine(folder, "reaction.html");
-                File.WriteAllText(report, $"browser={kind} localVisualLoop=True modelCalls=0 trials={trials}\n");
+                File.WriteAllText(report, program ? $"browser={kind} program=True trials={trials}\n" :
+                    $"browser={kind} localVisualLoop=True modelCalls=0 trials={trials}\n");
                 // Only the final score (or failure) is exposed in the window
                 // title. No cue time or page state is communicated to the driver.
                 await File.WriteAllTextAsync(file, $$"""
@@ -36,20 +40,23 @@ internal static partial class Acceptance
                       body { margin:0; }
                       button { width:100vw; height:100vh; border:0; background:#bf3341; color:white; font:600 36px system-ui; }
                       button.go { background:#168550; }
+                      button.done { background:#294160; }
                     </style>
-                    <button aria-label="{{id}}">Click to start</button>
+                    <button aria-label="{{id}}">Click to start · {{trials}} rounds</button>
                     <script>
                       const surface=document.querySelector('button'), scores=[];
                       let phase='start', start;
                       function finish(message) {
-                        phase='done'; surface.textContent=message; document.title='{{id}} '+message;
+                        phase='done'; surface.className='done';
+                        surface.textContent=message.startsWith('scores=') ? 'Complete · {{trials}} / {{trials}}' : message;
+                        document.title='{{id}} '+message;
                       }
                       surface.addEventListener('click', e=>{
                         if(!e.isTrusted || e.pointerType!=='mouse' || e.button!==0) return finish('invalid');
                         if(phase==='go') scores.push(Math.round(performance.now()-start));
                         else if(phase!=='start') return finish('premature');
                         if(scores.length==={{trials}}) return finish('scores='+scores.join(','));
-                        phase='wait'; surface.className=''; surface.textContent='Wait for green';
+                        phase='wait'; surface.className=''; surface.textContent='Wait for green · '+scores.length+' / {{trials}}';
                         setTimeout(()=>requestAnimationFrame(()=>{
                           if(phase!=='wait') return;
                           surface.className='go'; surface.textContent='Click now';
@@ -61,41 +68,32 @@ internal static partial class Acceptance
                 target = await Browser.Launch(new Uri(file), ct, Path.Combine(folder, "profile"), kind, id);
                 try { await FocusTest(target, ct); }
                 catch (InvalidOperationException) { await target.Activate(ct); }
-                var bounds = Bounds(target.Handle);
                 var primary = Pointer();
-                var baseline = await FrameWatch.ReadLocal(target, bounds, ct);
-                var frames = 0;
-                void Check()
+                int frames;
+                if (program)
                 {
-                    target.Guard(ct);
-                    if (!Title(target.Handle).StartsWith(id + " ready ") || Pointer() != primary)
-                        throw new Exception("Pointer moved, active page changed or an unexpected click was received.");
-                }
-                // Keep clear of Chromium's static text child in the middle.
-                var point = new Pt(bounds.Left + bounds.Width / 4, bounds.Top + bounds.Height * 3 / 4);
-                Task Click() => Task.Run(() => WindowImage.Click(target, bounds, point, ct,
-                    expectedButton: id, beforeDown: Check), ct);
-                async Task WaitForChange(bool changed)
-                {
-                    var deadline = Environment.TickCount64 + 5000;
-                    do
+                    string goal = $"完成当前网页的反应速度训练。先点击一次开始，然后每次等背景变绿立即点击一次，恢复红色后自动进入下一轮，共 {trials} 次变绿，完成后停下。";
+                    var model = Live();
+                    var route = await model.Decide(goal, ct);
+                    Log($"route={route.Mode}@{route.App} turnBased={route.TurnBased} routingCalls=1");
+                    if (route.Mode != "operate" || !route.TurnBased) throw new Exception("Missing visual reaction route");
+                    var agent = new Agent(model, Log, true) { TurnBased=route.TurnBased, VisualFirst=route.Visual, MotionTrace=Log };
+                    var run = Stopwatch.StartNew();
+                    try { await agent.Run(target, goal, ct); }
+                    finally
                     {
-                        Check();
-                        var current = await FrameWatch.ReadLocal(target, bounds, ct);
-                        frames++;
-                        if (baseline.Differs(current, null) == changed) return;
-                        await Task.Delay(5, ct);
-                    } while (Environment.TickCount64 < deadline);
-                    throw new TimeoutException(changed ? "No visual cue detected." : "No visual reset detected.");
+                        Log($"runMs={run.ElapsedMilliseconds} calls={agent.ModelCalls} modelMs={agent.ModelMs} " +
+                            $"images={agent.VisualRounds} actions={agent.Count} outcome={agent.Outcome}");
+                    }
+                    if (agent.Count != trials + 1 || string.IsNullOrWhiteSpace(agent.Outcome))
+                        throw new Exception("Expected one start and five reactions");
+                    if (agent.ModelCalls is < 1 or > 4) throw new Exception("Expected local execution between cues");
+                    frames = agent.LocalFrames;
+                    await Task.Delay(200, ct);
                 }
-                Check();
-                await Click();
-                for (var i = 0; i < trials; i++)
+                else
                 {
-                    // Wait for the previous cue to disappear before rearming.
-                    if (i > 0) await WaitForChange(false);
-                    await WaitForChange(true);
-                    await Click();
+                    frames = await ReactionBaseline(target, id, primary, trials, ct);
                 }
                 var prefix = id + " scores=";
                 for (int i = 0; i < 20 && !Title(target.Handle).StartsWith(prefix); i++) await Task.Delay(100, ct);
@@ -119,5 +117,45 @@ internal static partial class Acceptance
             }
         };
         return app.Run();
+    }
+
+    static async Task<int> ReactionBaseline(Target target, string id, Pt primary, int trials, CancellationToken ct)
+    {
+        var bounds = Bounds(target.Handle);
+        var baseline = await FrameWatch.ReadLocal(target, bounds, ct);
+        var frames = 0;
+        void Check()
+        {
+            target.Guard(ct);
+            if (!Title(target.Handle).StartsWith(id + " ready ") || Pointer() != primary)
+                throw new Exception("Pointer moved, active page changed or an unexpected click was received.");
+        }
+        // Keep clear of Chromium's static text child in the middle.
+        var point = new Pt(bounds.Left + bounds.Width / 4, bounds.Top + bounds.Height * 3 / 4);
+        Task Click() => Task.Run(() => WindowImage.Click(target, bounds, point, ct,
+            expectedButton: id, beforeDown: Check), ct);
+        async Task WaitForChange(bool changed)
+        {
+            var deadline = Environment.TickCount64 + 5000;
+            do
+            {
+                Check();
+                var current = await FrameWatch.ReadLocal(target, bounds, ct);
+                frames++;
+                if (baseline.Differs(current, null) == changed) return;
+                await Task.Delay(5, ct);
+            } while (Environment.TickCount64 < deadline);
+            throw new TimeoutException(changed ? "No visual cue detected." : "No visual reset detected.");
+        }
+        Check();
+        await Click();
+        for (var i = 0; i < trials; i++)
+        {
+            // Wait for the previous cue to disappear before rearming.
+            if (i > 0) await WaitForChange(false);
+            await WaitForChange(true);
+            await Click();
+        }
+        return frames;
     }
 }

@@ -16,6 +16,17 @@ internal static partial class Acceptance
         var send=new ControlRef(1,"Button","发送",new(5,5,20,20),null!,false,false);
         var view=new Snapshot(new(0,0,50,50),[send]);
         var draft=new AttachmentView("draft","Studio","sample.mp4",1,Single:true);
+        var contact=send with { Id=2, Role="ListItem", Name="Studio", State="Selected" };
+        var request=new DirectMessage("Studio","");
+        var empty=view with { Items=[contact] };
+        var receipt=view with { Items=[contact,send with { Name="You sent a file: sample.mp4" }] };
+        bool Received(Snapshot before,Snapshot after) =>
+            MessageEvidence.NewOutgoing(before,after,request,"sample.mp4",attachment:true);
+        if (!Received(empty,receipt) || Received(receipt,receipt) || Received(view,receipt) ||
+            Received(empty,receipt with { Items=[..receipt.Items, send with { Name="发送失败" }] }) ||
+            Received(empty,receipt with { Items=[contact,send with { Name="Me: sample.mp4" }] }) ||
+            Received(empty,receipt with { Items=[contact,send with { Name="我已发送文件：old-sample.mp4" }] }))
+            throw new Exception("Wrong attachment or stale receipt");
         if (BitConverter.ToInt32(data)!=20 || BitConverter.ToInt32(data,16)!=1 ||
             Encoding.Unicode.GetString(data,20,data.Length-20)!=file+"\0\0" ||
             !WorkflowAttachment.Authorizes("把视频文件发给微信里的文件传输助手","文件传输助手","微信") ||

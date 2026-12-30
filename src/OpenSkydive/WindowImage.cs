@@ -369,7 +369,7 @@ internal static partial class WindowImage
     }
 
     internal static void Click(Target t, Box bounds, Pt p, CancellationToken ct, string? expectedButton = null,
-        Action? commit = null, Action? attempted = null, LegacyTarget? legacy = null, Action? beforeDown = null)
+        Action? commit = null, Action? attempted = null, LegacyTarget? legacy = null, Action? beforeDown = null, bool rapid = false)
     {
         var label = legacy == null ? Desktop.CheckPixel(t, p, ct) : legacy.Name;
         if (expectedButton != null && label != expectedButton)
@@ -385,7 +385,7 @@ internal static partial class WindowImage
         if (!PostMessageW(h, 0x200, 0, packed))
             throw new InvalidOperationException("目标拒绝鼠标移动消息。");
         // Let the target process its hover state before posting the button pair.
-        if (ct.WaitHandle.WaitOne(70)) ct.ThrowIfCancellationRequested();
+        if (ct.WaitHandle.WaitOne(rapid ? 8 : 70)) ct.ThrowIfCancellationRequested();
         if (legacy != null && !LegacyCheck.Matches(legacy, p)) throw new MovedPointException();
         beforeDown?.Invoke();
         t.Guard(ct);

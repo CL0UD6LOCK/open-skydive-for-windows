@@ -101,6 +101,9 @@ internal sealed partial class Agent
         while (true)
         {
             var view = await Capture();
+#if DEVTOOLS
+            SteeringFrame?.Invoke(view);
+#endif
             var frame = view.LocalFrame!;
             if (previousBounds != view.Bounds) { prior = null; lastGesture = null; }
             previousBounds = view.Bounds;
@@ -186,7 +189,22 @@ internal sealed partial class Agent
             }
             Step[] steps;
             GridLayout? grid = null;
-            if ((plan.State != "setup" || !played) && plan.Gesture(desktop) is { } gesture)
+            var series=PointerProgram.Compile(frame,plan,played,!desktop);
+            if (plan.State=="program")
+            {
+                if (series==null)
+                {
+                    Retry("此程序或目标未核实。请重新检查 program 的区域和触发条件，或用 choose 单击当前图形。");
+                    continue;
+                }
+                lockedTab ??= observedTab;
+                prior=null;
+                axes=null;
+                selection=null;
+                steps=[];
+                status(UiLang.Pick("正在本机执行视觉程序 · Esc 停止","Running local visual program · Esc to stop"));
+            }
+            else if ((plan.State != "setup" || !played) && plan.Gesture(desktop) is { } gesture)
             {
                 if (plan.State == "choose") lockedTab ??= observedTab;
                 prior = null;
@@ -221,6 +239,7 @@ internal sealed partial class Agent
                     : "尚未核实有效操作，请对照当前画面重新判断。");
                 continue;
             }
+            MotionTrace?.Invoke($"state={plan.State} repeat={plan.Repeat} budget={plan.StepBudget} local={series!=null} rules={System.Text.Json.JsonSerializer.Serialize(plan.Program)}");
             int key = SceneKey(frame, grid?.Region);
             if (selection is { } active && active.Scene == key && grid != null)
             {
@@ -234,12 +253,13 @@ internal sealed partial class Agent
             else selection = null;
             bool fresh = seen.Add(key);
             budget.Observe(Count, fresh && seen.Count > 1, RenewTimeout);
-            if (budget.NeedsRevision(Count, steps.Length, plan.StepBudget))
+            int reserve=series==null ? steps.Length : 1;
+            if (budget.NeedsRevision(Count, reserve, plan.StepBudget))
             {
                 events.Add($"已执行 {Count} 步，目标状态有新进展。若未完成且需继续，请重新估算包含已执行步骤的 stepBudget 总上限。此次还未点击。");
                 continue;
             }
-            budget.Reserve(Count, steps.Length, plan.StepBudget);
+            budget.Reserve(Count, reserve, plan.StepBudget);
             bool completed = true;
             try
             {
@@ -247,11 +267,36 @@ internal sealed partial class Agent
                 // source and destination can cover the newly selected object.
                 foreach (var step in steps)
                     if (step.Op != "key") Avoid?.Invoke(WindowImage.PointFor(view.Bounds, step));
-                for (int i = 0; i < steps.Length; i++)
+                int batch = series == null ? steps.Length : Math.Min(64, Math.Min(series.Actions, budget.Limit!.Value - Count));
+                long batchStart = Environment.TickCount64;
+                int before = Count;
+                for (int i = 0; i < batch; i++)
                 {
-                    var s = steps[i];
+                    Step s;
+                    if (series == null) s = steps[i];
+                    else
+                    {
+                        var next=await NextTargetFrame(target,view,series,i==0,batchStart+30000,ct);
+                        if (next == null)
+                        {
+                            events.Add($"本机在规则 {series.RuleIndex} 等待超时或目标改变，还剩 {series.Actions} 次。不要重复启动。");
+                            if (Count==before)
+                            {
+                                Retry("等待画面信号超时，未点击。请重新判断当前状态。");
+                                completed=false;
+                            }
+                            break;
+                        }
+                        (var sample,s)=next.Value;
+                        view=view with { LocalFrame=sample };
+                        if (i>0)
+                        {
+                            budget.Observe(Count,true,RenewTimeout);
+                            budget.Reserve(Count,1,null);
+                        }
+                    }
                     int state = SceneKey(view.LocalFrame!, grid?.Region);
-                    if (sent.Any(a => a.Scene == state && SameTurnGesture(a.Action, s)))
+                    if ((series==null || i==0) && sent.Any(a => a.Scene == state && SameTurnGesture(a.Action, s)))
                     {
                         Retry($"当前画面已试过 {s.Op} {s.Text}，请重新判断手势或目标，勿重放相同操作。");
                         completed = false; break;
@@ -265,7 +310,7 @@ internal sealed partial class Agent
                             Avoid?.Invoke(pt);
                             if (!Hit(target.Handle, pt)) await Task.Delay(60, ct);
                             if (!Hit(target.Handle, pt)) throw new ObscuredTargetException();
-                            if (!desktop && !await Read(() => InBrowserDocument(target, null, pt, false), ct))
+                            if (!desktop && series==null && !await Read(() => Desktop.FreshHit(target,pt,ct,() => InBrowserDocument(target, null, pt, false)), ct))
                                 throw new TargetUnavailableException("所选位置不在网页内容区。");
                         }
                         await CheckTab();
@@ -286,8 +331,9 @@ internal sealed partial class Agent
                                 if (steps.Any(p => view.LocalFrame!.Differs(current, p, true)))
                                     throw new MovedPointException();
                             }
-                            await Dispatch(target, goal, browser, view, s, events, pointer, null, ct);
+                            await Dispatch(target, goal, browser, view, s, events, pointer, null, ct, program:series);
                         }
+                        if (series!=null && i>0) misses=0;
                         if (plan.State != "setup") played = true;
                         else observedTab = null;
                         sent.Add((state, s));
@@ -303,6 +349,7 @@ internal sealed partial class Agent
                         else Retry(e.Message);
                         completed = false; break;
                     }
+                    if (series != null) continue;
                     await Task.Delay(180, ct);
                     if (grid != null && i == 0 && selection == null)
                     {
@@ -334,6 +381,11 @@ internal sealed partial class Agent
                         view = after;
                     }
                 }
+                if (series != null && Count>before)
+                {
+                    events.Add($"本机已逐帧匹配并点击 {Count-before} 次。请按新图判断剩余目标或最终结果。");
+                    MotionTrace?.Invoke($"local clicks={Count-before} elapsed={Environment.TickCount64-batchStart}ms");
+                }
             }
             finally { Reveal?.Invoke(); }
             if (completed)
@@ -344,6 +396,27 @@ internal sealed partial class Agent
                 await Task.Delay(260, ct);
             }
         }
+    }
+
+    async Task<(Sample,Step)?> NextTargetFrame(Target target, Snapshot view, PointerProgram series,
+        bool first, long stopAt, CancellationToken ct)
+    {
+        var bounds=view.Bounds;
+        long deadline = Math.Min(stopAt,Environment.TickCount64+series.TimeoutMs);
+        if (first && series.UseInitialFrame && series.Next(view.LocalFrame!) is { } initial) return (view.LocalFrame!,initial);
+        do
+        {
+            await Task.Delay(10,ct);
+            target.Guard(ct);
+            if (Bounds(target.Handle)!=bounds) return null;
+            var t = Environment.TickCount64;
+            var frame = await FrameWatch.ReadLocal(target,bounds,ct);
+            LocalFrames++;
+            CaptureMs += Environment.TickCount64-t;
+            if (Environment.TickCount64>=deadline) return null;
+            if (series.Next(frame) is { } step) return (frame,step);
+        } while (Environment.TickCount64<deadline);
+        return null;
     }
 
     internal static bool SameTurnGesture(Step a, Step b) =>

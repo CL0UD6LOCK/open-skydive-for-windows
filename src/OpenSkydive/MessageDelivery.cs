@@ -113,7 +113,7 @@ internal static class MessageEvidence
     // A new, explicitly self-attributed copy of the exact submitted text is
     // stronger evidence than an empty composer or a model's guess. Never
     // infer authorship from alignment, or count an old message twice.
-    internal static bool NewOutgoing(Snapshot before, Snapshot after, DirectMessage request, string text)
+    internal static bool NewOutgoing(Snapshot before, Snapshot after, DirectMessage request, string text, bool attachment=false)
     {
         if (text.Length == 0 || Selected(before, request) == null || Selected(after, request) == null) return false;
         bool Outgoing(ControlRef c)
@@ -121,9 +121,16 @@ internal static class MessageEvidence
             if (c.Editable || c.SearchField || !c.Name.EndsWith(text, StringComparison.Ordinal)) return false;
             var prefix = c.Name[..^text.Length].TrimEnd();
             if (prefix.Length == 0 || c.Name.Length == prefix.Length + text.Length && prefix[^1] is not (':' or '：')) return false;
-            return prefix.TrimEnd(':','：',' ').ToLowerInvariant() is
+            var author=prefix.TrimEnd(':','：',' ').ToLowerInvariant();
+            if (attachment)
+                return author is "我已发送文件" or "我已发出文件" or "我发送的文件" or "我已发送附件" or
+                    "you sent a file" or "you sent file" or "you sent an attachment" or "file sent by you";
+            return author is
                 "我" or "我已发出" or "我已发送" or "我发送的消息" or "已发送" or "me" or "you" or "you sent" or "sent by you" or "outgoing";
         }
+        if (attachment && after.Items.Any(c => c.Name.Trim().ToLowerInvariant() is "发送失败" or "未送达" or "重发" or
+            "发送中" or "待发送" or "上传中" or "sending" or "pending" or "uploading" or "failed to send" or "not delivered" or "retry sending"))
+            return false;
         return !before.Items.Any(Outgoing) && after.Items.Count(Outgoing) == 1 &&
             !after.Items.Any(c => !before.Items.Any(b => b.Name == c.Name) &&
                 c.Name.Trim().ToLowerInvariant() is "发送失败" or "未送达" or "重发" or "failed to send" or "not delivered" or "retry sending");

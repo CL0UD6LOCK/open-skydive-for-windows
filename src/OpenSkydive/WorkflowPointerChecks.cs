@@ -109,7 +109,6 @@ internal static partial class Acceptance
                 events.Add(starting ? "start" : Finished() ? "stop" : "early-stop");
                 toggle.Content = starting ? (handoff ? "停止录制" : "停止采样") : startLabel;
             };
-            if (handoff) receiver.Show();
             sampler.Show();
             var first = new Target(new WindowInteropHelper(sampler).Handle, Environment.ProcessId, sampler.Title, sampler.Title);
             await FocusTest(first, ct);
@@ -118,12 +117,28 @@ internal static partial class Acceptance
             {
                 token.ThrowIfCancellationRequested();
                 if (handoff && phase.Op=="deliver" && events is ["start","original","stop"])
+                {
+                    if (!receiver.IsVisible) throw new InvalidOperationException("fixture receiver unavailable");
                     return Task.FromResult(new Target(new WindowInteropHelper(receiver).Handle,Environment.ProcessId,receiver.Title,receiver.Title));
+                }
                 if (phase.App!="current" || events is not ["start"]) throw new Exception("Unexpected handoff");
                 events.Add("original");
                 return Task.FromResult(state.Origins[(phase.App,phase.Browser)]);
             }
-            await agent.RunWorkflow(first, goal, phases, Locate, ct);
+            try { await agent.RunWorkflow(first, goal, phases, Locate, ct); }
+            catch (InvalidOperationException e) when (handoff && e.InnerException?.Message == "fixture receiver unavailable")
+            {
+                if (agent.PausedWorkflow is not { RetryLookup:true, Results.Length:3, Entered:false, Uncertain:false } retry ||
+                    retry.State.Files[1].Path != path || events is not ["start","original","stop"])
+                    throw new Exception("Lost verified handoff at lookup failure");
+                Log($"lookup checkpoint at 3/4 calls={agent.ModelCalls} images={agent.VisualRounds} actions={agent.Count}");
+                sampler.Hide();
+                receiver.Show();
+                var resumed = await retry.ResolveRetry(Locate, ct);
+                await FocusTest(resumed.Foreground, ct);
+                agent = new Agent(model, Log, true) { Closures = resumed.Closures, WorkflowState = resumed.State };
+                await agent.RunWorkflow(resumed.Foreground, resumed.Goal, resumed.Phases, Locate, ct, resumed);
+            }
             Log($"calls={agent.ModelCalls} images={agent.VisualRounds} actions={agent.Count} outcome={agent.Outcome}");
             if (handoff)
             {

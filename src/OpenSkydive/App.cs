@@ -14,7 +14,8 @@ internal static class App
         if (args is ["--portrait-live" or "--open-source-live" or "--find-open-live" or "--recent-live" or "--recent-saved-live" or "--recent-route"]) return Acceptance.DocumentOpenCheck(app,args[0]);
         if (args is ["--handoff-live"]) return Acceptance.VerificationHandoff(app);
         if (args is ["--webgl-live" or "--webgl-system-live"]) return Acceptance.WebGL(app, args[0]);
-        if (args is ["--reaction-test" or "--reaction-chrome-test"]) return Acceptance.ReactionTest(app, args[0]);
+        if (args is ["--reaction-test" or "--reaction-chrome-test" or "--reaction-program-test"]) return Acceptance.ReactionTest(app, args[0]);
+        if (args is ["--repeat-pointer-test" or "--repeat-pointer-shape-test" or "--repeat-pointer-live"]) return Acceptance.RepeatPointerCheck(app, args[0]);
         if (args is ["--hover-chrome-test" or "--hover-edge-test" or "--hover-live" or "--hover-system-live" or "--hover-system-test"]) return Acceptance.HoverTest(app, args[0]);
         if (args is ["--creative-live" or "--creative-fixture" or "--dialog-live" or "--photo-fixture" or "--photo-live"]) return Acceptance.Creative(app, args[0]);
         if (args is ["--embedded-live" or "--embedded-probe"]) return Acceptance.EmbeddedSearch(app, args[0]);

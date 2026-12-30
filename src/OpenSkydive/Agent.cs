@@ -377,7 +377,7 @@ internal sealed partial class Agent(IPlanner planner, Action<string> status, boo
         return result;
     }
     async Task<string?> Dispatch(Target target, string goal, Browser? browser, Snapshot view, Step action, List<string> history,
-        PointerWindow pointer, PointAttempts? attempts, CancellationToken ct)
+        PointerWindow pointer, PointAttempts? attempts, CancellationToken ct, PointerProgram? program = null)
     {
         HoverInput.CheckTakeover();
         var fromHover = lastHover == (target.Handle, target.Pid, view.Location);
@@ -449,9 +449,20 @@ internal sealed partial class Agent(IPlanner planner, Action<string> status, boo
                 Avoid?.Invoke(point);
                 if (!Hit(target.Handle, point)) throw new ObscuredTargetException();
             }
-            await pointer.Move(point, view.Bounds, ct);
-            try { button = await Read(() => Desktop.CheckPixel(target, point, ct), ct); }
-            catch (TimeoutException) { throw new InvalidOperationException("检查画面落点归属超时，未发送点击。"); }
+            if (program != null)
+            {
+                pointer.Place(point);
+                var hit=await Read(()=>Desktop.CheckCanvasPixel(target,point,ct,program.Web,program.Document),ct);
+                program.Document ??= hit.Document;
+                button=hit.Label;
+                if (!string.IsNullOrEmpty(button) && IsSensitive(button)) throw new MovedPointException();
+            }
+            else
+            {
+                await pointer.Move(point, view.Bounds, ct);
+                try { button = await Read(() => Desktop.CheckPixel(target, point, ct), ct); }
+                catch (TimeoutException) { throw new InvalidOperationException("检查画面落点归属超时，未发送点击。"); }
+            }
             if (s.Adjusted) attempts!.CheckLabel(button);
         }
         else if (control != null && !hasFocus)
@@ -514,7 +525,7 @@ internal sealed partial class Agent(IPlanner planner, Action<string> status, boo
                 throw new ComposerFocusException(UiLang.Pick("落点在搜索框，未输入。", "The target is a search box. Nothing typed."));
             await PointerWindow.DispatchOnce(target, commit =>
             {
-                if (FrameWatch.Changed(target, view, s, ct, settle: TurnBased))
+                if (FrameWatch.Changed(target, view, s, ct, settle: TurnBased && program==null, program:program))
                     throw new TargetUnavailableException("落点附近画面已变化，未执行点击。");
                 s.Button?.Recheck();
                 if (editor != null && editor.Role == "Edit")
@@ -525,7 +536,7 @@ internal sealed partial class Agent(IPlanner planner, Action<string> status, boo
                 if (SystemMouse || SystemDragOnly && Drawing && browser==null && editor==null &&
                     button=="" && IsCanvasDab(view,s,point))
                     WindowImage.PointerGesture(target,null,view,s,point,true,commit,Attempted,ct,button);
-                else WindowImage.Click(target, view.Bounds, point, ct, button, commit, Attempted);
+                else WindowImage.Click(target, view.Bounds, point, ct, button, commit, Attempted, rapid: program!=null);
             }, TimeSpan.FromSeconds(5), ct);
         }
         else if (s.Op is "doubleClick" or "rightClick" or "scroll")

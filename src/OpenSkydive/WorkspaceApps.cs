@@ -59,9 +59,27 @@ internal static class WorkspaceApps
     static bool InProgramFiles(string path) => InstallRoots.Any(root =>
         path.StartsWith(root + "\\", StringComparison.OrdinalIgnoreCase));
 
+    // A localized shell label need not appear in the executable's version
+    // resources. Some classic registrations instead identify the executable
+    // by its exact path relative to a known Program Files folder. Compare
+    // against the validated target, never expand or execute an opaque ID.
+    static bool IdentifiesExecutable(string? id, string path)
+    {
+        if (string.IsNullOrEmpty(id)) return false;
+        bool Matches(string folderId, Environment.SpecialFolder folder)
+        {
+            var root = Path.TrimEndingDirectorySeparator(Environment.GetFolderPath(folder));
+            return root.Length != 0 && path.StartsWith(root + "\\", StringComparison.OrdinalIgnoreCase) &&
+                id.Equals(folderId + path[root.Length..], StringComparison.OrdinalIgnoreCase);
+        }
+        return Matches("{905E63B6-C1BF-494E-B29C-65B732D3D21A}", Environment.SpecialFolder.ProgramFiles) ||
+            Environment.Is64BitProcess && Matches("{6D809377-6AF0-444B-8957-A3773F02200E}", Environment.SpecialFolder.ProgramFiles) ||
+            Matches("{7C5A40EF-A0FB-4BFC-874A-C0F2E0B9FA8E}", Environment.SpecialFolder.ProgramFilesX86);
+    }
+
     // An AppsFolder entry may name a classic desktop program. Only take
     // its local executable, never a command, protocol or shortcut action.
-    internal static string? DesktopPath(string displayName, string? target, string? arguments)
+    internal static string? DesktopPath(string displayName, string? target, string? arguments, string? shellId = null)
     {
         if (string.IsNullOrWhiteSpace(displayName) || displayName.Any(char.IsControl) ||
             !string.IsNullOrWhiteSpace(arguments) || string.IsNullOrWhiteSpace(target) ||
@@ -75,7 +93,7 @@ internal static class WorkspaceApps
                 Native.IsBlocked(stem) || Native.IsBlocked(AppCatalog.Compact(displayName)) ||
                 Regex.IsMatch(stem + " " + displayName, @"(?i)unins|install|setup|update|terminal|console|script|shell|password|卸载|安装程序|终端|命令提示符|密码管理") ||
                 !File.Exists(path)) return null;
-            if (SameName(displayName, stem)) return path;
+            if (SameName(displayName, stem) || IdentifiesExecutable(shellId, path)) return path;
             var info = FileVersionInfo.GetVersionInfo(path);
             return SameName(displayName, info.ProductName) || SameName(displayName, info.FileDescription) ? path : null;
         }

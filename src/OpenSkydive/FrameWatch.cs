@@ -72,12 +72,22 @@ internal static class FrameWatch
     // Runs on a worker before committing input. Only a return to the original
     // observation can clear a transient change. Never adopt the new frame here.
     internal static bool Changed(Target t, Snapshot view, Step point, CancellationToken ct,
-        bool settle = false, Step? destination = null)
+        bool settle = false, Step? destination = null, PointerProgram? program = null)
     {
         var first = Reference(view);
         for (int attempt = 0; ; attempt++)
         {
             var current = Sample.From(WindowImage.Frame(t, view.Bounds, Size, ct));
+            if (program is { Tracking:true })
+            {
+                // A new graphic can be scaling or fading in. Recheck the
+                // whole learned patch instead of a fixed 11px centre sample.
+                if (program.ValidOn(current)) return false;
+                if (attempt>=2) return true;
+                if (ct.WaitHandle.WaitOne(12)) ct.ThrowIfCancellationRequested();
+                continue;
+            }
+            if (program != null && !program.ValidOn(current)) return true;
             if (!first.Differs(current, point) && (destination == null || !first.Differs(current, destination)) &&
                 !(point.Op=="drag" && point.Points?.Any(p=>p is [int x,int y] &&
                     first.Differs(current,point with {X=x,Y=y}))==true))

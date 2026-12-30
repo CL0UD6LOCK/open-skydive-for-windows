@@ -69,7 +69,31 @@ internal static partial class Acceptance
                     Check(WorkspaceApps.DesktopPath("dotnet", host, null) == host, "argument-free-entry");
                     Check(WorkspaceApps.DesktopPath("Other Product", host, null) == null, "mismatched-entry");
                     Check(WorkspaceApps.DesktopPath("dotnet", host, "--help") == null, "shortcut-arguments");
+                    const string known = @"{905E63B6-C1BF-494E-B29C-65B732D3D21A}\dotnet\dotnet.exe";
+                    const string native = @"{6d809377-6af0-444b-8957-a3773f02200e}\dotnet\DOTNET.exe";
+                    Check(WorkspaceApps.DesktopPath("本地应用", host, null, known) == host &&
+                        (!Environment.Is64BitProcess || WorkspaceApps.DesktopPath("本地应用", host, "", native) == host),
+                        "localized-registration");
+                    Check(WorkspaceApps.DesktopPath("本地应用", host, null, known.Replace("dotnet.exe","other.exe")) == null &&
+                        WorkspaceApps.DesktopPath("本地应用", host, null, known.Replace(@"\dotnet\", @"\..\dotnet\")) == null &&
+                        WorkspaceApps.DesktopPath("本地应用", host, null, "{00000000-0000-0000-0000-000000000000}" + known[38..]) == null &&
+                        WorkspaceApps.DesktopPath("本地应用", host, "--help", known) == null &&
+                        WorkspaceApps.DesktopPath("卸载工具", host, null, known) == null, "localized-reject");
                 }
+
+                var localized = new PackagedApps.Entry("创作工具", "desktop", exe);
+                var another = new PackagedApps.Entry("另一工具", "desktop2", Path.Combine(root, "Other", "Studio.exe"));
+                var store = new PackagedApps.Entry("Studio", "store");
+                static HashSet<string> Key(string key) => new(StringComparer.OrdinalIgnoreCase) { AppCatalog.Compact(key) };
+                Check(PackagedApps.Matches([localized], Key("创作工具")) is [var byLabel] && byLabel == localized &&
+                    PackagedApps.Matches([localized], Key("studio.exe")) is [var byFile] && byFile == localized &&
+                    PackagedApps.Matches([localized, localized with { Name = "工具" }], Key("STUDIO")) is [var byStem] &&
+                    byStem == localized, "localized-alias");
+                Check(PackagedApps.Matches([localized, another], Key("Studio")).Length == 2 &&
+                    PackagedApps.Matches([localized, another with { Name = localized.Name }], Key("创作工具")).Length == 2 &&
+                    PackagedApps.Matches([localized, store], Key("Studio")) is [var exact] && exact == store &&
+                    PackagedApps.Matches([localized, store], Key("Studio"), desktopOnly: true) is [var classic] &&
+                    classic == localized && PackagedApps.Matches([localized], Key("Stud")).Length == 0, "localized-ambiguity");
 
                 Target? Pick(params (Target Window, string Path, string? Company)[] windows) =>
                     WorkspaceApps.PickWindow(exe, name, windows, company).Match;
@@ -105,16 +129,39 @@ internal static partial class Acceptance
                     catch (InvalidOperationException) { selected = null; }
                     Check(selected?.Library != true, "in-app-no-launch");
                 }
-                File.WriteAllText(output, "ok=True paths=True exact=True helper=True ambiguousBlocked=True inApp=True splash=True stableMain=True rebound=True localSource=True visualClick=True mapping=True actions=0");
+                File.WriteAllText(output, "ok=True paths=True localized=True aliases=True exact=True helper=True ambiguousBlocked=True inApp=True splash=True stableMain=True rebound=True localSource=True visualClick=True mapping=True actions=0");
                 return 0;
             }
 
-            Check(string.Equals(appName, "Steam", StringComparison.OrdinalIgnoreCase), "live-client");
             using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(60));
             var ct = timeout.Token;
             // No WPF message loop is running for this dev-only command.
             Task.Run(async () =>
             {
+                if (!string.Equals(appName, "Steam", StringComparison.OrdinalIgnoreCase))
+                {
+                    // Exercise a tray-only or closed registered client by its
+                    // exact display name or executable alias. No model calls.
+                    stage = "resolve-client";
+                    var request = "打开" + appName;
+                    var lookup = Stopwatch.StartNew();
+                    PackagedApps.Warm();
+                    var entry = await AppCatalog.ResolveOption(request, [], new Decision("operate", appName), ct);
+                    Check(entry is { Library: false, Source: "开始菜单" }, "registered-client");
+                    Check(PackagedApps.Mentioned(request, ct).Count(o => o.Name == entry!.Name) == 1, "warm-index");
+                    var lookupMs = lookup.ElapsedMilliseconds;
+                    stage = "open-client";
+                    var opened = await entry!.Open(ct);
+                    stage = "activate";
+                    await opened.Activate(ct);
+                    opened.Guard(ct);
+                    stage = "reuse";
+                    var reused = await entry.Open(ct);
+                    Check(reused.Handle == opened.Handle && reused.Pid == opened.Pid, "same-window");
+                    File.WriteAllText(output, $"ok=True registered=True sameWindow=True lookupMs={lookupMs} " +
+                        $"openAndReuseMs={lookup.ElapsedMilliseconds - lookupMs} clicks=0 screenshots=0");
+                    return;
+                }
                 const string goal = "打开steam下载空洞骑士丝之歌";
                 stage = "discover";
                 var indexing = Stopwatch.StartNew();

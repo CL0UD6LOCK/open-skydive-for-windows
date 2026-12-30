@@ -388,7 +388,89 @@ internal static partial class Desktop
             text = ((ValuePattern)p).Current.Value;
         return text?.Length <= 4096 ? text.Replace("\r\n", "\n").TrimEnd('\r').Replace('\r', '\n') : null;
     }
-    public static string CheckPixel(Target target, Pt p, CancellationToken ct)
+    // Dynamic content can replace an accessibility node halfway through
+    // walking its ancestors. Re-hit-test only a read, never replay input.
+    internal static T FreshHit<T>(Target target, Pt point, CancellationToken ct, Func<T> inspect)
+    {
+        for (int attempt=0; ; attempt++)
+        {
+            target.Guard(ct);
+            if (!Hit(target.Handle,point)) throw new ObscuredTargetException();
+            try { return inspect(); }
+            catch (ElementNotAvailableException)
+            {
+                if (attempt>=2) throw new MovedPointException();
+                if (ct.WaitHandle.WaitOne(16)) ct.ThrowIfCancellationRequested();
+            }
+        }
+    }
+
+    public static string CheckPixel(Target target, Pt p, CancellationToken ct) =>
+        FreshHit(target,p,ct,() => PixelLabel(target,p,ct));
+
+    // One raw walk binds both the canvas and the owning HWND. A text or
+    // image child under an interactive control is not empty canvas space.
+    internal static (string Label, string? Document) CheckCanvasPixel(Target target, Pt p,
+        CancellationToken ct, bool web, string? expectedDoc) => FreshHit(target, p, ct, () =>
+    {
+        var window = UI.FromHandle(target.Handle);
+        var bounds = Bounds(target.Handle);
+        var cache = new CacheRequest { TreeFilter = Automation.RawViewCondition };
+        cache.Add(UI.ControlTypeProperty);
+        cache.Add(UI.IsPasswordProperty);
+        cache.Add(UI.BoundingRectangleProperty);
+        cache.Add(UI.IsInvokePatternAvailableProperty);
+        UI? node;
+        using (cache.Activate()) node = UI.FromPoint(new Point(p.X, p.Y));
+        string label = "";
+        string? document = null;
+        var walker = TreeWalker.RawViewWalker;
+        for (int depth = 0; node != null && depth < 40; depth++, node = walker.GetParent(node, cache))
+        {
+            ct.ThrowIfCancellationRequested();
+            var c = node.Cached;
+            var role = c.ControlType;
+            if (c.IsPassword || role == ControlType.Edit || role == ControlType.ComboBox ||
+                role == ControlType.MenuItem || role == ControlType.Menu || role == ControlType.MenuBar ||
+                role == ControlType.Hyperlink || role == ControlType.SplitButton || role == ControlType.CheckBox ||
+                role == ControlType.RadioButton || role == ControlType.TabItem || role == ControlType.Slider ||
+                role == ControlType.ListItem || role == ControlType.TreeItem || role == ControlType.DataItem ||
+                role == ControlType.ScrollBar || role == ControlType.Spinner || role == ControlType.ToolBar)
+                throw new MovedPointException();
+            if (role == ControlType.Document)
+            {
+                if (node.GetCurrentPropertyValue(ValuePattern.IsReadOnlyProperty, true) is false)
+                    throw new MovedPointException();
+                if (web && document == null)
+                {
+                    document = string.Join(".", node.GetRuntimeId());
+                    if (document.Length == 0 || expectedDoc != null && document != expectedDoc)
+                        throw new InvalidOperationException(UiLang.Pick("当前网页已切换，未继续点击。",
+                            "The active document changed. No further clicks."));
+                }
+            }
+            else if (role == ControlType.Button || node.GetCachedPropertyValue(UI.IsInvokePatternAvailableProperty) is true)
+            {
+                // Providers may expose an entire play surface as one button.
+                // A small named action within it is never the play surface.
+                var name = node.Current.Name.Trim();
+                var rect = c.BoundingRectangle;
+                if (Agent.IsSensitive(name) || (role == ControlType.Button || name.Length > 0) &&
+                    (rect.IsEmpty || !ToBox(rect).Contains(p) || rect.Width < bounds.Width * .35 ||
+                     rect.Height < bounds.Height * .25))
+                    throw new MovedPointException();
+                // Keep the leaf label identical to CheckPixel's pre-press check.
+                if (depth == 0 && role == ControlType.Button) label = name;
+            }
+            if (!Automation.Compare(node, window)) continue;
+            target.Guard(ct);
+            if (web && document == null || !Hit(target.Handle, p)) throw new MovedPointException();
+            return (label, document);
+        }
+        throw new MovedPointException();
+    });
+
+    static string PixelLabel(Target target, Pt p, CancellationToken ct)
     {
         target.Guard(ct);
         var e = UI.FromPoint(new Point(p.X, p.Y));

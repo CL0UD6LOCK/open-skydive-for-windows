@@ -223,7 +223,7 @@ public partial class MainWindow : Window
         if (e.Key == Key.Escape)
         {
             e.Handled = true;
-            if (Busy || revisions.Count != 0) Stop();
+            if (Busy || revisions.Count != 0 || pausedWorkflow != null) Stop();
             else if (speaker != null) StopSpeech();
             else if (Listening || startingVoice) EndVoice();
             else if (Tools.IsVisible) Tools.Visibility = Visibility.Collapsed;
@@ -311,6 +311,7 @@ public partial class MainWindow : Window
         var reference = RecentImage.Pin(goal, LastCapture, captureAt, clipboardAt);
         ImageCopy? imageCopy = null;
         var resume = WorkflowPause.Continue(goal) ? pausedWorkflow : null;
+        WorkflowPause? retryLookup = null;
         if (goal.Length == 0) { Inform(UiLang.Pick("请输入要执行的任务。", "Enter a task first."), true); return; }
         if (!Native.RegisterHotKey(hwnd, 102, 0x4000, 27))
         {
@@ -388,7 +389,10 @@ public partial class MainWindow : Window
                 if (existing.Count != 0)
                     return await LauncherReady.Existing(WindowChoice.Choose(existing, phase.Text, foregroundAnchor.Match(windows), previous, phase.Op == "open")
                         ?? throw new InvalidOperationException(UiLang.Pick("有多个同名窗口，无法确定操作目标。", "Multiple matching windows. Could not identify the target.")), ct);
-                if (await AppCatalog.ResolveOption(phase.Text, phaseOptions, request, ct) is { } match)
+                // A window listed during planning may now be in the tray.
+                // Only the fresh window scan above can supply a running app.
+                var installed = phaseOptions.Where(o => o.Source != "运行中").ToArray();
+                if (await AppCatalog.ResolveOption(phase.Text, installed, request, ct) is { } match)
                     return await match.Open(ct);
             }
             return await Resolve(request.App, phase.Text, ct, request, resolver: model);
@@ -481,6 +485,18 @@ public partial class MainWindow : Window
                     (resume.Sessions.Count > 0 ? UiLang.Pick(" 先前启动的操作可能仍在运行。", " An earlier activity may still be running.") : ""));
                 workflow = resume.Phases;
                 ProgressPlan(phaseIndex);
+                if (resume.RetryLookup)
+                {
+                    var checkpoint = resume;
+                    resume = await checkpoint.ResolveRetry(async (part, token) =>
+                    {
+                        // File verification runs before we reach this callback.
+                        // Retain the checkpoint if the client is still unavailable.
+                        retryLookup = checkpoint;
+                        phaseOptions = await Task.Run(() => AppCatalog.Discover(part.Text, token), token);
+                        return await LocatePhase(part, token);
+                    }, cts.Token);
+                }
                 target = resume.Foreground;
             }
             else if (automatic)
@@ -670,6 +686,7 @@ public partial class MainWindow : Window
                 browser = previousBrowser;
             if (browser != null) await browser.WaitReady(target, cts.Token);
             var currentBrowserHandle = target.Handle;
+            retryLookup = null;
             if (workflow != null) await agent.RunWorkflow(target, resume?.Goal ?? goal, workflow, LocatePhase, cts.Token, resume);
             else if (!openOnly) await agent.Run(target, goal, cts.Token, browser, opened, tabClose, stages);
             monitor.Stop();
@@ -721,7 +738,9 @@ public partial class MainWindow : Window
             if (!editing && !cts.IsCancellationRequested)
                 RememberTurn(goal, $"任务未完成，已派发 {agent.Count} 步。不要重放上次操作。");
             var details = UiLang.English && ex.Message != reason ? "\n" + ex.Message : "";
-            Inform(reason + progress + agent.Progress + details, true, agent.DeliveryHint ?? summary);
+            if (agent.PausedWorkflow is { RetryLookup:true } pendingLookup) retryLookup = pendingLookup;
+            if (cts.IsCancellationRequested && !editing) retryLookup = null;
+            Inform(reason + progress + agent.Progress + details, true, retryLookup?.RetryHint ?? agent.DeliveryHint ?? summary);
         }
         finally
         {
@@ -748,11 +767,15 @@ public partial class MainWindow : Window
                     agent.Count > 0 && Native.GetForegroundWindow() == hwnd && Native.Pid(context.Handle) == context.Pid))
                     RememberForeground(context.Handle);
             }
-            if (editing && !finished) SaveRevision(goal, agent, target, browser);
+            if (editing && !finished)
+            {
+                SaveRevision(goal, agent, target, browser);
+                pausedWorkflow ??= retryLookup;
+            }
             else
             {
                 revisions.Clear();
-                pausedWorkflow = null;
+                pausedWorkflow = retryLookup;
                 if (Listening) EndVoice();
             }
             if (!ReferenceEquals(previousTurn, turns.LastOrDefault()))

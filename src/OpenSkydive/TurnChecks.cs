@@ -5,8 +5,75 @@ namespace OpenSkydive;
 
 internal static partial class Acceptance
 {
+    static void LocalRepeatChecks()
+    {
+        static FrameWatch.Sample Image(params int[] positions)
+        {
+            const int width=200, height=110;
+            var pixels=new byte[width*height*3];
+            foreach (var pos in positions)
+                for (int y=48;y<62;y++)
+                for (int x=pos-8;x<pos+8;x++)
+                {
+                    int i=(y*width+x)*3;
+                    pixels[i]=145;
+                    pixels[i+1]=90;
+                }
+            return new(width,height,pixels);
+        }
+        var first = Image(50);
+        var rule=new PointerRule("match",[100,150,900,850],[250,500]);
+        var plan = new TurnDecision("program", StepBudget:5, Repeat:5, Program:[rule]);
+        var tracker = PointerProgram.Compile(first,plan,false) ?? throw new Exception("Missing visual template");
+        if (PointerProgram.Compile(Image(50,100),plan,false)!=null ||
+            PointerProgram.Compile(first,plan with { Program=[rule with { Area=[-50,0,900,810] }] },false)!=null ||
+            PointerProgram.Compile(first,plan with { Program=[rule with { When="run" }] },false)!=null ||
+            PointerProgram.Compile(first,plan with { State="setup" },false)!=null ||
+            PointerProgram.Compile(first,plan with { Repeat=0 },false)!=null ||
+            PointerProgram.Compile(first,plan with { Start=[250,500] },true)!=null)
+            throw new Exception("Invalid or ambiguous visual proposal accepted");
+        if (tracker.Next(first)?.X!=250 || tracker.Next(first)!=null || tracker.Next(Image())!=null ||
+            tracker.Next(Image(100,140))!=null || tracker.Next(Image(188))!=null || tracker.Next(Image(50,140))!=null ||
+            tracker.Next(new FrameWatch.Sample(20,20,new byte[1200]))!=null)
+            throw new Exception("Unverified second target");
+        if (tracker.Next(Image(177))?.X!=885 || tracker.Next(Image(177))!=null || tracker.Next(Image(50))?.X!=250)
+            throw new Exception("Lost moving target near a region edge");
+        var changed=Image(120);
+        Array.Fill(changed.Pixels,(byte)255,0,200*45*3);
+        if (tracker.Next(changed)!=null) throw new Exception("Retained target across a scene change");
+        var adjacent=Image(110);
+        for (int x=103; x<=117; x++)
+            for (int y=62; y<95; y++)
+                adjacent.Pixels[(y*200+x)*3+2]=255;
+        if (tracker.Next(adjacent) is not { X:>=540 and <=560 } || !tracker.ValidOn(adjacent) || tracker.ValidOn(first))
+            throw new Exception("Template failed against a touching neighbour or stale frame");
+        var layered=Image(50);
+        for (int y=39; y<71; y++)
+        for (int x=34; x<66; x++)
+            if (x<37 || x>=63 || y<42 || y>=68) layered.Pixels[(y*200+x)*3+1]=200;
+        var nested=PointerProgram.Compile(layered,plan with {Program=[rule with {Area=[100,40,900,960]}]},false);
+        if (nested?.Next(layered)?.X!=250 || nested.ValidOn(first))
+            throw new Exception("Nested layers of one graphic must share a hit point");
+        var green=Image();
+        for (int i=1;i<green.Pixels.Length;i+=3) green.Pixels[i]=220;
+        var onGreen=rule with { When="color", Color="green" };
+        var program=PointerProgram.Compile(first,plan with { Repeat=2, Program=[onGreen] },false)!;
+        if (program.Next(first)!=null || program.Next(green)==null || program.Next(green)!=null ||
+            program.Next(first)!=null || program.Next(green)==null || program.Next(first)!=null || program.Next(green)!=null)
+            throw new Exception("Cue did not re-arm exactly once or exceeded its budget");
+        program=PointerProgram.Compile(green,plan with { Start=[250,500], Program=[onGreen] },false)!;
+        if (program.Next(green)==null || program.Next(green)!=null || program.Next(first)!=null ||
+            program.Next(green)==null || !program.ValidOn(green) || program.ValidOn(first))
+            throw new Exception("Startup frame fired twice or outdated signal accepted");
+        program=PointerProgram.Compile(first,plan with { Program=[rule with {When="change"},onGreen] },false)!;
+        var white=Image();
+        Array.Fill(white.Pixels,(byte)255);
+        if (program.Next(first)!=null || program.Next(white)==null || program.Next(white)!=null || program.Next(green)==null)
+            throw new Exception("Event sequence was not executed in order");
+    }
     static void TurnChecks()
     {
+        LocalRepeatChecks();
         var gesture = new Step("drag", X: 300, Y: 720, EndX: 680, EndY: 260);
         if (Agent.CanvasAlternative([gesture], gesture) ||
             !Agent.CanvasAlternative([gesture], gesture with { EndY = 470 }) ||

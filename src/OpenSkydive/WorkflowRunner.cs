@@ -9,6 +9,29 @@ internal sealed record WorkflowPause(string Goal, WorkPhase[] Phases, Target For
     Target[] CompletedTargets, string[] Results, Dictionary<int, PairedControl> Sessions,
     CloseBudget Closures, bool Uncertain, bool Entered, WorkflowState State)
 {
+    // Only a failed lookup at a clean boundary can be retried without
+    // returning to the preceding application. Never replay an entered phase.
+    internal bool RetryLookup { get; init; }
+    internal string RetryHint
+    {
+        get
+        {
+            var app = Phases[Results.Length].Mention ?? Phases[Results.Length].App;
+            return UiLang.Pick($"未定位到「{app}」。打开后输入“继续”，从第 {Results.Length+1} 阶段接着做。",
+                $"Could not locate {app}. Open it and type “continue” to resume at phase {Results.Length+1}.");
+        }
+    }
+    internal async Task<WorkflowPause> ResolveRetry(Func<WorkPhase, CancellationToken, Task<Target>> locate, CancellationToken ct)
+    {
+        if (!RetryLookup || Uncertain || Entered || Sessions.Count != 0 || Results.Length != CompletedTargets.Length ||
+            Results.Length == 0 || Results.Length >= Phases.Length) throw new InvalidOperationException();
+        ct.ThrowIfCancellationRequested();
+        var part = Phases[Results.Length];
+        if (part.Op == "deliver") State.VerifiedFile(part);
+        var destination = await locate(part, ct);
+        return this with { Foreground = destination, Entered = true, RetryLookup = false };
+    }
+
     internal static bool Continue(string input) => input.Trim().TrimEnd('。', '!', '！', '.').ToLowerInvariant()
         is "继续" or "继续执行" or "接着做" or "继续刚才的任务" or "continue" or "resume";
 }
@@ -20,6 +43,15 @@ internal sealed class WorkflowState
     internal Dictionary<(string App, bool Browser),Target> Origins { get; } = [];
     internal Dictionary<int,WorkflowOutputs> Writers { get; } = [];
     internal Dictionary<int,WorkflowOutput> Files { get; } = [];
+
+    internal WorkflowOutput VerifiedFile(WorkPhase part)
+    {
+        if (!Files.TryGetValue(part.From, out var output) || !output.ProducerVerified || output.Kind != part.Kind)
+            throw new InvalidOperationException(UiLang.Pick("无法确认文件来自本次操作，未发送。",
+                "Could not tie this file to the current task. Nothing sent."));
+        output.Verify();
+        return output;
+    }
 
     internal void Pin(IEnumerable<WorkPhase> plan,IReadOnlyList<Target> windows,ForegroundAnchor anchor,Target? previous)
     {
@@ -157,6 +189,7 @@ internal sealed partial class Agent
         int index = done.Count;
         int checkpoint = Count;
         ActiveTarget = first;
+        PausedWorkflow = null;
 
         async Task<Target> Enter(Target? bound, WorkPhase phase)
         {
@@ -166,7 +199,18 @@ internal sealed partial class Agent
             Switching = true;
             try
             {
-                var destination = bound ?? await locate(phase, ct);
+                Target destination;
+                try { destination = bound ?? await locate(phase, ct); }
+                catch (InvalidOperationException) when (!ct.IsCancellationRequested && bound == null &&
+                    phase.App is not ("current" or "last") && phase.Reuse == 0 && sessions.Count == 0 &&
+                    index > 0 && done.Count == index && pinned.Count == index && checkpoint == Count && Progress.Length == 0)
+                {
+                    // Save before switching or dispatching anything to this
+                    // phase. An error in the operation itself is not retryable.
+                    PausedWorkflow = new(goal, phases, from, [.. pinned], [.. done],
+                        sessions, Closures, false, false, state) { RetryLookup = true };
+                    throw;
+                }
                 if (!from.Active && !destination.Active)
                     throw new InvalidOperationException(UiLang.Pick("切换期间前台已变化。", "Foreground changed during handoff."));
                 await SwitchTo(from, destination, ct);
@@ -207,15 +251,9 @@ internal sealed partial class Agent
                 {
                     // Resolve only after the producer has been stopped. Never
                     // let a subsequent task fall back to the last video on disk.
-                    if (!state.Files.TryGetValue(part.From,out output))
-                    {
-                        output=await state.Writers[part.From].ResolveAsync(ct);
-                        state.Files.Add(part.From,output);
-                    }
-                    if (!output.ProducerVerified || output.Kind!=part.Kind)
-                        throw new InvalidOperationException(UiLang.Pick("无法确认文件来自本次操作，未发送。",
-                            "Could not tie this file to the current task. Nothing sent."));
-                    output.Verify();
+                    if (!state.Files.ContainsKey(part.From))
+                        state.Files.Add(part.From,await state.Writers[part.From].ResolveAsync(ct));
+                    output = state.VerifiedFile(part);
                 }
                 if (part.Op != "stop") target = await Enter(target, part);
                 pinned.Add(target!);
