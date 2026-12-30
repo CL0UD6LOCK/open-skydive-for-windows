@@ -12,9 +12,11 @@ internal static partial class Acceptance
     sealed class QueryProbe(params Step[] steps) : IPlanner
     {
         int index;
+        public Action? OnFirstSnapshot { get; init; }
         public Task<Plan> Next(string goal, Target t, Snapshot snapshot, List<string> history, CancellationToken ct)
         {
             var field = snapshot.Items.Single(i => i.Editable);
+            if (index == 0) OnFirstSnapshot?.Invoke();
             if (index == steps.Length) return Task.FromResult(new Plan([], true));
             var next = steps[index++] with { Id = field.Id };
             return Task.FromResult(new Plan([next], next.Op == "type"));
@@ -41,7 +43,7 @@ internal static partial class Acceptance
             int result = 1;
             try
             {
-                using var timeout = new CancellationTokenSource(30000);
+                using var timeout = new CancellationTokenSource(45000);
                 var ct = timeout.Token;
                 var target = new Target(new WindowInteropHelper(window).Handle, Environment.ProcessId, "QueryTest", window.Title);
                 await FocusTest(target, ct);
@@ -78,7 +80,16 @@ internal static partial class Acceptance
                 box.Select(box.Text.Length, 0);
                 await Run(new Step("type", Text: "保留"));
                 if (box.Text != "草稿保留") throw new Exception("误清空普通编辑框");
-                File.WriteAllText("query-test.txt", "ok=True partialSelection=True changedQuery=True sameQuery=True focusedSearch=True type=True wrongQueryBlocked=True draftKept=True");
+                var step = new Step("type", Text: "地图");
+                var reflow = new QueryProbe(step, step)
+                {
+                    OnFirstSnapshot = () => window.Dispatcher.Invoke(() => window.Width += 100)
+                };
+                var agent = new Agent(reflow, _ => { });
+                await agent.Run(target, "在原输入框输入地图", ct);
+                if (agent.ModelCalls != 2 || agent.Count != 1 || box.Text != "草稿保留地图")
+                    throw new Exception($"Relocation failed: plans={agent.ModelCalls} writes={agent.Count}");
+                File.WriteAllText("query-test.txt", "ok=True partialSelection=True changedQuery=True sameQuery=True focusedSearch=True type=True wrongQueryBlocked=True draftKept=True reflow=True");
                 result = 0;
             }
             catch (Exception ex) { File.WriteAllText("query-test.txt", ex.ToString()); }

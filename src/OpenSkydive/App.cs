@@ -37,6 +37,8 @@ internal static class App
         if (args is ["--covered-tab-test"]) return Acceptance.TabNames(app, false, ranked: true, narrow: true, covered: true);
         if (args is ["--intent-test"]) return Acceptance.IntentTest(app);
         if (args is ["--query-test"]) return Acceptance.QueryTest(app);
+        if (args is ["--query-chrome-test" or "--query-edge-test"])
+            return Acceptance.DynamicQuery(app, args[0].Contains("chrome") ? BrowserKind.Chrome : BrowserKind.Edge);
         if (args is ["--activation-test" or "--activation-live"]) return Acceptance.ActivationTest(app, args[0] == "--activation-live");
         if (args is ["--menu-test" or "--menu-live"]) return Acceptance.MenuTest(app, args[0] == "--menu-live");
         if (args is ["--mouse-test" or "--mouse-live" or "--recovery-live"])

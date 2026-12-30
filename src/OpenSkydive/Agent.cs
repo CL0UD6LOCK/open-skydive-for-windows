@@ -40,6 +40,7 @@ internal sealed partial class Agent(IPlanner planner, Action<string> status, boo
     public bool DidWrite { get; private set; }
     public string? CalculationReport { get; private set; }
     public string Progress { get; private set; } = "";
+    int writesStarted;
     readonly Dictionary<string, string> written = [];
     static string Identity(ControlRef c) => string.Join(".", c.Element.GetRuntimeId());
     static string Normalize(string text) => text.Replace("\r\n", "\n").Replace('\r', '\n');
@@ -111,13 +112,15 @@ internal sealed partial class Agent(IPlanner planner, Action<string> status, boo
         return !Sensitive.IsMatch(description);
     }
     static async Task<T> Read<T>(Func<T> task, CancellationToken ct) => await Task.Run(task, ct).WaitAsync(TimeSpan.FromSeconds(5), ct);
-    internal static async Task SendText(Target target, ControlRef item, string text, CancellationToken ct, Action<int>? sent = null)
+    internal static async Task SendText(Target target, ControlRef item, string text, CancellationToken ct,
+        Action<int>? sent = null, EditorSession? editor = null)
     {
         string value = Normalize(text);
         System.Windows.Automation.AutomationElement? verified = null;
         for (int i = 0; i < value.Length;)
         {
-            verified = await Read(() => Desktop.CheckKeyboard(target, item, ct, verified), ct);
+            if (editor != null) await editor.Ensure(value, i);
+            else verified = await Read(() => Desktop.CheckKeyboard(target, item, ct, verified), ct);
             target.Guard(ct);
             if (value[i] == '\n') { Key("enter"); i++; }
             else
@@ -131,7 +134,7 @@ internal sealed partial class Agent(IPlanner planner, Action<string> status, boo
             await Task.Delay(18, ct);
         }
     }
-    async Task Write(Target t, ControlRef c, Step s, string id, bool replaceQuery, CancellationToken ct, Action? checkPage)
+    async Task<ControlRef> Write(Target t, ControlRef c, Step s, string id, bool replaceQuery, CancellationToken ct, Action? checkPage)
     {
         // Preserve document-specific line endings. Text fields and embedded
         // editors use the same probe regardless of the host application.
@@ -145,7 +148,7 @@ internal sealed partial class Agent(IPlanner planner, Action<string> status, boo
             // An existing query may have been entered by the user or restored
             // by the app. Submit it without typing a second copy.
             written[id] = s.Text;
-            return;
+            return c;
         }
         if (replaceQuery && before == null)
             throw new InvalidOperationException("无法读取搜索框内容，未改动原文。");
@@ -169,12 +172,24 @@ internal sealed partial class Agent(IPlanner planner, Action<string> status, boo
             await Read(() => { Desktop.CheckKeyboard(t, c, ct); return true; }, ct);
             t.Guard(ct); Key("ctrl+end"); await Task.Delay(60, ct);
         }
-        await SendText(t, c, s.Text, ct, i => Progress = $" 已派发 {i}/{s.Text.Length} 个字符，请检查输入框。");
+        // A remount is recoverable only when the entire resulting prefix can
+        // be proven. Preserve unknown selections and unreadable documents.
+        var editor = before != null
+            ? await Read(() => new EditorSession(t, c, replaceQuery ? "" : before, checkPage, ct), ct)
+            : null;
+        writesStarted++;
+        await SendText(t, c, s.Text, ct, i => Progress = UiLang.Pick(
+            $" 已派发 {i}/{s.Text.Length} 个字符，请检查输入框。", $" Sent {i}/{s.Text.Length} characters. Check the field."), editor);
         // Wait for the editor's accessibility provider to catch up. Never send the text twice.
         for (int attempt = 0; attempt < 5; attempt++)
         {
             await Task.Delay(100, ct);
             t.Guard(ct);
+            if (editor != null)
+            {
+                await editor.Ensure(s.Text, s.Text.Length);
+                c = editor.Field;
+            }
             var after = await Read(() => field ? EditorContent.Text(c) : Desktop.ReadText(c), ct);
             if (after == null)
             {
@@ -195,7 +210,9 @@ internal sealed partial class Agent(IPlanner planner, Action<string> status, boo
         }
         DidWrite = true;
         written[id] = replaceQuery ? s.Text : written.GetValueOrDefault(id, "") + s.Text;
+        if (editor != null) written[t.Handle + ":" + Identity(c)] = written[id];
         Progress = "";
+        return c;
     }
     async Task SwitchTo(Target from, Target destination, CancellationToken ct)
     {
@@ -248,7 +265,7 @@ internal sealed partial class Agent(IPlanner planner, Action<string> status, boo
         var search = action.Op == "search";
         var s = search ? action with { Op = "type", Append = false } : action;
         target.Guard(ct);
-        if (Bounds(target.Handle) != view.Bounds) throw new InvalidOperationException("窗口位置已改变，请重新下达指令。");
+        if (Bounds(target.Handle) != view.Bounds) throw new MovedPointException();
         bool visualTarget = s.Op == "point" || s.Id == 0 && s.Op is "rightClick" or "scroll";
         var control = s.Op == "key" || visualTarget ? null : view.Get(s.Id);
         var id = s.Op == "type" ? target.Handle + ":" + Identity(control!) : "";
@@ -371,13 +388,19 @@ internal sealed partial class Agent(IPlanner planner, Action<string> status, boo
                 () => browser?.Check(target, view, control), () => status(UiLang.Pick("控件移动了，正在重新定位…", "Relocating a control…")));
             if (s.Op == "type")
             {
-                await Write(target, control, s, id, replaceQuery, ct,
+                var writtenField = await Write(target, control, s, id, replaceQuery, ct,
                     browser == null ? null : () => browser.Check(target, view, control));
                 if (search)
                 {
-                    await Read(() => Desktop.CheckKeyboard(target, control, ct), ct);
+                    await Read(() =>
+                    {
+                        browser?.Check(target, view, writtenField);
+                        if (EditorContent.Text(writtenField) != s.Text)
+                            throw new InvalidOperationException(UiLang.Pick("搜索词已改变，未提交。", "Search text changed. Nothing submitted."));
+                        return Desktop.CheckKeyboard(target, writtenField, ct);
+                    }, ct);
                     target.Guard(ct); Key("enter");
-                    msg = "已提交搜索";
+                    msg = UiLang.Pick("已提交搜索", "Search submitted");
                 }
             }
         }
@@ -1060,6 +1083,8 @@ internal sealed partial class Agent(IPlanner planner, Action<string> status, boo
                         throw new InvalidOperationException("界面未变化，已拦截重复点按或提交。");
                     if (browser != null) await Read(() => { browser.Check(target, view, null); return true; }, ct);
                     var alreadyClosed = Closures.Used;
+                    var priorCount = Count;
+                    var priorWrites = writesStarted;
                     try
                     {
                         bool verifyPoint = allowReaim && PointAttempts.Eligible(action);
@@ -1116,7 +1141,10 @@ internal sealed partial class Agent(IPlanner planner, Action<string> status, boo
                             break;
                         }
                     }
-                    catch (TargetUnavailableException ex) when (Closures.Used == alreadyClosed && ++stalls <= 2)
+                    catch (Exception ex) when (Count == priorCount && Closures.Used == alreadyClosed && writesStarted == priorWrites &&
+                        (ex is TargetUnavailableException || action.Op is ("search" or "type") &&
+                            ex is FocusPendingException or System.Windows.Automation.ElementNotAvailableException) &&
+                        ++stalls <= 2)
                     {
                         Progress = "";
                         if (ex is ObscuredTargetException && !view.InMenu && browser == null &&
@@ -1138,10 +1166,19 @@ internal sealed partial class Agent(IPlanner planner, Action<string> status, boo
                             expectChange = true;
                             break;
                         }
-                        if (ex is ObscuredTargetException && browser != null)
-                            throw new InvalidOperationException("网页目标仍被遮挡，未点击遮挡层。");
-                        if (ex is BeforeClickTimeout && !autoVision)
-                            throw new InvalidOperationException(ex.Message + "自动视觉已关闭，未发送截图。");
+                        if (ex is FocusPendingException or System.Windows.Automation.ElementNotAvailableException ||
+                            stalls == 1 && ex is (ObscuredTargetException or BeforeClickTimeout or MovedPointException))
+                        {
+                            // A focus click may have run, but no text or submission.
+                            // Re-observe instead of replaying the stale plan.
+                            history.Add("界面或焦点正在变化，本步尚未完成。按新控件重新定位，可以换用其他入口，不重做已完成的步骤。");
+                            status(UiLang.Pick("界面正在变化，重新定位…", "Refreshing the target…"));
+                            last = null;
+                            needImage = false;
+                            expectChange = true;
+                            await Task.Delay(140 * stalls, ct);
+                            break;
+                        }
                         if (view.InMenu)
                         {
                             history.Add("菜单已变化，尚未点按，重新观察后选择可用命令。");

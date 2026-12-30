@@ -91,9 +91,12 @@ internal sealed partial class Agent
                 }
                 finally { pointer.Hide(); }
             }
-            catch (ElementNotAvailableException) when (Volatile.Read(ref focused) == 0)
+            catch (Exception ex) when (ex is ElementNotAvailableException or FocusPendingException)
             {
+                // A focus click can itself replace the input. Re-inspect before
+                // any typing, retaining the original page and request budget.
                 previous = null;
+                focused = 0;
             }
             catch (TargetUnavailableException) when (Volatile.Read(ref focused) == 0)
             {
@@ -105,13 +108,18 @@ internal sealed partial class Agent
 
     async Task<string> AskOnPage(Target target, Browser page, TaskStage step, PointerWindow pointer, CancellationToken ct)
     {
-        var question = step.Question!;
+        var question = Normalize(step.Question!);
         var (view, box) = await FocusComposer(target, page, step, pointer, ct);
         var draft = await InspectEditor(target, box, () => page.Check(target, view, box), ct);
         if (draft.Value == null) throw new InvalidOperationException("多次读取后仍无法核实输入框内容，未输入。");
         if (draft.Value.Trim().Length > 0) throw new InvalidOperationException("输入框已有草稿，已保留，未发送。");
-        await SendText(target, box, question, ct, i => Progress = $" 已输入 {i}/{question.Length} 个字符。");
+        var editor = await Read(() => new EditorSession(target, box, draft.Value,
+            () => page.Check(target, view, box), ct), ct);
+        await SendText(target, box, question, ct, i => Progress = UiLang.Pick(
+            $" 已输入 {i}/{question.Length} 个字符。", $" Typed {i}/{question.Length} characters."), editor);
         await Task.Delay(150, ct);
+        await editor.Ensure(question, question.Length);
+        box = editor.Field;
         await Read(() =>
         {
             page.Check(target, view, box);

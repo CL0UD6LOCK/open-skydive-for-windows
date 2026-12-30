@@ -142,9 +142,13 @@ internal sealed class Browser(Uri origin)
     }
     static string? Url(UI e) => e.TryGetCurrentPattern(ValuePattern.Pattern, out var p) ? ((ValuePattern)p).Current.Value : null;
 
-    internal static string? Locator(UI e)
+    internal static string? Locator(UI e) => Locator(Url(e));
+
+    static string? Locator(string? raw)
     {
-        var raw = Url(e);
+        // An ARIA link can be an in-page control without a navigation URL.
+        // Keep it distinct from a malformed or unsupported destination.
+        if (string.IsNullOrEmpty(raw)) return "";
         if (!Uri.TryCreate(raw, UriKind.Absolute, out var uri)) return null;
         // Never include local paths, query strings, credentials or fragments in the prompt.
         return uri.IsFile ? Path.GetFileName(uri.LocalPath) : uri.Host + uri.AbsolutePath[..Math.Min(90, uri.AbsolutePath.Length)];
@@ -214,7 +218,10 @@ internal sealed class Browser(Uri origin)
             throw new ElementNotAvailableException("标签页已经改变，请重新观察。");
         if (item?.Role == "Hyperlink")
         {
-            if (!Uri.TryCreate(Url(item.Element), UriKind.Absolute, out var destination) || !Allows(destination) || item.Link != Locator(item.Element))
+            var raw = Url(item.Element);
+            if (item.Link == "" && string.IsNullOrEmpty(raw) &&
+                !string.IsNullOrWhiteSpace(item.Name) && item.Element.Current.Name.Trim() == item.Name) return;
+            if (!Uri.TryCreate(raw, UriKind.Absolute, out var destination) || !Allows(destination) || item.Link != Locator(raw))
                 throw new InvalidOperationException("链接已变更或离开指定站点，未点击。");
         }
     }
