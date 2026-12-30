@@ -708,6 +708,8 @@ public partial class MainWindow : Window
         {
             if (checklist!=null) ProgressPlan(phaseIndex,interrupted:true);
             if (command != null) TestError = ex;
+            else if (!editing && !cts.IsCancellationRequested)
+                FailureSummary.Record(ex,agent,phaseIndex,workflow?.Length ?? 0,watch.ElapsedMilliseconds);
             var reason = ex switch
             {
                 OperationCanceledException => interrupted ?? (cts.IsCancellationRequested ? UiLang.Pick("连续 120 秒未核实新进展，已停止。", "Stopped after 120 seconds without verified progress.") : UiLang.Pick("已停止当前操作。", "Task stopped.")),

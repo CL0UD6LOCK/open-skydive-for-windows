@@ -28,11 +28,17 @@ internal sealed class PopupTracker
         (GetWindowLongW(h,-16) & unchecked((int)0x80C00000)) == unchecked((int)0x80C00000) &&
         !string.IsNullOrWhiteSpace(Title(h));
 
-    internal bool NewOwnedDialog(nint h, Target parent) =>
-        h != 0 && h != parent.Handle && h == GetForegroundWindow() && IsWindowEnabled(h) && Pid(h) == parent.Pid &&
+    // A new HWND can take focus one compositor tick before it is painted.
+    // Ownership allows waiting only. AfterClick requires a visible, enabled
+    // and stable dialog before adopting it as an input target.
+    internal bool PendingOwnedDialog(nint h, Target parent) =>
+        h != 0 && h != parent.Handle && h == GetForegroundWindow() && Pid(h) == parent.Pid &&
         (!visible.Contains(h) || BecameDisabled(parent) ||
             enabledOwner == parent && DialogFrame(h) && FindModal(parent)?.Handle==h) &&
-        Shown(h) && OwnedBy(h, parent);
+        OwnedBy(h, parent);
+
+    internal bool NewOwnedDialog(nint h, Target parent) =>
+        IsWindowEnabled(h) && Shown(h) && PendingOwnedDialog(h, parent);
     internal string? Recipient => parents.TryPeek(out var entry) ? entry.Recipient : null;
 
     static bool Shown(nint h) => IsWindowVisible(h) && !IsIconic(h) &&

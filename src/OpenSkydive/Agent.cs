@@ -1974,7 +1974,7 @@ internal sealed partial class Agent(IPlanner planner, Action<string> status, boo
                 else if (last != null && !expectChange) await Task.Delay(90, ct);
             }
             catch (ForegroundChangedException) when (followUntil > Environment.TickCount64 &&
-                popups.NewOwnedDialog(GetForegroundWindow(), target))
+                popups.PendingOwnedDialog(GetForegroundWindow(), target))
             {
                 // A slow dialog can take focus during the next tree walk,
                 // image capture or model call. Reuse the original owner proof.

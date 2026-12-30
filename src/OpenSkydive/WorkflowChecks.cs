@@ -130,6 +130,10 @@ internal static partial class Acceptance
                     Reject([Sampler[0], Sampler[1], Sampler[2] with { Op="operate" }]);
                     Reject([Sampler[0] with { App="随意虚构" }, Sampler[1], Sampler[2]]);
                     CheckWorkflowGrounding();
+                    var report=FailureSummary.Format(new InvalidOperationException("private-payload"),
+                        new Agent(new FlowScript(),_=>{}),2,4,4800);
+                    if (report.Contains("private-payload") || !report.Contains("InvalidOperationException") ||
+                        !report.Contains("\"completed\":2")) throw new Exception("Invalid local failure summary");
                     CheckAppIdentity();
                     CheckInferred();
                     WorkflowImageBindingChecks.Run();
@@ -147,6 +151,8 @@ internal static partial class Acceptance
                     File.AppendAllText(log,"one-shot file drop after unrelated repaint passed\n");
                     await AttachmentWindowCheck(ct,reflow:true);
                     File.AppendAllText(log,"three layout changes, one paste, one submit, three pending receipts passed\n");
+                    await AttachmentWindowCheck(ct,delayedDialog:true);
+                    File.AppendAllText(log,"delayed owned confirmation, one paste and one submit passed\n");
                     await CheckPairedControls(ct);
                     File.AppendAllText(log,"binding, rerender and one-shot pair passed\n");
                     await TestHandoff(false, ct);

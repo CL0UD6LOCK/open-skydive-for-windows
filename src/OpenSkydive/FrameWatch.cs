@@ -12,6 +12,9 @@ internal static class FrameWatch
     const int Size = 384;
     internal sealed record Sample(int Width, int Height, byte[] Pixels)
     {
+        internal bool Identical(Sample other) => Width==other.Width && Height==other.Height &&
+            Pixels.AsSpan().SequenceEqual(other.Pixels);
+
         public static Sample From(BitmapSource src)
         {
             if (src.Format != PixelFormats.Bgr24) src = new FormatConvertedBitmap(src,PixelFormats.Bgr24,null,0);

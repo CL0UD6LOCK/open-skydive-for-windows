@@ -13,6 +13,9 @@ internal sealed record ComposerCheck(string Recipient, bool InBody, bool Focused
 {
     internal bool StillCurrent(FrameWatch.Sample before, FrameWatch.Sample now, Pt point)
     {
+        // These optional boxes only localize a change. A bad estimate must
+        // not invalidate a pixel-identical frame already checked for focus.
+        if (before.Identical(now)) return true;
         if (before.Differs(now,null) || before.Differs(now,new Step("point",X:point.X,Y:point.Y))) return false;
         if (TitleBox!=null && !before.StableRegion(now,TitleBox) ||
             BodyBox!=null && !before.StableRegion(now,BodyBox,point)) return false;
@@ -67,11 +70,22 @@ internal sealed partial class Agent
         try { check = await review.ReviewComposer(fresh, at, ct); }
         finally { ModelMs += Environment.TickCount64 - start; }
         var point = new Pt((at.X-fresh.Bounds.Left)*1000/fresh.Bounds.Width,(at.Y-fresh.Bounds.Top)*1000/fresh.Bounds.Height);
-        if (!request.To.Equals(check.Recipient?.Trim(), StringComparison.OrdinalIgnoreCase) ||
-            !check.InBody || !check.Focused || mustBeEmpty && !check.Empty ||
-            Bounds(target.Handle)!=fresh.Bounds ||
-            !check.StillCurrent(fresh.LocalFrame,await FrameWatch.ReadLocal(target, fresh.Bounds, ct),point))
-            throw new ComposerFocusException(UiLang.Pick("无法核实目标会话和输入区，未改动。", "Cannot verify recipient and composer. No edit made."));
+        if (request.To.Equals(check.Recipient?.Trim(), StringComparison.OrdinalIgnoreCase) &&
+            check.InBody && check.Focused && (!mustBeEmpty || check.Empty))
+        {
+            // Wait out a caret blink or transient paint locally. Do not treat
+            // a thin line as a caret by shape: it could be real typed content.
+            foreach (var delay in new[] { 0, 140, 210, 200 })
+            {
+                if (delay>0) await Task.Delay(delay,ct);
+                target.Guard(ct);
+                if (Bounds(target.Handle)!=fresh.Bounds) break;
+                var now=await FrameWatch.ReadLocal(target, fresh.Bounds, ct);
+                if (check.StillCurrent(fresh.LocalFrame,now,point)) return;
+                if (fresh.LocalFrame.Differs(now,null)) break;
+            }
+        }
+        throw new ComposerFocusException(UiLang.Pick("无法核实目标会话和输入区，未改动。", "Cannot verify recipient and composer. No edit made."));
     }
 
     static bool EntireDraftSelected(ControlRef field, string previous)

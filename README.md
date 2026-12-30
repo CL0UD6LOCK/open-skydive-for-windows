@@ -83,6 +83,8 @@ Dictation requires a matching Windows speech pack and microphone access.
 
 ## Privacy and control
 
+After a task error, the app replaces one local report at `%LOCALAPPDATA%\OpenSkydive.Win\last-failure.json`. It contains the version, timing, progress counters, exception type and internal method names. It excludes prompts, chat content, images and file paths. The app never uploads this report.
+
 **Automatic vision is on by default.** Your provider may receive target-window images, instructions, recent chat, enabled memories and control labels. To resolve requests like “scroll down here”, it can also receive the current and previous target process names. Turn off **Use screenshots when controls are insufficient** for text-only models. Control metadata still goes to the provider.
 
 Foreground actions can send messages or edit files without another prompt. Some games need **Use primary mouse for drags and canvas marks**.

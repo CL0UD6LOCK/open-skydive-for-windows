@@ -11,7 +11,7 @@ internal sealed partial class Agent
     long followUntil;
     internal bool ExpectedFocusChange => Switching ||
         followUntil > Environment.TickCount64 && followFrom is { } parent &&
-            popups.NewOwnedDialog(GetForegroundWindow(), parent) ||
+            popups.PendingOwnedDialog(GetForegroundWindow(), parent) ||
         minimized is { } t &&
         Pid(t.Handle) == t.Pid && IsIconic(t.Handle);
 

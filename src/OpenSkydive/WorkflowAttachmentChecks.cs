@@ -124,6 +124,14 @@ internal static partial class Acceptance
         var sidebar=WithChange(10,10);
         var renamed=WithChange(53,6,5,4);
         var replaced=WithChange(118,90);
+        var identical=now.LocalFrame! with { Pixels=[..now.LocalFrame.Pixels] };
+        var badDraft=anchored with {TitleBox=[],DraftBox=[0,0,0,0]};
+        var badBody=composer with {BodyBox=[0,0,30,30]};
+        // Optional rectangles supplied by a visual planner are sometimes
+        // empty or miss the point. Never expand the drift allowance for them.
+        if (!badDraft.DraftCurrent(now,identical,false) || !badBody.StillCurrent(now.LocalFrame,identical,point) ||
+            badDraft.DraftCurrent(now,sidebar,false) || badBody.StillCurrent(now.LocalFrame,sidebar,point))
+            throw new Exception("Optional boxes rejected identical frames or admitted a changed surface");
         if (now.LocalFrame!.Differs(renamed,null,true) || anchored.DraftCurrent(now,renamed,true) ||
             !anchored.DraftCurrent(now,sidebar,false) || anchored.DraftCurrent(now,renamed,false) ||
             anchored.DraftCurrent(now,replaced,true) || draft.DraftCurrent(now,sidebar,false) ||
@@ -133,7 +141,7 @@ internal static partial class Acceptance
             throw new Exception("Changed recipient, changed content or peripheral repaint misclassified");
     }
 
-    sealed class AttachmentFixture(Func<Snapshot,Task> onDraft, Action onPending) : IPlanner, IAttachmentReview
+    sealed class AttachmentFixture(Func<Snapshot,Task> onDraft, Action onPending, Action onWaiting) : IPlanner, IAttachmentReview
     {
         public Task<Plan> Next(string goal, Target target, Snapshot snapshot, List<string> history, CancellationToken ct) =>
             throw new Exception("An attachment cannot fall through to a free-form text plan");
@@ -143,13 +151,14 @@ internal static partial class Acceptance
             var state = row?.Name=="Draft: "+name ? "draft" : row?.Name=="Sent: "+name ? "outgoing" : "wait";
             if (state=="draft" && !submitted) await onDraft(view);
             if (state=="draft" && submitted) onPending();
+            if (state=="wait" && before!=null && !submitted) onWaiting();
             return new AttachmentView(state,to,name,Single:true);
         }
     }
 
     // A local-only test window consumes a real CF_HDROP with Ctrl+V.
     // No messaging client, network connection or real file is involved.
-    internal static async Task AttachmentWindowCheck(CancellationToken ct,bool repaint=false,bool reflow=false)
+    internal static async Task AttachmentWindowCheck(CancellationToken ct,bool repaint=false,bool reflow=false,bool delayedDialog=false)
     {
         var name=Guid.NewGuid().ToString("N")+".mp4";
         var path=Path.Combine(Path.GetTempPath(),name);
@@ -162,6 +171,21 @@ internal static partial class Acceptance
         var window=new Window { Title="Local test",Width=465,Height=300,
             Content=new StackPanel { Children={activity,list,editor,row,submit} } };
         int pastes=0, sends=0, moves=0, pending=0, reviews=0;
+        Window? confirmation=null;
+        long pasted=0;
+        void ShowAfterReviewStarted()
+        {
+            if (!delayedDialog || confirmation!=null) return;
+            var send=new Button { Content="Send", Height=40 };
+            confirmation=new Window { Owner=window,Title="Confirm",Height=180,Width=490,
+                Content=new StackPanel { Children={new Button {Content="Draft: "+name,Height=36},send} } };
+            send.Click+=(_,_)=> { sends++; row.Content="Sent: "+name; confirmation.Close(); };
+            confirmation.Show();
+            confirmation.Activate();
+            var h=Native.GetForegroundWindow();
+            var owner=new Target(new WindowInteropHelper(window).Handle,Environment.ProcessId,window.Title,window.Title);
+            File.AppendAllText("dialog-timing.txt",$"afterPaste={Environment.TickCount64-pasted}ms active={h==new WindowInteropHelper(confirmation).Handle} owned={PopupTracker.OwnedBy(h,owner)} cloaked={Native.IsCloaked(h)}\n");
+        }
         editor.PreviewKeyDown+=(_,e)=>
         {
             if (e.Key!=Key.V || Keyboard.Modifiers!=ModifierKeys.Control) return;
@@ -169,7 +193,8 @@ internal static partial class Acceptance
             var drop=Clipboard.GetFileDropList();
             if (drop.Count==1 && drop[0]==path)
             {
-                row.Content="Draft: "+name;
+                pasted=Environment.TickCount64;
+                if (!delayedDialog) row.Content="Draft: "+name;
                 pastes++;
             }
         };
@@ -217,10 +242,11 @@ internal static partial class Acceptance
                 }
                 throw new Exception("Expected a repaint away from the send button");
             }
-            var worker=new Agent(new AttachmentFixture(OnDraft,Pending),_=>{},autoVision:repaint||reflow);
+            var worker=new Agent(new AttachmentFixture(OnDraft,Pending,ShowAfterReviewStarted),_=>{},autoVision:repaint||reflow);
             await worker.SendAttachment(t,WorkflowOutput.TestFile(path),"Studio",pointer,ct);
             if (pastes!=1 || sends!=1 || !worker.DeliveryVerified || repaint!=repainted ||
-                reflow && (moves!=3 || reviews<4 || pending!=3) || repaint && reviews!=1)
+                reflow && (moves!=3 || reviews<4 || pending!=3) || repaint && reviews!=1 ||
+                delayedDialog && (confirmation==null || confirmation.IsVisible || reviews!=1))
                 throw new Exception($"Unexpected dispatch: pastes={pastes} sends={sends} moved={moves} reviewed={reviews} pending={pending}");
         }
         finally { pointer.Close(); window.Close(); File.Delete(path); }

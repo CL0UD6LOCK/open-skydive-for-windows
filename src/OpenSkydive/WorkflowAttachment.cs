@@ -126,7 +126,9 @@ internal sealed record AttachmentView(string State, string? Recipient=null, stri
     // is checked via UIA by the caller. Other boxes come from this very frame.
     internal bool DraftCurrent(Snapshot view, FrameWatch.Sample now, bool selectionVerified)
     {
-        if (view.LocalFrame is not { } before || before.Differs(now,null)) return false;
+        if (view.LocalFrame is not { } before) return false;
+        if (before.Identical(now)) return true;
+        if (before.Differs(now,null)) return false;
         // A tiny edit to a name can be below the whole-window noise floor.
         // Examine every supplied anchor before considering a quiet fallback.
         if (TitleBox!=null && !before.StableRegion(now,TitleBox)) return false;
@@ -232,6 +234,7 @@ internal sealed partial class Agent
                     validateClick:draft==null ? null : VerifyDraft);
                 feedback=null;
                 missed=null;
+                refreshes=0;
                 return true;
             }
             catch (Exception e) when (e is TargetUnavailableException or System.Windows.Automation.ElementNotAvailableException &&
@@ -248,6 +251,7 @@ internal sealed partial class Agent
         {
             if (await popups.AfterClick(target,ct,recipient) is { } next)
             {
+                followUntil=0;
                 target=ActiveTarget=next;
                 pointer.Begin(next);
             }
@@ -258,6 +262,7 @@ internal sealed partial class Agent
         // leads back to navigation, and submission switches to read-only.
         int remaining=10;
         for (int round=0;remaining>0;round++)
+        try
         {
             remaining--;
             if (round>0) await Task.Delay(submitted ? Math.Min(650,180+(5-remaining)*100) : 160,ct);
@@ -312,6 +317,7 @@ internal sealed partial class Agent
                 Switching=true;
                 try
                 {
+                    followUntil=0;
                     popups.BeforeClick(target);
                     if (!await TryClick(view,send,check)) continue;
                     submitted=true;
@@ -415,12 +421,35 @@ internal sealed partial class Agent
                     refreshes=0;
                     Progress=UiLang.Pick("已尝试粘贴一个文件，未重复粘贴。","Attempted a single file paste.");
                     PasteShortcut();
+                    // Preparing a preview may outlast the first focus check.
+                    // Retain the pre-paste ownership snapshot, never the click.
+                    followFrom=target;
+                    followUntil=Environment.TickCount64+2500;
                     Count++;
                     Dispatched.Add(Progress);
                     await Task.Delay(250,CancellationToken.None);
                 }
                 await Follow();
                 Progress="";
+            }
+            finally { Switching=false; }
+        }
+        catch (ForegroundChangedException) when (!ct.IsCancellationRequested && baseline!=null && !submitted &&
+            target==followFrom && followUntil>Environment.TickCount64 &&
+            popups.PendingOwnedDialog(GetForegroundWindow(),target))
+        {
+            // Only the newly owned, same-process confirmation can take over.
+            // Discard the stale review and inspect the dialog from scratch.
+            followUntil=0;
+            Switching=true;
+            try
+            {
+                await Follow();
+                if (target==followFrom) throw;
+                feedback=null;
+                missed=null;
+                refreshes=0;
+                remaining=Math.Max(remaining,3);
             }
             finally { Switching=false; }
         }
