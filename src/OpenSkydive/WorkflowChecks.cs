@@ -110,6 +110,7 @@ internal static partial class Acceptance
                     Reject([Sampler[0], Sampler[1], Sampler[2] with { Op="operate" }]);
                     Reject([Sampler[0] with { App="随意虚构" }, Sampler[1], Sampler[2]]);
                     CheckWorkflowGrounding();
+                    CheckAppIdentity();
                     AttachmentChecks();
                     CheckCaptureDocument();
                     await WorkflowOutputChecks(ct);

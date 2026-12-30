@@ -159,6 +159,7 @@ internal static class Native
     [DllImport("dwmapi.dll")] static extern int DwmGetWindowAttribute(nint h, int key, out int value, int size);
 
     internal static bool IsCloaked(nint h) => DwmGetWindowAttribute(h, 14, out var cloak, 4) == 0 && cloak != 0;
+    internal static bool ShellCloaked(nint h) => DwmGetWindowAttribute(h, 14, out var cloak, 4) == 0 && cloak == 2;
     public static int Pid(nint h) { GetWindowThreadProcessId(h, out var pid); return pid; }
     public static string Title(nint h) { var s = new StringBuilder(512); GetWindowText(h, s, s.Capacity); return s.ToString(); }
     public static Box Bounds(nint h) => GetWindowRect(h, out var b) ? b : throw new InvalidOperationException("目标窗口已关闭。");

@@ -10,7 +10,7 @@ namespace OpenSkydive;
 // IDs and classic desktop registrations have different activation paths.
 internal static class PackagedApps
 {
-    internal sealed record Entry(string Name, string Id, string? Desktop = null)
+    internal sealed record Entry(string Name, string Id, string? Desktop = null, string? Description = null)
     {
         internal string? Stem => Path.GetFileNameWithoutExtension(Desktop);
     }
@@ -59,7 +59,14 @@ internal static class PackagedApps
                     object? args = item.ExtendedProperty("System.Link.Arguments");
                     if (target is string file && args is null or string &&
                         WorkspaceApps.DesktopPath(name, file, args as string, id) is { } path)
-                        result.Add(new(name, id, path));
+                    {
+                        // Retain the full product label locally, alongside
+                        // the shell's often shortened or translated name.
+                        string? description = null;
+                        try { description = System.Diagnostics.FileVersionInfo.GetVersionInfo(path).FileDescription; }
+                        catch (Exception e) when (e is IOException or UnauthorizedAccessException or System.ComponentModel.Win32Exception) { }
+                        result.Add(new(name, id, path, description));
+                    }
                 }
                 catch (COMException) { } // One broken entry must not hide the rest.
             }
@@ -74,15 +81,21 @@ internal static class PackagedApps
         var labels = entries.Where(e => (!desktopOnly || e.Desktop != null) && keys.Contains(AppCatalog.Compact(e.Name)));
         var candidates = labels.Any() ? labels : entries.Where(e => e.Stem is { } stem &&
             (keys.Contains(AppCatalog.Compact(stem)) || keys.Contains(AppCatalog.Compact(stem) + ".exe")));
+        if (!candidates.Any())
+            candidates = entries.Where(e => e.Desktop != null && e.Description is { Length: > 0 } description &&
+                keys.Contains(AppCatalog.Compact(description)));
         return candidates.DistinctBy(e => e.Desktop ?? e.Id, StringComparer.OrdinalIgnoreCase).Take(2).ToArray();
     }
 
-    internal static async Task<AppOption?> Find(HashSet<string> keys, CancellationToken ct, bool desktopOnly = false)
+    internal static async Task<AppOption?> Find(HashSet<string> keys, CancellationToken ct, bool desktopOnly = false,
+        HashSet<string>? fallback = null)
     {
         List<Entry> entries;
         try { entries = await Index().WaitAsync(TimeSpan.FromSeconds(2), ct); }
         catch (TimeoutException) { return null; }
         var matches = Matches(entries, keys, desktopOnly);
+        if (matches.Length == 0 && fallback is { Count: > 0 })
+            matches = Matches(entries, fallback, desktopOnly);
         if (matches.Length > 1) throw new InvalidOperationException("有多个匹配的应用，请用开始菜单里的全名。");
         if (matches.Length == 0) return null;
         return Option(matches[0]);
@@ -100,6 +113,7 @@ internal static class PackagedApps
         if (!index.IsCompletedSuccessfully) yield break;
         var desktop = index.Result.Where(e => e.Desktop != null).ToArray();
         var names = desktop.Select(e => e.Name).Concat(desktop.Select(e => e.Stem!))
+            .Concat(desktop.Select(e => e.Description).OfType<string>())
             .Distinct(StringComparer.OrdinalIgnoreCase);
         var seen = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
         foreach (var name in names)

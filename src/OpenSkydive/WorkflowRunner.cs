@@ -292,8 +292,10 @@ internal sealed partial class Agent
                             var file=await Task.Run(()=>CaptureDocument.Save(captured!,ct,state.DocumentFolder),ct);
                             state.Files.Add(index+1,file);
                             Mark(UiLang.Pick("已保存文档","Document saved"));
-                            pinned[index]=await ShowDocument(target,file,ct);
-                            pointer.Begin(pinned[index]);
+                            var fileOnly = phases.Any(p => p.Op == "deliver" && p.From == index + 1) &&
+                                !phases.Any(p => p.Reuse == index + 1);
+                            pinned[index]=await ShowDocument(target,file,fileOnly,ct);
+                            if (!IsCloaked(pinned[index].Handle)) pointer.Begin(pinned[index]);
                             done.Add(UiLang.Pick("已保存截图文档 · ","Screenshot saved in ") + file.Path);
                         }
                         else

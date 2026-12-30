@@ -61,8 +61,17 @@ internal static class AppCatalog
         if (selected != null || decision.Candidate != 0 || decision.App is "current" or "last") return selected;
         var names = ProductNames(goal, decision);
         if (names.Length == 0) return null;
+        // The planner often expands the user's short Start label into a
+        // formal product name. Bind both to validated local launch entries.
         var primary = new HashSet<string>(StringComparer.OrdinalIgnoreCase) { Compact(names[0]) };
-        return await PackagedApps.Find(primary, ct, desktopOnly: true);
+        var aliases = names.Skip(1).Select(Compact).ToHashSet(StringComparer.OrdinalIgnoreCase);
+        if (await PackagedApps.Find(primary, ct, desktopOnly: true, fallback: aliases) is { } local) return local;
+        ct.ThrowIfCancellationRequested();
+        var registered = names.Select(WorkspaceApps.Registered).OfType<string>()
+            .Distinct(StringComparer.OrdinalIgnoreCase).Take(2).ToArray();
+        if (registered.Length > 1) throw new InvalidOperationException(UiLang.Pick("有多个匹配的应用。", "Multiple applications match."));
+        return registered is [var path] ? new AppOption(Path.GetFileNameWithoutExtension(path),
+            "Windows", token => WorkspaceApps.Launch(path, token)) : null;
     }
 
     // Anchor translations to a literal product mention in this instruction. Never
@@ -73,10 +82,19 @@ internal static class AppCatalog
         if (string.IsNullOrEmpty(literal)) literal = decision.App;
         if (decision.Mode is not ("operate" or "open") || decision.Candidate != 0 ||
             string.IsNullOrWhiteSpace(literal) || !Mentions(goal, literal)) return [];
-        return new[] { decision.App, literal }.Concat((decision.Aliases ?? []).Take(3))
+        var names = new[] { decision.App, literal }.Concat((decision.Aliases ?? []).Take(3))
             .Where(s => !string.IsNullOrWhiteSpace(s) && s.Length is >= 2 and <= 64 &&
                 !s.Any(char.IsControl) && s.IndexOfAny(['\\', '/', ':', '!', '"', '<', '>', '|']) < 0)
-            .Select(s => s.Trim()).Distinct(StringComparer.OrdinalIgnoreCase).ToArray();
+            .Select(s => s.Trim());
+        return LocalNames(names);
+    }
+
+    static string[] LocalNames(IEnumerable<string> source)
+    {
+        var names = source.Where(s => !string.IsNullOrWhiteSpace(s)).ToArray();
+        // A generic browser request does not prescribe a particular browser.
+        return names.Concat(names.Where(n => n != "浏览器").Select(WorkspaceApps.Canonical))
+            .Distinct(StringComparer.OrdinalIgnoreCase).ToArray();
     }
 
     internal static async Task<AppOption?> Alternate(string goal, Decision decision, CancellationToken ct)
@@ -96,30 +114,32 @@ internal static class AppCatalog
     // launcher for another copy. Local metadata, never arbitrary tab titles.
     internal static List<Target> RunningProducts(IEnumerable<Target> windows, IEnumerable<string> names, CancellationToken ct)
     {
-        var keys = names.Where(s => !string.IsNullOrWhiteSpace(s)).Select(Compact).ToHashSet(StringComparer.OrdinalIgnoreCase);
+        ct.ThrowIfCancellationRequested();
+        var keys = LocalNames(names).Select(Compact).ToHashSet(StringComparer.OrdinalIgnoreCase);
         if (keys.Count == 0) return [];
-        List<Target> exact = [], products = [];
-        foreach (var group in windows.GroupBy(t => t.Pid))
+        var candidates = windows.ToList();
+        var exact = candidates.Where(w => keys.Contains(Compact(w.Process))).ToList();
+        if (exact.Count > 0) return LauncherReady.PreferWorking(exact);
+        // A formal file description does not have to share a prefix with
+        // the process name. Only inspect metadata after the cheap pass misses.
+        List<Target> products = [];
+        foreach (var group in candidates.GroupBy(t => t.Pid))
         {
             ct.ThrowIfCancellationRequested();
             var app = group.First();
-            var process = Compact(app.Process);
-            if (keys.Contains(process)) { exact.AddRange(group); continue; }
-            // Avoid querying every process on every task. An architecture
-            // suffix or related spelling is a hint, never proof of identity.
-            var stem = Regex.Replace(process, @"(?i)[._-]?(?:win|x|arm)?(?:32|64)$", "");
-            if (stem.Length < 2 || !keys.Any(k => k.StartsWith(stem, StringComparison.OrdinalIgnoreCase) ||
-                k.Length >= 3 && stem.StartsWith(k, StringComparison.OrdinalIgnoreCase))) continue;
+            if (app.Pid <= 0) continue;
             try
             {
                 using var p = Process.GetProcessById(app.Pid);
+                if (!app.Process.Equals(p.ProcessName, StringComparison.OrdinalIgnoreCase)) continue;
                 var info = p.MainModule?.FileVersionInfo;
-                if (info != null && new[] { info.ProductName, info.FileDescription, Path.GetFileNameWithoutExtension(info.OriginalFilename) }
-                    .Any(s => s != null && keys.Contains(Compact(s)))) products.AddRange(group);
+                if (info != null && (keys.Any(k => WorkspaceApps.IdentityMatches(k, info.FileDescription, info.ProductName, info.CompanyName)) ||
+                    Path.GetFileNameWithoutExtension(info.OriginalFilename) is { Length: > 0 } file && keys.Contains(Compact(file))))
+                    products.AddRange(group);
             }
             catch (Exception e) when (e is ArgumentException or InvalidOperationException or System.ComponentModel.Win32Exception or IOException) { }
         }
-        return LauncherReady.PreferWorking(exact.Count > 0 ? exact : products);
+        return LauncherReady.PreferWorking(products);
     }
 
     internal static AppOption? LibraryMatch(IEnumerable<string> names, CancellationToken ct)

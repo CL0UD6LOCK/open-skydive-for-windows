@@ -29,8 +29,14 @@ internal static partial class Acceptance
         if (phases is not [{Op:"start"},{Op:"document"},{Op:"deliver",Kind:"document",From:2,Recipient:recipient},{Op:"stop",Reuse:1}])
             throw new Exception("Unexpected live document plan");
 
-        var word=Native.Windows().FirstOrDefault(t=>t.Process.Equals("WINWORD",StringComparison.OrdinalIgnoreCase))
-            ?? throw new OperationCanceledException("An existing Word window is required for this check.");
+        var main=new MainWindow();
+        // Check the installed-app path independently, even when the user
+        // already has the editor open. Do not close their documents.
+        var step=phases[1];
+        var installed=await AppCatalog.ResolveOption(step.Text,[],step.TargetDecision,ct);
+        if (installed==null || installed.Source=="运行中")
+            throw new Exception("No installed editor was resolved without a running window");
+        Log($"Installed editor: {installed.Name} ({installed.Source})");
         var id="SkyTabs-"+Guid.NewGuid().ToString("N");
         var folder=Directory.CreateTempSubdirectory(id).FullName;
         var file=Path.Combine(folder,"source.html");
@@ -72,13 +78,17 @@ internal static partial class Acceptance
             events.Add(pasted!=null && contacts.SelectedItem as string==recipient ? "submit" : "wrong submission");
             draft.Content="我已发送文件："+Path.GetFileName(pasted);
         };
-        Task<Target> Locate(WorkPhase phase,CancellationToken token)
+        async Task<Target> Locate(WorkPhase phase,CancellationToken token)
         {
             token.ThrowIfCancellationRequested();
-            if (phase.Op=="document" && events is ["start"] && Pid(word.Handle)==word.Pid)
+            if (phase.Op=="document" && events is ["start"])
             {
+                var editor=await main.ResolvePhase(phase,state,options,model,token);
+                if (!editor.Process.Equals("WINWORD",StringComparison.OrdinalIgnoreCase))
+                    throw new Exception("Wrong editor selected by production resolver");
+                Log("Resolved editor: "+editor.Process);
                 events.Add("document");
-                return Task.FromResult(word);
+                return editor;
             }
             if (phase.Op=="deliver" && events is ["start","document"])
             {
@@ -89,7 +99,7 @@ internal static partial class Acceptance
                 CheckSourceImage(output.Path);
                 events.Add("deliver");
                 if (cold) receiver.Show();
-                return Task.FromResult(Fixture(receiver));
+                return Fixture(receiver);
             }
             throw new Exception("Unexpected destination or handoff order");
         }

@@ -94,8 +94,14 @@ internal static class WorkspaceApps
                 Regex.IsMatch(stem + " " + displayName, @"(?i)unins|install|setup|update|terminal|console|script|shell|password|卸载|安装程序|终端|命令提示符|密码管理") ||
                 !File.Exists(path)) return null;
             if (SameName(displayName, stem) || IdentifiesExecutable(shellId, path)) return path;
+            // A versioned application ID can contain the executable name
+            // instead of a folder GUID. Require the machine's App Paths
+            // registration to point to the very same argument-free binary.
+            if (shellId!=null && Regex.IsMatch(shellId,@"(?:^|\.)"+Regex.Escape(stem)+@"\.exe(?:\.\d+)*$",
+                RegexOptions.IgnoreCase|RegexOptions.CultureInvariant) &&
+                path.Equals(Registered(stem),StringComparison.OrdinalIgnoreCase)) return path;
             var info = FileVersionInfo.GetVersionInfo(path);
-            return SameName(displayName, info.ProductName) || SameName(displayName, info.FileDescription) ? path : null;
+            return IdentityMatches(displayName,info.FileDescription,info.ProductName,info.CompanyName) ? path : null;
         }
         catch (Exception e) when (e is ArgumentException or IOException or UnauthorizedAccessException or
             System.ComponentModel.Win32Exception or NotSupportedException) { return null; }
@@ -103,6 +109,9 @@ internal static class WorkspaceApps
 
     static bool SameName(string name, string? other) => !string.IsNullOrWhiteSpace(other) &&
         AppCatalog.Compact(name).Equals(AppCatalog.Compact(other), StringComparison.OrdinalIgnoreCase);
+
+    internal static bool IdentityMatches(string name, string? description, string? product, string? company) =>
+        !SameName(name, company) && (SameName(name, description) || SameName(name, product));
 
     // A single-instance program can reveal a pre-existing window in a
     // renderer process. A title alone is not evidence of ownership.

@@ -77,7 +77,25 @@ internal sealed partial class Agent
         return new(new WindowInteropHelper(pointer).EnsureHandle(),stream.ToArray()[14..]);
     }
 
-    async Task<Target> ShowDocument(Target editor,WorkflowOutput file,CancellationToken ct)
+    // A multi-window editor can open the new document on another virtual
+    // desktop. Its frame is evidence only, never an input destination.
+    internal static nint HiddenDocumentFrame(int editorPid, string name)
+    {
+        nint frame = 0;
+        EnumWindows((h, _) =>
+        {
+            if (Pid(h) != editorPid || !IsWindowVisible(h) || !IsWindowEnabled(h) ||
+                (GetWindowLongW(h, -20) & 0x80) != 0 || !ShellCloaked(h)) return true;
+            if (!Regex.IsMatch(Title(h), @"(?<![\w-])" + Regex.Escape(name) + @"(?![\w-])",
+                RegexOptions.IgnoreCase | RegexOptions.CultureInvariant)) return true;
+            if (frame != 0) { frame = 0; return false; }
+            frame = h;
+            return true;
+        }, 0);
+        return frame;
+    }
+
+    async Task<Target> ShowDocument(Target editor, WorkflowOutput file, bool fileOnly, CancellationToken ct)
     {
         file.Verify();
         editor.Guard(ct);
@@ -100,14 +118,37 @@ internal sealed partial class Agent
             long until=Environment.TickCount64+12000;
             long stableSince=0;
             Target? candidate=null;
+            nint hidden=0;
+            long hiddenSince=0;
             do
             {
                 await Task.Delay(120,ct);
                 var window=Native.Windows().FirstOrDefault(w=>w.Process.Equals(editor.Process,StringComparison.OrdinalIgnoreCase)
                     && w.Title.Contains(name,StringComparison.OrdinalIgnoreCase));
-                if (window==null) { candidate=null; continue; }
+                if (window==null)
+                {
+                    candidate=null;
+                    if (!fileOnly) continue;
+                    var frame=HiddenDocumentFrame(editor.Pid,name);
+                    // DWM can mark a newly foregrounded document as cloaked
+                    // even while it owns focus. Only accept that same frame
+                    // or its original editor as the anchor for the next switch.
+                    if (!editor.Active && GetForegroundWindow()!=frame) { hidden=0; continue; }
+                    if (frame==0 || frame!=hidden)
+                    {
+                        hidden=frame;
+                        hiddenSince=Environment.TickCount64;
+                        continue;
+                    }
+                    if (Environment.TickCount64-hiddenSince<600) continue;
+                    file.Verify();
+                    var anchor=editor.Active ? editor : editor with { Handle=frame, Title=Title(frame) };
+                    anchor.Guard(ct);
+                    ActiveTarget=anchor;
+                    return anchor;
+                }
+                hidden=0;
                 if (!editor.Active && !window.Active) break;
-                await SwitchTo(editor,window,ct);
                 // Wait for a stable document title and the end of the
                 // editor's loading transition before changing foreground.
                 if (window!=candidate || !IsWindowEnabled(window.Handle))
@@ -117,6 +158,7 @@ internal sealed partial class Agent
                     continue;
                 }
                 if (Environment.TickCount64-stableSince<240) continue;
+                await SwitchTo(editor,window,ct);
                 file.Verify();
                 return window;
             } while (Environment.TickCount64<until);

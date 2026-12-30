@@ -371,32 +371,8 @@ public partial class MainWindow : Window
             if (checklist==null) checklist=Message(text,false);
             else checklist.Text=text;
         }
-        async Task<Target> LocatePhase(WorkPhase phase, CancellationToken ct)
-        {
-            var request = phase.TargetDecision;
-            if (request.App is "current" or "last")
-            {
-                var pinned=flowState.Origins[(request.App, phase.Browser)];
-                return WindowChoice.Match(Native.Windows(),pinned) ??
-                    throw new InvalidOperationException(UiLang.Pick("任务开始时的窗口已关闭，未操作其他窗口。",
-                        "The original window closed. No other window was used."));
-            }
-            else
-            {
-                var windows = Native.Windows();
-                var names = AppCatalog.ProductNames(phase.Text, request);
-                var existing = await Task.Run(() => AppCatalog.RunningProducts(windows, names, ct), ct);
-                if (existing.Count != 0)
-                    return await LauncherReady.Existing(WindowChoice.Choose(existing, phase.Text, foregroundAnchor.Match(windows), previous, phase.Op is "open" or "document")
-                        ?? throw new InvalidOperationException(UiLang.Pick("有多个同名窗口，无法确定操作目标。", "Multiple matching windows. Could not identify the target.")), ct);
-                // A window listed during planning may now be in the tray.
-                // Only the fresh window scan above can supply a running app.
-                var installed = phaseOptions.Where(o => o.Source != "运行中").ToArray();
-                if (await AppCatalog.ResolveOption(phase.Text, installed, request, ct) is { } match)
-                    return await match.Open(ct);
-            }
-            return await Resolve(request.App, phase.Text, ct, request, resolver: model);
-        }
+        Task<Target> LocatePhase(WorkPhase phase, CancellationToken ct) =>
+            ResolvePhase(phase,flowState,phaseOptions,model,ct);
         var agent = new Agent(testPlanner ?? model, Status, vision, Switch)
             { Avoid = Avoid, Reveal = RevealPanel, SystemMouse = UseSystemMouse.IsChecked == true,
               SystemDragOnly = UseSystemDrag.IsChecked == true, Closures = resume?.Closures ?? closures,

@@ -6,6 +6,16 @@
     <Canvas.RenderTransform>
       <ScaleTransform ScaleX="0.8" ScaleY="0.8" CenterX="25.2" CenterY="20.6"/>
     </Canvas.RenderTransform>
+    <!-- Keep both soft edges behind the original, sharp cursor. The HUD
+         shares its geometry but does not need the desktop glow. -->
+    <Path Canvas.Left="16" Canvas.Top="16" Data="{StaticResource ArrowShape}"
+          Fill="#D32A84FF" Stroke="#A52A84FF" StrokeThickness="5" StrokeLineJoin="Round">
+      <Path.Effect><BlurEffect Radius="19" KernelType="Gaussian"/></Path.Effect>
+    </Path>
+    <Path Canvas.Left="16" Canvas.Top="16" Data="{StaticResource ArrowShape}"
+          Fill="#DC42B5FF" Stroke="#A33BA5FF" StrokeThickness="3" StrokeLineJoin="Round">
+      <Path.Effect><BlurEffect Radius="7" KernelType="Gaussian"/></Path.Effect>
+    </Path>
     <ContentControl x:Name="Arrow" Canvas.Left="16" Canvas.Top="16" Content="{StaticResource Compass}"/>
     <Path x:Name="Pulse" Canvas.Left="16" Canvas.Top="16" Data="{StaticResource ArrowShape}" Fill="#40103196" Visibility="Hidden"/>
   </Canvas>
