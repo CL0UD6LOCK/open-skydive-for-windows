@@ -51,7 +51,7 @@ internal sealed partial class Agent
     internal double MaxKeyMs { get; private set; }
     internal Action<string>? MotionTrace { get; init; }
 
-    async Task<bool> TrackVisualTarget(DeepSeek model, Target t, string goal, CancellationToken ct)
+    async Task<bool> TrackVisualTarget(DeepSeek model, Target t, string goal, PointerWindow pointer, CancellationToken ct)
     {
         var bounds = Bounds(t.Handle);
         bool web = TabCloseRequest.BrowserWindow(t);
@@ -87,6 +87,11 @@ internal sealed partial class Agent
             ModelMs += (long)Stopwatch.GetElapsedTime(then).TotalMilliseconds;
             MotionTrace?.Invoke($"guide={System.Text.Json.JsonSerializer.Serialize(guide)} marks={System.Text.Json.JsonSerializer.Serialize(marks)}");
             Check();
+            if (guide is { Continuous:true, Setup:null, Reason:null })
+            {
+                await SteerVisually(model,t,goal,guide.Seconds,view,Check,pointer,ct);
+                return true;
+            }
             if ((guide.Flow is "left" or "right" || web) && guide.Setup == "space" && pass == 0)
             {
                 Press("space");

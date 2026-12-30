@@ -19,6 +19,19 @@ internal static partial class Acceptance
         {
             if (!live)
             {
+                LocalSources();
+                RecentImages();
+                FileSearchChecks();
+                Check(AppCatalog.HandlesFormat("Studio",".png",[".PNG"],false,null,[]) &&
+                    AppCatalog.HandlesFormat("Studio",".png",[],true,null,["Studio.PNGFile.180"]) &&
+                    AppCatalog.HandlesFormat("Studio",".jpg",[],true,null,["Studio.JPEGFile.180"]) &&
+                    AppCatalog.HandlesFormat("Studio",".psd",[],true,"Studio.Image.25",[]),
+                    "registered-format");
+                Check(!AppCatalog.HandlesFormat("Studio",".png",[],true,null,[]) &&
+                    !AppCatalog.HandlesFormat("Studio",".png",[],true,"StudioPlus.Image.2",
+                        ["Studio.PNGSaveOptions.180","Studio.PNGXFile.180","StudioPlus.PNGFile.180"]) &&
+                    !AppCatalog.HandlesFormat("Studio",".png",[],false,null,["Studio.PNGFile.180"]),
+                    "unrelated-editor");
                 const string name = "Example Studio", company = "Example Publisher";
                 var root = Environment.GetFolderPath(Environment.SpecialFolder.ProgramFiles);
                 var home = Path.Combine(root, "Example Studio " + Guid.NewGuid().ToString("N"));
@@ -92,7 +105,7 @@ internal static partial class Acceptance
                     catch (InvalidOperationException) { selected = null; }
                     Check(selected?.Library != true, "in-app-no-launch");
                 }
-                File.WriteAllText(output, "ok=True paths=True exact=True helper=True ambiguousBlocked=True inApp=True splash=True stableMain=True rebound=True actions=0");
+                File.WriteAllText(output, "ok=True paths=True exact=True helper=True ambiguousBlocked=True inApp=True splash=True stableMain=True rebound=True localSource=True visualClick=True mapping=True actions=0");
                 return 0;
             }
 

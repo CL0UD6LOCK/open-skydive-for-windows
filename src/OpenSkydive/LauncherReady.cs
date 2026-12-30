@@ -90,13 +90,15 @@ internal static class LauncherReady
     {
         ct.ThrowIfCancellationRequested();
         var startup = wasSplash || Splash(target);
-        if (!startup && await Task.Run(() => Probe(target), ct) != null) return target;
+        Target Interactive(Target owner) => !IsWindowEnabled(owner.Handle) ? PopupTracker.FindModal(owner) ?? owner : owner;
+        var initial = startup ? target : Interactive(target);
+        if (!startup && await Task.Run(() => Probe(initial), ct) != null) return initial;
         if (startup && registeredLookup != null) return await Wait(registeredLookup, ct);
         Target? Find()
         {
             var windows = Native.Windows();
             if (!startup)
-                return WindowChoice.Match(windows, target) ?? throw new InvalidOperationException("原窗口已关闭，请重试。");
+                return Interactive(WindowChoice.Match(windows, target) ?? throw new InvalidOperationException("原窗口已关闭，请重试。"));
             var candidates = PreferWorking(windows.Where(w => w.Pid == target.Pid &&
                 w.Process.Equals(target.Process, StringComparison.OrdinalIgnoreCase)).ToList());
             return candidates.Count == 1 ? candidates[0] : null;

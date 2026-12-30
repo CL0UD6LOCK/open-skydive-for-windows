@@ -15,6 +15,10 @@ internal sealed record Step(string Op, int Id = 0, string Text = "", string Key 
     public string? Expected { get; init; }
     public int[]? Region { get; init; }
     public bool Retry { get; init; }
+    public bool EqualSides { get; init; }
+    public int[][]? Points { get; init; }
+    public string? PathData { get; init; }
+    public string? Attach { get; init; }
     public string? Direction { get; init; }
     public int Notches { get; init; } = 1;
     internal bool Adjusted { get; init; }
@@ -33,7 +37,8 @@ internal sealed record Decision(string Mode, string App = "", string Answer = ""
     bool Visual = false, string? Mention = null, string[]? Aliases = null, string[]? Objectives = null, string? Title = null,
     int? MatchCount = null, TaskStage[]? Stages = null, bool NewDocument = false, bool InsertDesktopImage = false,
     bool CloseWindow = false, bool TrackMotion = false, bool TurnBased = false, WorkPhase[]? Workflow = null,
-    bool InApp = false, bool OpenLocal = false);
+    bool InApp = false, bool OpenLocal = false, bool EditImage = false,
+    FileQuery? FindFile = null, bool LocateOnly = false);
 internal interface IPlanner
 {
     Task<Plan> Next(string goal, Target target, Snapshot snapshot, List<string> history, CancellationToken ct);
@@ -57,6 +62,7 @@ internal sealed partial class DeepSeek(string key, List<Turn>? chat = null, Acti
     internal Action<Decision>? ObservePlan { get; init; }
     internal string[] Preferences { get; init; } = [];
     internal string? RecentTarget { get; init; }
+    internal FileHit? PriorFile { get; init; }
     string[]? objectives;
     static readonly HttpClient Client = new(new HttpClientHandler { AllowAutoRedirect = false }) { Timeout = TimeSpan.FromSeconds(30) };
     // These requests are JSON sent over HTTP, never embedded in HTML. Avoid
@@ -133,6 +139,7 @@ internal sealed partial class DeepSeek(string key, List<Turn>? chat = null, Acti
     const string Visual = """
         使用数字小键盘快捷键时在 key 动作中附上画布内的 x,y 千分比，供需要鼠标悬停的视口定位，避开面板、工具栏和输入框。
         在网页或桌面软件的可见画布内（如旋转 3D 视图、平移视口）拖动使用 {"op":"drag","mouse":"left","x":200,"y":400,"endX":600,"endY":400,"text":"拖动目标和意图"}。mouse 可为 left 或 middle。起终点均为整张图千分比，只能在同一可见画布内移动，不能跨窗口、移动文件或拖动标题栏。仅在用户要求的操作需要拖动时使用，每轮单个动作，后续根据新图检查效果。
+        绘图先根据画布边界安排构图。用户要求手绘或用画笔时，选择画笔工具（Brush），禁用几何形状工具、填充、文字或生成图片，优先用 stroke 一笔连贯画曲线。未限定工具时可用形状工具。二维形状必须从外接框左上角拖到右下角，两个坐标都必须显著变化（包括三角形，不能只拖底边）。线段才按两端点拖动。正方形或圆形必须在 drag 中加 "equalSides":true，程序会按高度和横向中心校正像素比例。相接图形共用边界坐标。每轮仅一笔。上个图形仍有活动选框时，从内部起笔会变成移动，先在空白处单击取消选框再画内部细节。每轮观察实际笔迹，利用 history 的锚点衔接、对齐各部分，避开选框缩放柄。选择工具不等于已绘制。完成时 actions=[]，finish=true，在 evidence 中简述成图的可见内容。
         本轮已附图，禁止再返回 needVision。刚启动、内容占位、转圈、点击后界面尚未就绪时先单独 wait，保留原目标，不要把暂时没反应判为失败。clickFeedback.canRetry=false 只限制重复点按，先核对是否已生效，能继续就执行后续步骤，也可寻找等效入口或快捷键。有明确阻碍时写明原因，返回 problem。
         本轮另附目标窗口完整截图。优先用有效控件 id。历史中标记为定位失败的控件不可重试，也不要改点同名的其他项。没有可用控件或目标为自绘时，独立根据图像找到目标，用 {"op":"point","x":500,"y":500,"text":"目标简述"} 点按一次。桌面也可用 {"op":"rightClick","x":500,"y":500,"text":"目标简述"} 或 {"op":"scroll","x":500,"y":500,"direction":"down","notches":2,"text":"滚动区域"}，网页滚轮必须用页面控件 id。不可照抄失败控件的坐标。目标被遮挡、需要滚动才能看到或不能确定时不要点。
         point 点文字按钮或选项时额外加 label 字段，逐字照抄可见的按钮原文或标题，坐标指向文字中心。图标、无字区域或用户指定精确坐标时省略 label。
@@ -174,13 +181,36 @@ internal sealed partial class DeepSeek(string key, List<Turn>? chat = null, Acti
             kind = o.Library ? "libraryItem" : "application", host = o.Library ? o.Source : null,
             action = o.Source == "运行中" ? $"切换到{o.Name}" : $"通过{o.Source}打开{o.Name}" });
         var parts = TaskStage.Parts(goal);
-        var input = JsonSerializer.Serialize(new { goal, parts = parts.Length > 1 ? parts : null, apps, revisions, recentTarget=RecentTarget, history = chat?.TakeLast(6), localTime = DateTimeOffset.Now }, Json);
+        var input = JsonSerializer.Serialize(new { goal, parts = parts.Length > 1 ? parts : null, apps, revisions, recentTarget=RecentTarget, priorFile = PriorFile == null ? null : FileLabel(PriorFile), history = chat?.TakeLast(6), localTime = DateTimeOffset.Now }, Json);
         var timed = TimedControl.Seconds(goal) != null;
         var routing = timed
             ? "\n用户明确给出秒数的定时启停由本机一次完成。通过平台启动某应用随后定时操作该应用，只用 mode=operate 指向最终应用，保留 candidate，不能拆为两个步骤。"
             : WorkflowInstructions;
+        if (FileIntent.Possible(goal,PriorFile!=null)) routing += FileInstructions;
+        bool recentImage = RecentImage.CanEdit(goal);
+        if (recentImage) routing += """
+
+            本轮提到了已有截图或剪贴板图片。若要编辑或打开最后一张截图或剪贴板图片（包括抠图、裁剪、调色），优先用 editImage 而非 findFile。明确指定某个历史文件、日期、文件名、其他序号或只问位置时用 findFile。一般对最后截图本身的编辑返回 {"mode":"operate","editImage":true,"app":"桌面图像编辑器的进程名","visual":true}。未点名应用也要推断一种能完成目标的专业本机图像编辑器，优先参考最近使用的编辑器。客户端会定位原图、复制到临时文件并打开。只把实际编辑目标放入 objectives。仅打开时另加 openOnly=true。不要另截屏、新建或粘贴，不拆成 stages。若仅讨论、引用文字、发送或插入到另一个文档等，不设置 editImage。
+            """;
         var choice = (await Request<Decision>(Router + StageInstructions + routing + (revisions?.Count > 0 ? Revise : ""), input, ct)).Value;
-        if (choice.Mode != "reply" && (choice.Mode == "workflow" || choice.Workflow is { Length: > 0 } || !timed && WorkPhase.MissingPair(goal)))
+        if (choice.FindFile != null && !choice.EditImage)
+        {
+            if (!FileIntent.Possible(goal,PriorFile!=null) || choice.Mode is not ("open" or "operate" or "locate") ||
+                choice.CloseWindow || choice.Stages is { Length: > 0 } || choice.Workflow is { Length: > 0 })
+                throw new JsonException();
+            objectives = choice.Objectives?.Take(10).ToArray();
+            return choice with { Mode="operate", LocateOnly=choice.LocateOnly || choice.Mode=="locate" || FileIntent.LocationOnly(goal),
+                OpenOnly=choice.Mode=="open" || choice.OpenOnly, OpenLocal=true, NewDocument=false,
+                InsertDesktopImage=false, TrackMotion=false, TurnBased=false };
+        }
+        if (choice.EditImage)
+        {
+            if (!recentImage || choice.Mode is not ("operate" or "open") || choice.CloseWindow ||
+                choice.Workflow is { Length: > 0 } || choice.Stages is { Length: > 0 }) throw new JsonException();
+            choice = choice with { Mode="operate", OpenOnly=choice.Mode=="open" || choice.OpenOnly, OpenLocal=false,
+                Visual=true, NewDocument=false, InsertDesktopImage=false, TrackMotion=false, TurnBased=false, FindFile=null };
+        }
+        if (!choice.EditImage && choice.Mode != "reply" && (choice.Mode == "workflow" || choice.Workflow is { Length: > 0 } || !timed && WorkPhase.MissingPair(goal)))
         {
             objectives = null;
             return await GroundWorkflow(goal, choice, input, ct);
@@ -188,7 +218,7 @@ internal sealed partial class DeepSeek(string key, List<Turn>? chat = null, Acti
         if (choice.Mode == "tabClose" && choice.MatchCount == null && !TabCloseRequest.HasCloseVerb(goal) && choice.Stages == null)
             choice = choice with { Mode = "browserSteps", Stages = [new("close", goal, choice.Title)] };
         // A local cue can flag a missing tail, never restrict which tools the model sees.
-        if (choice.Mode != "reply" && (choice.Mode is "browserSteps" or "desktopSteps" ||
+        if (!choice.EditImage && choice.Mode != "reply" && (choice.Mode is "browserSteps" or "desktopSteps" ||
             choice.Stages is { Length: > 0 } || TaskStage.NeedsSequence(goal) ||
             choice.Mode is "operate" or "open" && TaskStage.CreationBeforeClose(goal)))
         {
@@ -238,13 +268,16 @@ internal sealed partial class DeepSeek(string key, List<Turn>? chat = null, Acti
         """;
     internal async Task<TableSpec> Table(string goal,CancellationToken ct) =>
         (await Request<TableSpec>(GridPrompt,JsonSerializer.Serialize(new { goal, localDate=DateTime.Today },Json),ct)).Value;
-    public async Task<Plan> Next(string goal, Target target, Snapshot snapshot, List<string> history, CancellationToken ct)
+    public Task<Plan> Next(string goal, Target target, Snapshot snapshot, List<string> history, CancellationToken ct) =>
+        Next(goal, target, snapshot, history, ct, visualRecovery: false);
+    internal async Task<Plan> Next(string goal, Target target, Snapshot snapshot, List<string> history, CancellationToken ct,
+        bool visualRecovery)
     {
         if (snapshot.CheckingSubmission) return await ReadResult(goal, snapshot, history, ct);
         var message = DirectMessage.Parse(goal);
         var timed = message == null && snapshot.Page == null && TimedControl.Seconds(goal) is int seconds
             ? new { seconds, ids = snapshot.Items.Where(c => TimedControl.StopLabel(c) != null).Select(c => c.Id) } : null;
-        var input = JsonSerializer.Serialize(new { goal, objectives, baseline = snapshot.Baseline, interaction = snapshot.Interaction, clickFeedback = snapshot.Feedback, message, timed, revisions, imageAttached = snapshot.Image != null, app = snapshot.Application ?? target.AppLabel, process = target.Process, inPopup = snapshot.InPopup, popupRecipient = snapshot.PopupRecipient, page = snapshot.Page, controls = snapshot.Items.Select(i => i.Describe(snapshot.Bounds)), history, conversation = chat?.TakeLast(4), localTime = DateTimeOffset.Now, model = Model }, Json);
+        var input = JsonSerializer.Serialize(new { goal, activeFile = snapshot.ActiveFile, captions = snapshot.Captions, objectives, baseline = snapshot.Baseline, interaction = snapshot.Interaction, clickFeedback = snapshot.Feedback, message, timed, revisions, imageAttached = snapshot.Image != null, viewport = snapshot.Image != null ? new { width=snapshot.Bounds.Width, height=snapshot.Bounds.Height } : null, app = snapshot.Application ?? target.AppLabel, process = target.Process, inPopup = snapshot.InPopup, popupRecipient = snapshot.PopupRecipient, page = snapshot.Page, controls = snapshot.Items.Select(i => i.Describe(snapshot.Bounds)), history, conversation = chat?.TakeLast(4), localTime = DateTimeOffset.Now, model = Model }, Json);
         object user = snapshot.Image == null ? input : new object[] {
             new {type="text",text=input},new {type="image_url",image_url=new {url="data:image/jpeg;base64,"+snapshot.Image}} };
         var prompt = message != null ? Messaging : Instructions + "\n" + (snapshot.Image == null ? ControlsOnly : Visual);
@@ -260,7 +293,7 @@ internal sealed partial class DeepSeek(string key, List<Turn>? chat = null, Acti
                 """;
         if (revisions?.Count > 0) prompt += Revise;
         if (snapshot.InMenu)
-            prompt += "\n当前是已经展开的操作菜单，controls 只列出菜单命令。根据原目标、上一步操作对象和命令完整含义，子菜单可以 hover 展开，优先 click 直接完成该目标的菜单项，单独一轮，finish=false。区分立即执行、排队、下一项以及添加到集合等不同作用。不要再开菜单、双击底层项目、猜坐标或请求截图。菜单收起后再核实结果和继续未完成任务。";
+            prompt += "\n当前是已经展开的操作菜单，controls 只列出菜单命令。根据原目标、上一步操作对象和命令完整含义，子菜单可以 hover 展开，优先 click 直接完成该目标的菜单项，单独一轮，finish=false。区分立即执行、排队、下一项以及添加到集合等不同作用。不要再开菜单、双击底层项目、猜坐标或请求截图。菜单收起后再核实结果和继续未完成任务。若当前展开的菜单不含需要的功能，可单独用 {\"op\":\"dismissMenu\"} 收起它，重新定位，不要勉强选择无关命令。";
         else if (snapshot.ControlsOnly)
             prompt += "\n本轮尚未获取画面。优先利用当前焦点、功能标识和可用控件继续，控件不足时单独返回 needVision=true 重新观察。不要猜坐标或重复之前的动作。";
         if (snapshot.Items.Any(c => c.Legacy != null))
@@ -275,7 +308,35 @@ internal sealed partial class DeepSeek(string key, List<Turn>? chat = null, Acti
             prompt += "\n点按工具栏图标时，text 只写图标的简短功能名，不加位置描述，例如表情、搜索、收藏。坐标取图标中心。";
         if (snapshot.Image != null && message == null && snapshot.Page == null)
             prompt += "\n当 point 有 purpose=open、focus 或 play，且可见明确边界时，必须同时输出 region:[左,上,右,下]（全图千分比，包含落点），用于在未生效时重新定位。区域不明确就不要猜。";
-        var (plan, model) = await Request<Plan>(prompt, user, ct);
+        if (snapshot.Captions is { Length: > 0 })
+            prompt += "\ncaptions 是同一画面上部的本机文字定位结果（x,y 已经是千分比）。点选菜单栏、工具条时复核截图，匹配后严格使用它的中心和 point，不能把控件序号当坐标。";
+        if (snapshot.ActiveFile != null)
+            prompt += """
+
+                activeFile 是客户端已打开并核实的活动文档。若用户引用已有截图或剪贴板图片，该文档就是指定图片的工作副本，不要新建画布、再次截图或粘贴。已完成目标应用的启动及文件载入，直接继续实际编辑。忽略之前关于打开文件的子目标，不得再次打开、切换应用、写入路径或保存关闭。画布、菜单、工具栏、属性栏、图层面板可能完全由应用自绘，即使 controls 为空也可操作。优先找直接完成目标的命令。每轮只执行一个动作，finish=false；点击自绘区域用 point 和精确 x,y (0-1000)，text 描述所点功能，文字目标另填 label。选单未展开就先点入口。点小图标或面板按钮时必须在 text 只写具体控件名、所属行和图标（不加关闭等动词），系统会自动局部放大定位。检查已产生的新增图层，已提取目标时应保留它，若原图层仍覆盖效果，可关闭原图层可见性，勿重复提取。根据后续画面确定结果，加载中用 wait。只有看到目标效果才可返回 {"actions":[],"finish":true,"evidence":"当前可观察到的效果"}。
+                """;
+        if (snapshot.Image!=null && !snapshot.InMenu && message==null && snapshot.Page==null)
+            prompt += "\n按住鼠标左键沿曲线自由移动再松开用 {\"op\":\"stroke\",\"pathData\":\"M x y Q cx cy x y L x y\",\"text\":\"笔画意图\"}。pathData 为精简绝对路径，M 起点，后续每段必带命令 L 终点、Q 控制点 终点、C 两个控制点 终点，可用 Z 闭合。每点为整图千分比 x y 两个整数，空格分隔，不用数组。每笔最多5段曲线，勿逐点枚举，程序负责沿曲线移动。只输出一笔，手绘只用画笔，不用形状工具。注意整图宽高比，观察已画笔迹，补上尚缺的部分。";
+        if (message==null && snapshot.Page==null && snapshot.Image!=null &&
+            DrawingSurface.Estimate(snapshot.LocalFrame) is { } sheet)
+            prompt += $"\n本机测到一块纯色画布，可用范围 x={sheet.Left}..{sheet.Right-1}，y={sheet.Top}..{sheet.Bottom-1}（整图千分比）。画笔 stroke 的每个点都必须在此内。使用少量关键拐点，系统自动插值。直线只需2个点，不要逐点递增或递减，折线给出转折点即可。先看已画好的部分，缺哪一笔补哪一笔，不重画。";
+        if (snapshot.Image!=null && snapshot.RecentStrokes is {Length:>0} strokes)
+            prompt += "\n当前已实际落笔（按顺序）"+JsonSerializer.Serialize(strokes,Json)+
+                "。先按要求逐项核对已画内容。以截图为准，粗略线条和轮廓也算简笔画。若每项都已出现立即返回 {\"actions\":[],\"finish\":true,\"evidence\":\"图中实际可见的各部分\"}，不反复描线、不加无关细节。否则只画尚缺的部分。";
+        if (snapshot.LastDrag is {Op:"drag",Points:null} previous && snapshot.Image!=null)
+        {
+            prompt += $"\n上一笔的真实千分比边界 x={Math.Min(previous.X,previous.EndX)}..{Math.Max(previous.X,previous.EndX)}, y={Math.Min(previous.Y,previous.EndY)}..{Math.Max(previous.Y,previous.EndY)}。"+
+                "绘图时若下一图形要紧贴上一笔外框的上、下、左、右边并居中，drag 里必须附加 attach 字段，值为 top/bottom/left/right 之一，程序会按相应方向贴齐。其他情况省略。不要拖动已选图形的内部来新增笔画，必要时先按一次 enter 确认图形。完成时给出 evidence。";
+        }
+        if (visualRecovery)
+            prompt += "\n上次控件定位失败，本轮只依据新截图重新找目标。不要使用任何控件 id。工具图标可见时仅返回一次 point，text 写具体功能和形状，x,y 对准图标中心，程序会再局部放大校准。目标工具已经选中则继续下一步。";
+        Plan plan;
+        string model;
+        try { (plan, model) = await Request<Plan>(prompt, user, ct); }
+        catch (JsonException) when (snapshot.Image!=null && !snapshot.InMenu && message==null && snapshot.Page==null)
+        {
+            (plan, model) = await Request<Plan>(prompt+"\n上一轮 JSON 格式错误，未执行。只返回一个简短的完整动作，若用画笔，只给简短 pathData，不返回 points。",user,ct);
+        }
         var now = DateTimeOffset.Now;
         foreach (var (i, s) in (plan.Actions ?? []).Index())
             if (s?.Op == "type" && s.Text != null)
@@ -285,7 +346,49 @@ internal sealed partial class DeepSeek(string key, List<Turn>? chat = null, Acti
                     .Replace("{{weekday}}", now.ToString("dddd", CultureInfo.GetCultureInfo(UiLang.Tag)))
                     .Replace("{{time}}", now.ToString(goal.Contains("精确到分钟") || goal.Contains("to the minute", StringComparison.OrdinalIgnoreCase) ? "HH:mm" : "HH:mm:ss")).Replace("{{model}}", model)
                 };
-        return plan;
+        plan = NormalizeGestures(plan,snapshot);
+        return await FocusCommand(Agent.NormalizeClick(plan, snapshot),snapshot,ct,refine: visualRecovery);
+    }
+
+    internal static Plan NormalizeGestures(Plan plan,Snapshot view)
+    {
+        if (view.Image==null || view.InMenu || view.InPopup || view.Page!=null || plan.NeedVision ||
+            plan.Problem is {Length:>0} || plan.Actions is not {Length: >=1 and <=10} steps) return plan;
+        // Execute just the first proposed gesture. A tool selection can
+        // change both the viewport and what a subsequent stroke means.
+        if (steps.Length>1 && steps[0] is {Op:"click" or "point" or "drag" or "stroke"} &&
+            steps.Skip(1).All(a=>a is {Op:"drag" or "stroke", Mouse:"left"}) &&
+            steps.All(a=>string.IsNullOrEmpty(a.Chat) && !a.Retry && a.Purpose==null))
+            plan=plan with {Actions=[steps[0]], Finish=false, Evidence=null};
+        if (plan.Actions is [{Op:"stroke",Points:null,PathData:{Length:>0} data} shape])
+            plan=plan with {Actions=[shape with {Points=StrokeGeometry.Parse(data)}]};
+        if (plan.Actions is [{Op:"stroke",Id:0,Mouse:"left",Points:{Length: >=2 and <=48} pts} stroke] &&
+            pts.All(p=>p is [>=0 and <=1000,>=0 and <=1000]))
+            return plan with {Actions=[stroke with {Op="drag",X=pts[0][0],Y=pts[0][1],EndX=pts[^1][0],EndY=pts[^1][1]}],
+                Finish=false,Evidence=null};
+        if (plan.Actions is not [{Op:"drag",Mouse:"left",Points:null} s] ||
+            view.Bounds.Width<=0 || view.Bounds.Height<=0 || s.X==s.EndX || s.Y==s.EndY ||
+            new[]{s.X,s.Y,s.EndX,s.EndY}.Any(c=>c<0 || c>1000)) return plan;
+        double dx=s.EqualSides ? (s.EndY-s.Y)*(double)view.Bounds.Height/view.Bounds.Width : s.EndX-s.X;
+        double center=(s.X+s.EndX)/2.0, half=Math.CopySign(Math.Abs(dx)/2,s.EndX-s.X);
+        int x=(int)Math.Round(center-half), end=(int)Math.Round(center+half);
+        if (x is <0 or >1000 || end is <0 or >1000 || x==end ||
+            Math.Abs(end-s.EndX)>60) return plan;
+        int u=0,v=0;
+        if (view.LastDrag is {Op:"drag",Points:null} anchor && s.Attach is "top" or "bottom" or "left" or "right")
+        {
+            int w=anchor.X+anchor.EndX-x-end, h=anchor.Y+anchor.EndY-s.Y-s.EndY;
+            (u,v)=s.Attach switch
+            {
+                "top" => (w/2,Math.Min(anchor.Y,anchor.EndY)-Math.Max(s.Y,s.EndY)),
+                "bottom" => (w/2,Math.Max(anchor.Y,anchor.EndY)-Math.Min(s.Y,s.EndY)),
+                "left" => (Math.Min(anchor.X,anchor.EndX)-Math.Max(x,end),h/2),
+                _ => (Math.Max(anchor.X,anchor.EndX)-Math.Min(x,end),h/2)
+            };
+            if (Math.Abs(u)>80 || Math.Abs(v)>80 ||
+                new[]{x+u,s.Y+v,end+u,s.EndY+v}.Any(n=>n<0 || n>1000)) return plan;
+        }
+        return plan with {Actions=[s with {X=x+u,EndX=end+u,Y=s.Y+v,EndY=s.EndY+v}]};
     }
     async Task<(T Value, string Model)> Request<T>(string instructions, object user, CancellationToken ct) where T : class
     {

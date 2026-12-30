@@ -78,7 +78,9 @@ internal static class FrameWatch
         for (int attempt = 0; ; attempt++)
         {
             var current = Sample.From(WindowImage.Frame(t, view.Bounds, Size, ct));
-            if (!first.Differs(current, point) && (destination == null || !first.Differs(current, destination)))
+            if (!first.Differs(current, point) && (destination == null || !first.Differs(current, destination)) &&
+                !(point.Op=="drag" && point.Points?.Any(p=>p is [int x,int y] &&
+                    first.Differs(current,point with {X=x,Y=y}))==true))
                 return point.Adjusted && (first.Differs(current, null, true) ||
                     view.Feedback?.Tried.Any(p => first.Differs(current, point with { X = p[0], Y = p[1] }, true)) == true);
             if (!settle || point.Adjusted || attempt >= 2) return true;

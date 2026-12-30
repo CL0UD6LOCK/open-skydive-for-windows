@@ -153,6 +153,86 @@ internal static class AppCatalog
         return null;
     }
 
+    internal static bool HandlesFormat(string name, string extension, string[] supported,
+        bool hasEdit, string? defaultType, IEnumerable<string> classes)
+    {
+        if (supported.Contains(extension,StringComparer.OrdinalIgnoreCase)) return true;
+        if (!hasEdit) return false;
+        var prefix = name+".";
+        if (defaultType?.StartsWith(prefix,StringComparison.OrdinalIgnoreCase)==true) return true;
+        // Some desktop editors register versioned format classes such as
+        // Editor.PNGFile.12 instead of an Applications\...\SupportedTypes key.
+        var format = extension.ToLowerInvariant() switch
+        {
+            ".jpg" => ".jpeg",
+            ".tif" => ".tiff",
+            _ => extension
+        };
+        foreach (var key in classes)
+        {
+            if (!key.StartsWith(prefix,StringComparison.OrdinalIgnoreCase)) continue;
+            var type = key[name.Length..];
+            int dot = type.LastIndexOf('.');
+            if (dot > 0 && int.TryParse(type.AsSpan(dot+1),out _)) type=type[..dot];
+            if (type.EndsWith("FileType",StringComparison.OrdinalIgnoreCase)) type=type[..^8];
+            else if (type.EndsWith("File",StringComparison.OrdinalIgnoreCase)) type=type[..^4];
+            if (type.Equals(extension,StringComparison.OrdinalIgnoreCase) ||
+                type.Equals(format,StringComparison.OrdinalIgnoreCase)) return true;
+        }
+        return false;
+    }
+
+    // An implicit tool must be an installed file handler. Never execute a
+    // registry verb, a command line from the model, or a title-only match.
+    internal static async Task<AppOption?> FileEditor(string goal, IReadOnlyList<AppOption> options,
+        Decision choice, string? recent, string filePath, CancellationToken ct)
+    {
+        if (!(choice.EditImage && RecentImage.CanEdit(goal) || choice.FindFile!=null) || !LocalDocument.Supports(filePath))
+            throw new System.Text.Json.JsonException();
+        var extension = Path.GetExtension(filePath);
+        if (ProductNames(goal, choice with { Candidate=0 }).Length>0 || choice.Candidate!=0)
+        {
+            var selected = await ResolveOption(goal,options,choice,ct);
+            if (selected?.Library==true) throw new System.Text.Json.JsonException();
+            return selected;
+        }
+
+        if (FileFinder.MatchesKind(filePath,"text")) return new("Notepad","Windows",ct=>MainWindow.LaunchNotepad(ct));
+        var names = await Task.Run(() =>
+        {
+            var result = new List<string>();
+            using var apps = Registry.ClassesRoot.OpenSubKey("Applications");
+            using var association = Registry.ClassesRoot.OpenSubKey(extension);
+            var defaultType = association?.GetValue("") as string;
+            var classes = Registry.ClassesRoot.GetSubKeyNames();
+            foreach (var exe in apps?.GetSubKeyNames() ?? [])
+            {
+                ct.ThrowIfCancellationRequested();
+                if (!exe.EndsWith(".exe",StringComparison.OrdinalIgnoreCase)) continue;
+                var name=exe[..^4];
+                using var types=apps!.OpenSubKey(exe+@"\SupportedTypes");
+                using var edit=apps.OpenSubKey(exe+@"\shell\edit");
+                if (!HandlesFormat(name,extension,types?.GetValueNames() ?? [],edit!=null,defaultType,classes)) continue;
+                if (WorkspaceApps.Registered(name)!=null) result.Add(name);
+            }
+            return result;
+        },ct);
+        var windows = Native.Windows();
+        var running = names.Where(n=>windows.Any(w=>Same(n,w.Process))).ToArray();
+        var editor = running.FirstOrDefault(n=>Same(n,recent??"")) ??
+            names.FirstOrDefault(n=>Same(n,choice.App) || choice.App?.EndsWith(" "+n,StringComparison.OrdinalIgnoreCase)==true) ??
+            (running.Length==1 ? running[0] : names.Count==1 ? names[0] : null);
+        if (editor!=null && WorkspaceApps.Registered(editor) is { } path)
+        {
+            var matches=LauncherReady.PreferWorking(windows.Where(w=>Same(w.Process,editor))
+                .Select(w=>PopupTracker.FindModal(w) ?? w).DistinctBy(w=>w.Handle).ToList());
+            if (matches is [var selected]) return new(editor,"运行中",token=>LauncherReady.Existing(selected,token));
+            if (matches.Count==0) return new(editor,"Windows",token=>WorkspaceApps.Launch(path,token));
+        }
+        throw new InvalidOperationException(UiLang.Pick("未找到可用的编辑器，请在指令中指定应用。",
+            "No suitable editor found. Specify the editor in your request."));
+    }
+
     static AppOption RunningOption(Target window)
     {
         // A splash can disappear during model routing. Carry that evidence,

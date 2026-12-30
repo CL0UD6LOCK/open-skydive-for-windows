@@ -10,13 +10,16 @@ internal static class App
         var app = new Application();
         UiLang.Initialize(args.Length != 0);
 #if DEVTOOLS
-        if (args is ["--portrait-live" or "--portrait-resume"]) return Acceptance.DocumentOpenCheck(app,args[0]);
+        if (args is ["--play-window-live" or "--draw-window-live"]) return Acceptance.InteractiveWindowCheck(app,args[0]);
+        if (args is ["--portrait-live" or "--open-source-live" or "--find-open-live" or "--recent-live" or "--recent-saved-live" or "--recent-route"]) return Acceptance.DocumentOpenCheck(app,args[0]);
         if (args is ["--handoff-live"]) return Acceptance.VerificationHandoff(app);
         if (args is ["--webgl-live" or "--webgl-system-live"]) return Acceptance.WebGL(app, args[0]);
         if (args is ["--reaction-test" or "--reaction-chrome-test"]) return Acceptance.ReactionTest(app, args[0]);
         if (args is ["--hover-chrome-test" or "--hover-edge-test" or "--hover-live" or "--hover-system-live" or "--hover-system-test"]) return Acceptance.HoverTest(app, args[0]);
         if (args is ["--creative-live" or "--creative-fixture" or "--dialog-live" or "--photo-fixture" or "--photo-live"]) return Acceptance.Creative(app, args[0]);
         if (args is ["--embedded-live" or "--embedded-probe"]) return Acceptance.EmbeddedSearch(app, args[0]);
+        if (args is ["--modal-test" or "--clipboard-image-test" or "--clipboard-fixture-test"]) return Acceptance.ImageInputCheck(app,args[0]);
+        if (args is ["--find-file-live"]) return Task.Run(Acceptance.FindFileLive).GetAwaiter().GetResult();
         if (args is ["--launcher-test"]) return Acceptance.LauncherTest(false, "");
         if (args is ["--launcher-live", var clientName]) return Acceptance.LauncherTest(true, clientName);
         if (args is ["--workflow-test" or "--workflow-live" or "--workflow-sandbox"]) return Acceptance.WorkflowCheck(app, args[0]);

@@ -36,23 +36,35 @@ internal static partial class WindowImage
     }
 
     // Never fall back to copying the screen: other windows may overlap the target.
-    internal static Snapshot Capture(Target t, Snapshot view, CancellationToken ct, bool detail = false)
+    internal static Snapshot Capture(Target t, Snapshot view, CancellationToken ct, bool detail = false, bool labels = false)
     {
         FrameWatch.Sample? baseline = null;
-        var src = Frame(t, view.Bounds, detail ? 1920 : 1280, ct, raw => baseline = FrameWatch.Sample.From(raw));
+        byte[]? header = null;
+        var src = Frame(t, view.Bounds, detail ? 1920 : 1280, ct, raw =>
+        {
+            baseline = FrameWatch.Sample.From(raw);
+            if (labels)
+                header = CommandLabels.Header(raw);
+        });
         var encoder = new JpegBitmapEncoder { QualityLevel = detail ? 95 : 80 };
         encoder.Frames.Add(BitmapFrame.Create(src));
         using var stream = new MemoryStream();
         encoder.Save(stream);
         t.Guard(ct);
-        return view with { Image = Convert.ToBase64String(stream.GetBuffer(), 0, (int)stream.Length), LocalFrame = baseline };
+        return view with { Image = Convert.ToBase64String(stream.GetBuffer(), 0, (int)stream.Length), LocalFrame = baseline, Header = header };
     }
-    internal static BitmapSource Frame(Target t, Box b, int size, CancellationToken ct, Action<BitmapSource>? sample = null)
+    internal static BitmapSource Frame(Target t, Box b, int size, CancellationToken ct, Action<BitmapSource>? sample = null, nint menu = 0)
     {
-        t.Guard(ct);
-        if (b.Width < 16 || b.Height < 16 || (long)b.Width * b.Height > 20000000 || Bounds(t.Handle) != b)
+        var surface = menu == 0 ? t.Handle : menu;
+        void Guard()
+        {
+            t.Guard(ct);
+            if (menu != 0 && MenuOf(t) != menu) throw new TargetUnavailableException("菜单已切换，未取图。");
+        }
+        Guard();
+        if (b.Width < 16 || b.Height < 16 || (long)b.Width * b.Height > 20000000 || Bounds(surface) != b)
             throw new InvalidOperationException("窗口尺寸不适合截图。");
-        var dc = GetWindowDC(t.Handle);
+        var dc = GetWindowDC(surface);
         if (dc == 0) throw new InvalidOperationException("无法访问目标窗口。");
         var mem = CreateCompatibleDC(dc);
         var bmp = CreateCompatibleBitmap(dc, b.Width, b.Height);
@@ -60,10 +72,10 @@ internal static partial class WindowImage
         {
             if (mem == 0 || bmp == 0 || SelectObject(mem, bmp) is 0 or -1)
                 throw new InvalidOperationException("创建截图失败。");
-            t.Guard(ct);
-            if (!PrintWindow(t.Handle, mem, 2) || Bounds(t.Handle) != b)
+            Guard();
+            if (!PrintWindow(surface, mem, 2) || Bounds(surface) != b)
                 throw new InvalidOperationException("目标无法截图或位置已改变。");
-            t.Guard(ct);
+            Guard();
             BitmapSource src = Imaging.CreateBitmapSourceFromHBitmap(bmp, 0, Int32Rect.Empty, BitmapSizeOptions.FromEmptyOptions());
             src = new FormatConvertedBitmap(src, PixelFormats.Bgr24, null, 0);
             sample?.Invoke(src);
@@ -73,14 +85,14 @@ internal static partial class WindowImage
             src.CopyPixels(data, src.PixelWidth * 3, 0);
             if (data.AsSpan(3).SequenceEqual(data.AsSpan(0, data.Length - 3)))
                 throw new InvalidOperationException("目标窗口只返回了空白图像，已停止。");
-            t.Guard(ct);
+            Guard();
             return src;
         }
         finally
         {
             if (mem != 0) DeleteDC(mem);
             if (bmp != 0) DeleteObject(bmp);
-            ReleaseDC(t.Handle, dc);
+            ReleaseDC(surface, dc);
         }
     }
     internal static Pt PointFor(Box b, Step s) => !s.Adjusted && s.Button != null ? s.Button.Rect.Center :
@@ -99,8 +111,35 @@ internal static partial class WindowImage
             start.X + (end.X - start.X) * i / count, start.Y + (end.Y - start.Y) * i / count)).ToArray();
     }
 
+    internal static bool ValidStroke(Step action) =>
+        action is {Op:"drag",Id:0,Mouse:"left",Points:{Length: >=2 and <=48} pts,Retry:false,Button:null} &&
+        string.IsNullOrEmpty(action.Chat) && string.IsNullOrEmpty(action.Key) &&
+        pts.All(p=>p is [>=0 and <=1000,>=0 and <=1000]) &&
+        pts[0][0]==action.X && pts[0][1]==action.Y && pts[^1][0]==action.EndX && pts[^1][1]==action.EndY &&
+        pts.Any(p=>p[0]!=action.X || p[1]!=action.Y);
+
+    // Respect every corner, including closed paths. Bound the number of input
+    // events by the arc length in screen pixels, not the number of segments.
+    internal static Pt[] StrokePath(Pt[] knots)
+    {
+        if (knots.Length is <2 or >48) throw new ArgumentOutOfRangeException(nameof(knots));
+        var lengths=knots.Zip(knots.Skip(1),(a,b)=>double.Hypot(a.X-b.X,a.Y-b.Y)).ToArray();
+        double spacing=Math.Max(5,lengths.Sum()/120);
+        var path=new List<Pt>();
+        for (int j=0;j<lengths.Length;j++)
+        {
+            var a=knots[j];
+            var b=knots[j+1];
+            int n=(int)Math.Ceiling(lengths[j]/spacing);
+            for (int i=1;i<=n;i++)
+                path.Add(new(a.X+(b.X-a.X)*i/n,a.Y+(b.Y-a.Y)*i/n));
+        }
+        if (path.Count==0) throw new TargetUnavailableException("笔画位置重合，未落笔。");
+        return path.ToArray();
+    }
+
     internal static async Task Drag(Target target, Box box, Pt start, Pt end, bool middle,
-        PointerWindow pointer, CancellationToken ct, bool system = false)
+        PointerWindow pointer, CancellationToken ct, bool system = false, Pt[]? stroke = null)
     {
         var h = WindowFromPoint(start);
         if (!system) CheckMouseSource(h);
@@ -118,7 +157,7 @@ internal static partial class WindowImage
         {
             if (!PostMessageW(h, (uint)msg, flags, point)) throw new InvalidOperationException("应用拒绝拖动消息。");
         }
-        var path = DragPath(start, end);
+        var path = stroke ?? DragPath(start, end);
         foreach (var p in path) Pack(p);
         if (system)
         {
@@ -245,11 +284,11 @@ internal static partial class WindowImage
     // One dispatch gate per gesture. Recheck ownership after hover and
     // between presses. Wheel coordinates are in screen space, unlike clicks.
     internal static void PointerGesture(Target t, ControlRef? item, Snapshot view, Step step, Pt p, bool system,
-        Action commit, Action attempted, CancellationToken ct)
+        Action commit, Action attempted, CancellationToken ct, string? label = null)
     {
         var bounds = view.Bounds;
         bool twice = step.Op == "doubleClick", right = step.Op == "rightClick";
-        if (!twice && !right && step.Op != "scroll") throw new ArgumentException("未知鼠标动作");
+        if (!twice && !right && step.Op != "scroll" && !(system && step.Op == "point")) throw new ArgumentException("未知鼠标动作");
         var h = WindowFromPoint(p);
         var original = Pointer();
         var local = ClientPoint(h, p);
@@ -262,7 +301,9 @@ internal static partial class WindowImage
             else if (item != null) Desktop.CheckPointerTarget(t, item, p, ct);
             else
             {
-                Desktop.CheckPixel(t, p, ct);
+                var button=Desktop.CheckPixel(t, p, ct);
+                if (step.Op=="point" && label!=null && button!=label)
+                    throw new TargetUnavailableException("落点控件已改变，未执行点击。");
                 if (FrameWatch.Changed(t, view, step, ct))
                     throw new TargetUnavailableException("目标区域已变化，需重新定位。");
             }

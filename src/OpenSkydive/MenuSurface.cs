@@ -16,6 +16,24 @@ internal sealed record MenuSurface(UI Root, nint Handle)
 
 internal static partial class Desktop
 {
+    // Owner-drawn Win32 menus may expose rectangles and IDs, but paint
+    // their own labels. Match each caption to an enabled, hit-tested row.
+    internal static async Task<Snapshot?> NativeCommands(Target t, nint popup, bool vision, CancellationToken ct)
+    {
+        t.Guard(ct);
+        if (popup == 0 || MenuOf(t) != popup) return null;
+        var menu = UI.FromHandle(popup);
+        if (menu.Current.ControlType != ControlType.Menu || menu.Current.ProcessId != t.Pid) return null;
+        if (ReadCommands(t, menu, ct) is { } direct) return direct;
+        if (!vision) return null;
+        CheckPasswordFields(menu);
+        var bounds = Bounds(popup);
+        var bitmap = WindowImage.Frame(t, bounds, 4096, ct, menu:popup);
+        var labels = await CommandLabels.Read(bitmap,ct);
+        if (MenuOf(t) != popup || Bounds(popup) != bounds) return null;
+        return ReadCommands(t,menu,ct,labels,bounds);
+    }
+
     internal static Snapshot? OwnedMenu(Target t, nint surface, CancellationToken ct)
     {
         t.Guard(ct);
@@ -70,7 +88,7 @@ internal static partial class Desktop
         if (surface == 0 || Pid(surface) != t.Pid || !IsWindowVisible(surface) || IsIconic(surface) ||
             root.Current.ProcessId != t.Pid || root.Current.IsOffscreen) return false;
         return surface == t.Handle ? Related(root, UI.FromHandle(t.Handle)) :
-            PopupTracker.OwnedBy(surface, t) || Related(root, UI.FromHandle(t.Handle));
+            PopupTracker.OwnedBy(surface, t) || surface == MenuOf(t) || Related(root, UI.FromHandle(t.Handle));
     }
 
     static Snapshot? ReadMenu(Target t, UI source, CancellationToken ct)
@@ -86,7 +104,8 @@ internal static partial class Desktop
         return ReadCommands(t, menu, ct);
     }
 
-    static Snapshot? ReadCommands(Target t, UI menu, CancellationToken ct)
+    static Snapshot? ReadCommands(Target t, UI menu, CancellationToken ct,
+        CommandLabel[]? labels=null, Box bounds=default)
     {
         var controls = menu.FindAll(TreeScope.Descendants, new PropertyCondition(UI.ControlTypeProperty, ControlType.MenuItem));
         List<ControlRef> items = [];
@@ -96,8 +115,15 @@ internal static partial class Desktop
             ct.ThrowIfCancellationRequested();
             var c = e.Current;
             if (!c.IsEnabled || c.IsOffscreen || c.IsPassword || c.ProcessId != t.Pid ||
-                c.BoundingRectangle.IsEmpty || string.IsNullOrWhiteSpace(c.Name)) continue;
+                c.BoundingRectangle.IsEmpty) continue;
             var rect = ToBox(c.BoundingRectangle);
+            var name = c.Name;
+            if (string.IsNullOrWhiteSpace(name))
+            {
+                var caption=labels?.Where(l=>rect.Contains(new Pt(bounds.Left+l.X,bounds.Top+l.Y))).OrderBy(l=>l.X).FirstOrDefault();
+                if(caption==null) continue;
+                name=caption.Text;
+            }
             if (rect.Width < 4 || rect.Height < 4) continue;
             var handle = GetAncestor(WindowFromPoint(rect.Center), 2);
             if (surface == null)
@@ -108,7 +134,7 @@ internal static partial class Desktop
                 surface = new(menu, handle);
             }
             if (surface.Handle != handle) continue;
-            items.Add(new(items.Count + 1, "MenuItem", Short(c.Name), rect, e, c.HasKeyboardFocus, false)
+            items.Add(new(items.Count + 1, "MenuItem", Short(name), rect, e, c.HasKeyboardFocus, false)
             {
                 Menu = surface, HostedLabel = c.Name, ProviderId = c.AutomationId, State = StateOf(e, false)
             });

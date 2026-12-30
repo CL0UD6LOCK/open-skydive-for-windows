@@ -63,6 +63,15 @@ internal static class Native
         return b == info.Screen;
     }
     internal static void ToggleFullScreen() => Send([K(0x7A, 0, 0), K(0x7A, 0, 2)]);
+    // Target only the verified blank-document setup panel. A global Esc
+    // would cancel the entire task through our emergency hotkey.
+    internal static bool CancelSetup(Target panel, CancellationToken ct)
+    {
+        panel.Guard(ct);
+        return LocalDocument.IsNewCanvas(Title(panel.Handle)) &&
+            PostWindowMessage(panel.Handle, 0x100, 27, 0x10001) &&
+            PostWindowMessage(panel.Handle, 0x101, 27, unchecked((int)0xC0010001));
+    }
     internal static void OpenDocumentShortcut() => Send([K(17,0,0), K(79,0,0), K(79,0,2), K(17,0,2)]);
     internal static void NewDocumentShortcut() => Send([K(17, 0, 0), K(78, 0, 0), K(78, 0, 2), K(17, 0, 2)]);
     internal static void PasteShortcut() => Send([K(17, 0, 0), K(86, 0, 0), K(86, 0, 2), K(17, 0, 2)]);
@@ -99,6 +108,40 @@ internal static class Native
         public Box Rect;
     }
     [DllImport("user32.dll")] static extern bool GetGUIThreadInfo(uint thread, ref ThreadUi info);
+    [DllImport("user32.dll", CharSet = CharSet.Unicode, ExactSpelling = true)]
+    static extern int GetClassNameW(nint hwnd, StringBuilder name, int capacity);
+
+    // Standard Win32 popups often have no GW_OWNER. Bind only the active
+    // menu loop's own thread, not arbitrary windows sharing a process.
+    internal static nint MenuOf(Target target)
+    {
+        var info = new ThreadUi { Size = Marshal.SizeOf<ThreadUi>() };
+        var thread = GetWindowThreadProcessId(target.Handle, out var pid);
+        if (thread == 0 || pid != target.Pid || !target.Active || !GetGUIThreadInfo(thread, ref info) ||
+            (info.Flags & 0x04) == 0 || info.Active != target.Handle || info.Menu == 0 ||
+            GetAncestor(info.Menu, 2) != target.Handle) return 0;
+        nint menu = 0;
+        EnumWindows((h, _) =>
+        {
+            if (GetWindowThreadProcessId(h, out var host) != thread || host != pid || !IsWindowVisible(h)) return true;
+            var name = new StringBuilder(24);
+            if (GetClassNameW(h, name, name.Capacity) == 0 || name.ToString() != "#32768") return true;
+            menu = h;
+            return false;
+        }, 0);
+        return menu;
+    }
+    // Cancel only the active native menu, never inject a global Esc
+    // (it is the user's stop key) and never dismiss a modal dialog.
+    internal static bool DismissMenu(Target target,nint menu)
+    {
+        var info = new ThreadUi { Size = Marshal.SizeOf<ThreadUi>() };
+        var thread = GetWindowThreadProcessId(target.Handle,out _);
+        return menu!=0 && GetGUIThreadInfo(thread,ref info) && info.Menu!=0 &&
+            GetAncestor(info.Menu,2)==target.Handle && MenuOf(target)==menu &&
+            PostWindowMessage(info.Menu,0x001F,0,0); // WM_CANCELMODE
+    }
+
     internal static nint FocusOwner(nint hwnd)
     {
         var info = new ThreadUi { Size = Marshal.SizeOf<ThreadUi>() };
@@ -192,6 +235,44 @@ internal static class Native
         ["pagedown"] = 34,
         ["pageup"] = 33
     };
+    [DllImport("user32.dll", EntryPoint="MapVirtualKeyW")]
+    static extern uint MapVirtualKey(uint code, uint mode);
+
+    // Browsers and 3D canvases may use physical key codes, not virtual keys.
+    static Input MovementKey(ushort vk,uint flags) => K(0,(ushort)MapVirtualKey(vk,0),flags|8);
+
+    // Each axis has its own release time. Cancelled or interrupted gestures leave no key pressed.
+    internal static async Task HoldMovement(Movement move, Action check, CancellationToken ct)
+    {
+        if (!move.Valid) throw new ArgumentException(nameof(move));
+        var pending = move.Keys.Select((name,i) => (vk: name.Length == 1 ? (ushort)char.ToUpperInvariant(name[0]) : Keys[name],
+            flags:name.Length == 1 ? 0u : 1u, ms:i == 1 ? move.SecondMs ?? move.Ms : move.Ms)).ToList();
+        ct.ThrowIfCancellationRequested();
+        check();
+        if (ModifierHeld() || pending.Any(p=>Held(p.vk))) throw new InvalidOperationException("检测到手动按键，已让出控制。");
+        var watch=Stopwatch.StartNew();
+        try
+        {
+            if (pending.Count>0) Send(pending.Select(p=>MovementKey(p.vk,p.flags)).ToArray());
+            do
+            {
+                await Task.Delay(12,ct);
+                check();
+                for (int i=pending.Count-1; i>=0; i--)
+                {
+                    var p=pending[i];
+                    if (watch.ElapsedMilliseconds < p.ms) continue;
+                    Send([MovementKey(p.vk,p.flags|2)]);
+                    pending.RemoveAt(i);
+                }
+            } while (pending.Count>0 || move.Keys.Length==0 && watch.ElapsedMilliseconds<move.Ms);
+        }
+        finally
+        {
+            if (pending.Count>0) Send(pending.Select(p=>MovementKey(p.vk,p.flags|2)).ToArray());
+        }
+    }
+
     internal static async Task HoldArrow(string name,int ms,Action check,CancellationToken ct)
     {
         if(name is not ("left" or "right" or "up" or "down") || ms is <1 or >200) throw new ArgumentException();
@@ -296,7 +377,16 @@ internal record Target(nint Handle, int Pid, string Process, string Title)
         if (Native.Pid(Handle) != Pid) throw new InvalidOperationException("目标窗口已关闭，未切换到其他窗口。");
         var previous = Native.GetForegroundWindow();
         var input = Native.InputStamp();
-        bool CanRequest() => !ct.IsCancellationRequested && Native.GetForegroundWindow() == previous &&
+        // Windows may activate the owning frame first when bringing a
+        // dialog forward. Retry only for that exact, unique owned dialog.
+        bool ExpectedForeground()
+        {
+            var current = Native.GetForegroundWindow();
+            return current == previous || current != 0 && Native.Pid(current) == Pid &&
+                Native.GetWindow(Handle, 4) == current &&
+                PopupTracker.FindModal(this with { Handle=current })?.Handle == Handle;
+        }
+        bool CanRequest() => !ct.IsCancellationRequested && ExpectedForeground() &&
             Native.Pid(Handle) == Pid && Native.IsWindowEnabled(Handle) && Native.IsWindowVisible(Handle) &&
             !Native.Held(1) && !Native.Held(2) && !Native.Held(27) && !Native.ModifierHeld() &&
             input != null && Native.InputStamp() == input;

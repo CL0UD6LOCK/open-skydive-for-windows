@@ -47,6 +47,11 @@ internal record Snapshot(Box Bounds, List<ControlRef> Items, string? Image = nul
     internal FrameWatch.Sample? LocalFrame { get; init; }
     internal object? Budget { get; init; }
     internal string? Application { get; init; }
+    internal byte[]? Header { get; init; }
+    internal CommandLabel[]? Captions { get; init; }
+    internal string? ActiveFile { get; init; }
+    internal Step? LastDrag { get; init; }
+    internal string[]? RecentStrokes { get; init; }
     internal bool CheckingSubmission { get; init; }
     internal VisualCounter? Baseline { get; init; }
     internal bool InPopup { get; init; }
@@ -274,6 +279,9 @@ internal static partial class Desktop
                         e.GetCachedPropertyValue(UI.IsInvokePatternAvailableProperty) is true;
                     if (searchField && !name.Contains("搜索"))
                         name = name.Length == 0 ? "搜索框" : Short("搜索框 " + name);
+                    // The caption icon exposes the OS window menu, not application commands.
+                    if (role == "MenuItem" && name is "系统" or "系統" or "System" &&
+                        TreeWalker.ControlViewWalker.GetParent(e)?.Current.AutomationId is "MenuBar" or "SystemMenuBar") continue;
                     if (c.AutomationId is "Close" or "Minimize" or "Maximize" or "Restore" or "SystemMenuBar") continue;
                     var link = page != null && role == "Hyperlink" ? Browser.Locator(e) : null;
                     var hint = page == null && !browser && !editable ? FunctionHint(c.AutomationId, name) : null;
@@ -283,7 +291,8 @@ internal static partial class Desktop
                         State = editable ? null : StateOf(e, true),
                         ProviderId = c.AutomationId,
                         HostedLabel = page == null && !browser && !string.IsNullOrWhiteSpace(c.Name) &&
-                            (actionable || searchField && role == "Edit") ? c.Name : null,
+                            (actionable || searchField && role == "Edit" || role == "RadioButton" ||
+                             role == "Button" && e.GetCachedPropertyValue(UI.IsTogglePatternAvailableProperty) is true) ? c.Name : null,
                         EmbeddedAction = page == null && !browser && (role is "Button" or "CheckBox") &&
                             !string.IsNullOrWhiteSpace(c.AutomationId) && (e.GetCachedPropertyValue(UI.IsInvokePatternAvailableProperty) is true ||
                                 e.GetCachedPropertyValue(UI.IsTogglePatternAvailableProperty) is true)
@@ -362,7 +371,7 @@ internal static partial class Desktop
         return ToBox(current.BoundingRectangle);
     }
     // WinUI islands can return their Win32 host for every point, including
-    // text and artwork inside an invokable item. Only accept the exact live
+    // text and artwork inside a button. Only accept the exact live
     // provider nested under that host. Never fall back to a pixel or Select.
     static bool HostedTarget(Target t, ControlRef item, UI host, Pt p)
     {
@@ -379,7 +388,11 @@ internal static partial class Desktop
             if (!item.SearchField || !current.IsKeyboardFocusable ||
                 element.GetCurrentPropertyValue(ValuePattern.IsReadOnlyProperty, true) is not false) return false;
         }
-        else if (element.GetCurrentPropertyValue(UI.IsInvokePatternAvailableProperty) is not true) return false;
+        else if (element.GetCurrentPropertyValue(UI.IsInvokePatternAvailableProperty) is not true &&
+            !(item.Role=="Button" && item.State is "On" or "Off" &&
+              element.GetCurrentPropertyValue(UI.IsTogglePatternAvailableProperty) is true) &&
+            !(item.Role=="RadioButton" && item.State is "Selected" or "Unselected" &&
+              element.GetCurrentPropertyValue(UI.IsSelectionItemPatternAvailableProperty) is true)) return false;
         var walker = TreeWalker.RawViewWalker;
         var parent = walker.GetParent(element);
         bool island = false;
@@ -558,11 +571,22 @@ internal static partial class Desktop
             t.Guard(ct);
             commit(); ((InvokePattern)pattern).Invoke(); return;
         }
-        if (invokeOnly) throw new TargetUnavailableException("该项目的打开接口已失效，未点按。");
         if (e.TryGetCurrentPattern(TogglePattern.Pattern, out pattern))
         {
+            if (invokeOnly && (item.Role!="Button" || item.State is not ("On" or "Off") ||
+                e.Current.Name!=item.HostedLabel || !Hit(t.Handle,point) || StateOf(e,false)!=item.State))
+                throw new TargetUnavailableException("工具状态已变化，未切换。");
+            t.Guard(ct);
             commit(); ((TogglePattern)pattern).Toggle(); return;
         }
+        if (invokeOnly && item.Role=="RadioButton" && item.State is "Selected" or "Unselected" &&
+            e.Current.Name==item.HostedLabel && Hit(t.Handle,point) && StateOf(e,false)==item.State &&
+            e.TryGetCurrentPattern(SelectionItemPattern.Pattern,out pattern))
+        {
+            t.Guard(ct);
+            commit(); ((SelectionItemPattern)pattern).Select(); return;
+        }
+        if (invokeOnly) throw new TargetUnavailableException("该项目的打开接口已失效，未点按。");
         if (item.EmbeddedAction) throw new TargetUnavailableException("按钮的操作接口已改变，未点击。");
         if (e.TryGetCurrentPattern(SelectionItemPattern.Pattern, out pattern))
         {

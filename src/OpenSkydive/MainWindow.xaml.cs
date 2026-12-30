@@ -90,6 +90,7 @@ public partial class MainWindow : Window
             tracker = new ForegroundTracker(RememberForeground);
             RememberForeground(Native.GetForegroundWindow());
             HwndSource.FromHwnd(hwnd).AddHook(Hotkey);
+            RecentImage.AddClipboardFormatListener(hwnd);
             summon = Native.RegisterHotKey(hwnd, 101, 0x4003, 32);
             if (!summon) Shortcut.Text = UiLang.Pick("快捷键已被占用，可从任务栏打开", "Hotkey unavailable. Open from the taskbar.");
         };
@@ -116,12 +117,16 @@ public partial class MainWindow : Window
             run?.Cancel();
             tracker?.Dispose();
             EndVoice(); StopSpeech();
+            RecentImage.RemoveClipboardFormatListener(hwnd);
             Native.UnregisterHotKey(hwnd, 101);
             Native.UnregisterHotKey(hwnd, 102);
         };
     }
+    DateTime clipboardAt, captureAt;
+    FileHit? priorFile;
     nint Hotkey(nint h, int msg, nint id, nint lp, ref bool handled)
     {
+        if (msg == 0x031D) clipboardAt = DateTime.UtcNow; // WM_CLIPBOARDUPDATE, no access to data
         if (msg == 0x0006 && (id.ToInt64() & 0xffff) != 0 && lp != 0) RememberForeground(lp);
         if (msg != 0x312) return 0;
         if (id == 102) { Stop(); handled = true; }
@@ -286,6 +291,9 @@ public partial class MainWindow : Window
         }
         if (lastEndpoint != null && lastEndpoint != api.BaseUrl)
         {
+            if (captureCard != null) Messages.Children.Remove(captureCard);
+            captureCard = null;
+            priorFile = null;
             turns.Clear();
             revisions.Clear();
             pausedWorkflow = null;
@@ -294,6 +302,9 @@ public partial class MainWindow : Window
             previousBrowser = null;
         }
         lastEndpoint = api.BaseUrl;
+        var requestedAt = DateTime.UtcNow;
+        var reference = RecentImage.Pin(goal, LastCapture, captureAt, clipboardAt);
+        ImageCopy? imageCopy = null;
         var resume = WorkflowPause.Continue(goal) ? pausedWorkflow : null;
         if (goal.Length == 0) { Inform(UiLang.Pick("请输入要执行的任务。", "Enter a task first."), true); return; }
         if (!Native.RegisterHotKey(hwnd, 102, 0x4000, 27))
@@ -316,6 +327,7 @@ public partial class MainWindow : Window
         {
             Api = api,
             Preferences = command == null ? memory.Context : [],
+            PriorFile = priorFile,
             RecentTarget = previous != null && Native.Pid(previous.Handle)==previous.Pid ? previous.Process : null
         };
         var target = selected;
@@ -444,7 +456,29 @@ public partial class MainWindow : Window
                     decision = decision with { App = "current" };
                 agent.NewDocument = decision.Mode == "operate" && decision.NewDocument;
                 agent.CloseWindow = decision.Mode == "operate" && decision.CloseWindow;
-                if (DesktopImage.Requested(goal, decision))
+                if (decision.FindFile is { } query)
+                {
+                    Status(UiLang.Pick("正在本机查找文件…","Looking for the file locally…"));
+                    var hit = await model.LocateFile(goal,query,requestedAt,cts.Token);
+                    var source = new LocalDocument(hit.FilePath,decision.OpenOnly) {BoundFile=hit};
+                    source.Check();
+                    if (decision.LocateOnly)
+                    {
+                        priorFile=hit;
+                        Reply(goal,hit.FilePath,UiLang.Pick("已找到文件 ","Found file ")+source.Name);
+                        return;
+                    }
+                    agent.Document=source;
+                    Status(UiLang.Pick("已找到 ","Found ")+source.Name);
+                }
+                else if (decision.EditImage)
+                {
+                    if (reference == null || !RecentImage.CanEdit(goal)) throw new JsonException();
+                    imageCopy = await reference.Open(decision.OpenOnly, cts.Token);
+                    agent.Document = imageCopy.File;
+                    Status(imageCopy.Description);
+                }
+                else if (DesktopImage.Requested(goal, decision))
                 {
                     if (decision.Stages is { Length: > 0 })
                         throw new InvalidOperationException(UiLang.Pick("请将截图插入文档作为一次独立操作。", "Request screenshot insertion as a separate task."));
@@ -529,7 +563,7 @@ public partial class MainWindow : Window
                 else
                 {
                     if (decision.Mode is not ("operate" or "open")) throw new JsonException();
-                    agent.Document = LocalDocument.From(goal, decision);
+                    agent.Document ??= LocalDocument.From(goal, decision);
                     openOnly = decision.Mode == "open" && agent.Document == null;
                     if (stages is [{ Op: "minimize" or "restore" }] || agent.CloseWindow)
                     {
@@ -538,7 +572,9 @@ public partial class MainWindow : Window
                     }
                     else
                     {
-                        opened = await AppCatalog.ResolveOption(goal, options, decision, cts.Token);
+                        opened = decision.EditImage || decision.FindFile!=null
+                            ? await AppCatalog.FileEditor(goal, options, decision, model.RecentTarget, agent.Document!.FilePath, cts.Token)
+                            : await AppCatalog.ResolveOption(goal, options, decision, cts.Token);
                         if (agent.Document == null && opened?.Library != true && await model.ResolveLibraryLaunch(goal, decision, cts.Token) is { } launch)
                         {
                             opened = launch.Option;
@@ -569,6 +605,9 @@ public partial class MainWindow : Window
                 Reply(goal, UiLang.Pick("已打开 ", "Opened ") + (opened is { Source: not "运行中" } ? opened.Name : target.AppLabel) + UiLang.Pick("。", "."));
                 return;
             }
+            if (!agent.CloseWindow && browser == null && tabClose == null && stages == null && workflow == null &&
+                (!Native.IsWindowEnabled(target.Handle) || agent.Document != null))
+                target = PopupTracker.FindModal(target) ?? target;
             Inform(UiLang.Pick("正在操作 ", "Working in ") + target.AppLabel + "…");
             if (command != null) TestImageTarget = target;
             await target.Activate(cts.Token);
@@ -588,6 +627,7 @@ public partial class MainWindow : Window
             var report = UiLang.Pick($"已执行 {agent.Count} 步   ·   {watch.Elapsed.TotalSeconds:0.0} 秒", $"Actions taken: {agent.Count}   ·   {watch.Elapsed.TotalSeconds:0.0} s");
             if (agent.VisualRounds > 0) report += UiLang.Pick($"   ·   看图 {agent.VisualRounds} 次", $"   ·   Visual checks: {agent.VisualRounds}");
             previous = agent.ContextTarget ?? target;
+            if (agent.LoadedFile != null) priorFile=imageCopy==null ? agent.LoadedFile : imageCopy.Original;
             previousBrowser = previous.Handle == currentBrowserHandle ? browser : null;
             var summary = openOnly ? UiLang.Pick("已打开 ", "Opened ") + (web?.Address?.Host ?? target.AppLabel) : agent.Outcome ?? agent.CalculationReport ?? UiLang.Pick("已操作 ", "Used ") + target.AppLabel;
             if (agent.Outcome == null && agent.CalculationReport != null && target.Process.Equals("Notepad", StringComparison.OrdinalIgnoreCase) && agent.DidWrite)
@@ -633,6 +673,7 @@ public partial class MainWindow : Window
         }
         finally
         {
+            imageCopy?.Dispose();
             Completed = agent.Count;
             if (command != null && agent.NewCalculator != null) TestCalculator = agent.NewCalculator;
             monitor.Stop(); Native.UnregisterHotKey(hwnd, 102);

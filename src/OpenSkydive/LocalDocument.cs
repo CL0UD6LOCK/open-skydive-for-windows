@@ -11,8 +11,20 @@ namespace OpenSkydive;
 internal sealed record LocalDocument(string FilePath, bool Only)
 {
     internal string Name => Path.GetFileName(FilePath);
+    internal static bool Supports(string path) => Types.Contains(Path.GetExtension(path));
+    internal FileHit? BoundFile { get; init; }
+    internal FileHit? Remember()
+    {
+        if (BoundFile!=null) return BoundFile;
+        try
+        {
+            var info = new FileInfo(FilePath);
+            return info.Exists ? new(FilePath,"local",info.LastWriteTimeUtc,info.Length) : null;
+        }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException) { return null; }
+    }
     static readonly Regex PathLiteral = new(
-        """(?<![a-zA-Z0-9_:/\\])([a-zA-Z]:\\[^<>"“”‘’|?*:\x00-\x1f]+?\.[a-zA-Z0-9]{1,8})(?=$|[\s"“”‘’'，。；,;）)]|[\u4e00-\u9fff])""",
+        """(?:["“‘'](?<file>[a-zA-Z]:\\[^<>"“”‘’|?*:\x00-\x1f]+)["”’']|(?<![a-zA-Z0-9_:/\\"“‘'])(?<file>[a-zA-Z]:\\[^<>"“”‘’|?*:\x00-\x1f，。；,;]+\.[a-zA-Z0-9]{1,8})(?=$|[\s，。；,;）)]|[\u4e00-\u9fff]))""",
         RegexOptions.CultureInvariant);
     static readonly HashSet<string> Types = new(StringComparer.OrdinalIgnoreCase)
     {
@@ -25,38 +37,48 @@ internal sealed record LocalDocument(string FilePath, bool Only)
         if (!d.OpenLocal || d.Mode is not ("operate" or "open")) return null;
         var matches = PathLiteral.Matches(goal);
         if (matches.Count != 1 || Regex.Matches(goal, @"[a-zA-Z]:\\").Count != 1 ||
-            d.NewDocument || d.InsertDesktopImage || d.CloseWindow || d.Stages != null)
+            d.NewDocument || d.InsertDesktopImage || d.CloseWindow || d.Stages is { Length: > 0 })
             throw new InvalidOperationException(UiLang.Pick("需要一个明确的本地源文件，未改动文件。", "Specify one local source document."));
-        var file = new LocalDocument(matches[0].Groups[1].Value, d.OpenOnly || d.Mode=="open");
+        var file = new LocalDocument(matches[0].Groups["file"].Value, d.OpenOnly || d.Mode=="open");
         file.Check();
         return file;
     }
 
     internal void Check()
     {
-        if (!Types.Contains(Path.GetExtension(FilePath)) || FilePath.Length > 1024 ||
+        if (!Supports(FilePath) || FilePath.Length > 1024 ||
             !Path.IsPathFullyQualified(FilePath) || FilePath[1]!=':' || FilePath.IndexOf(':',2)>=0 ||
             FilePath.Contains('/') || !string.Equals(Path.GetFullPath(FilePath), FilePath, StringComparison.OrdinalIgnoreCase) ||
             new DriveInfo(FilePath[..3]).DriveType is not (DriveType.Fixed or DriveType.Removable))
             throw new InvalidOperationException(UiLang.Pick("仅支持直接打开本地文档、图片和媒体文件。", "Only local documents, images and media are supported."));
         if (!File.Exists(FilePath))
             throw new InvalidOperationException(UiLang.Pick("本机未找到文件 ", "File not found: ") + Name);
+        if (BoundFile is { } hit)
+        {
+            var info = new FileInfo(FilePath);
+            if (hit.FilePath != FilePath || info.LastWriteTimeUtc != hit.ModifiedUtc || info.Length != hit.Size ||
+                (info.Attributes & (FileAttributes.ReparsePoint | FileAttributes.Offline)) != 0)
+                throw new InvalidOperationException(UiLang.Pick("刚找到的文件已变更，未打开其他文件。","The selected file changed. No other file was opened."));
+        }
     }
 
     internal bool InTitle(string title) => Regex.IsMatch(title,
         @"(?:^|[\s*•\[\(])" + Regex.Escape(Name) + @"(?=$|[\s*•\]\)])", RegexOptions.IgnoreCase);
+
+    internal static bool IsNewCanvas(string title) => Regex.IsMatch(title.Trim(),
+        @"^(?:新建文档|新建文件|新增文件|新增文件檔|New Document|New Image)$",RegexOptions.IgnoreCase);
 
     internal static bool IsPicker(string title) => Regex.IsMatch(title.Trim(),
         @"^(打开|開啟|打开文件|開啟檔案|Open|Open File|Open Document)$", RegexOptions.IgnoreCase);
 
     // The active field must be the filename control of the modal itself,
     // never a search, location, history or Save As field.
-    internal static string? ReadName(Target picker)
+    internal static string? ReadName(Target picker, UI? original = null)
     {
-        var field = UI.FocusedElement;
+        var field = original ?? UI.FocusedElement;
         if (field == null) return null;
         var c = field.Current;
-        if (c.ControlType != ControlType.Edit || !c.HasKeyboardFocus || c.IsOffscreen ||
+        if (c.ControlType != ControlType.Edit || original == null && !c.HasKeyboardFocus || c.IsOffscreen ||
             !c.IsEnabled || c.IsPassword || c.ProcessId != picker.Pid ||
             !field.TryGetCurrentPattern(ValuePattern.Pattern, out var pattern) ||
             pattern is not ValuePattern value || value.Current.IsReadOnly) return null;
@@ -77,12 +99,40 @@ internal sealed record LocalDocument(string FilePath, bool Only)
 internal sealed partial class Agent
 {
     internal LocalDocument? Document { get; set; }
+    internal FileHit? LoadedFile { get; private set; }
+
+    async Task<Target> ReturnFromSetup(Target panel,CancellationToken ct)
+    {
+        static Exception Blocked() => new InvalidOperationException(UiLang.Pick(
+            "请先处理编辑器里的对话框，尚未载入图片。","Resolve the editor dialog before opening the source file."));
+        var owner = popups.Root;
+        if (owner==null || !PopupTracker.OwnedBy(panel.Handle,owner) || !LocalDocument.IsNewCanvas(panel.Title))
+            throw Blocked();
+        status(UiLang.Pick("正在退出空白文档设置，改用已有图片…","Leaving blank document setup to open the existing image…"));
+        Switching = true;
+        try
+        {
+            await Task.Delay(120,ct);
+            panel.Guard(ct);
+            popups.CheckParents(panel);
+            if (PopupTracker.FindModal(owner)?.Handle!=panel.Handle) throw Blocked();
+            popups.BeforeClick(panel);
+            if (!CancelSetup(panel,ct)) throw Blocked();
+            Count++;
+            if (await popups.AfterClick(panel,ct) is not { } back || back.Handle!=owner.Handle || popups.InPopup)
+                throw Blocked();
+            back.Guard(ct);
+            return ActiveTarget=back;
+        }
+        finally { Switching=false; }
+    }
 
     async Task<Target> OpenSource(Target root, LocalDocument file, CancellationToken ct)
     {
         file.Check();
         root.Guard(ct);
-        if (TabCloseRequest.BrowserWindow(root) || LocalDocument.IsPicker(Title(root.Handle)))
+        if (TabCloseRequest.BrowserWindow(root) || LocalDocument.IsPicker(Title(root.Handle)) ||
+            LocalDocument.IsNewCanvas(Title(root.Handle)) || PopupTracker.FindModal(root) != null)
             throw new InvalidOperationException(UiLang.Pick("请指定打开文件的桌面编辑器。","Choose a desktop editor for the file."));
         status(UiLang.Pick("正在打开 ", "Opening ") + file.Name);
         var windows = new PopupTracker();
@@ -93,12 +143,27 @@ internal sealed partial class Agent
             root.Guard(ct);
             OpenDocumentShortcut();
             var until = Environment.TickCount64 + 14000;
+            var repeatAt = Environment.TickCount64 + 3000;
+            var stamp = InputStamp();
+            var title = Title(root.Handle);
+            bool canRepeat = true;
             Target? picker = null;
             while (Environment.TickCount64 < until)
             {
                 await Task.Delay(70,ct);
                 var h = GetForegroundWindow();
-                if (h == 0 || h == root.Handle) continue;
+                if (h != root.Handle || !IsWindowEnabled(root.Handle) || InputStamp() != stamp || Title(root.Handle) != title)
+                    canRepeat = false;
+                if (h == 0 || h == root.Handle)
+                {
+                    if (canRepeat && stamp != null && Environment.TickCount64 >= repeatAt && MenuOf(root)==0)
+                    {
+                        canRepeat=false;
+                        root.Guard(ct);
+                        OpenDocumentShortcut();
+                    }
+                    continue;
+                }
                 if (Pid(h)!=root.Pid) throw new ForegroundChangedException();
                 if (!windows.NewOwnedDialog(h,root) || !LocalDocument.IsPicker(Title(h))) continue;
                 var dialog = new Target(h,root.Pid,root.Process,Title(h));
@@ -120,17 +185,34 @@ internal sealed partial class Agent
             Guard();
             Key("ctrl+a");
             await Task.Delay(60,ct);
-            if (await Read(()=>LocalDocument.ReadName(picker),ct)==null) throw new ForegroundChangedException();
+            var filename = await Read(()=>UI.FocusedElement,ct);
+            if (filename == null || await Read(()=>LocalDocument.ReadName(picker,filename),ct)==null ||
+                !await Read(()=>filename.Current.HasKeyboardFocus,ct)) throw new ForegroundChangedException();
             Guard();
             Text(file.FilePath);
+            var typedAt = InputStamp();
+            var deadline = Environment.TickCount64 + Math.Clamp(1000L + 65L * file.FilePath.Length, 3000L, 18000L);
             for (int i=0;;i++)
             {
                 await Task.Delay(80,ct);
                 Guard();
                 if (await Read(()=>LocalDocument.ReadName(picker),ct) == file.FilePath) break;
-                if (i>=12) throw new InvalidOperationException(UiLang.Pick("文件名回读不符，未按回车。","Filename did not match. Enter was withheld."));
+                // Explorer can transfer focus to its search box while loading a directory.
+                // Re-focus only the original field after matching the entire path.
+                if (i is 3 or 12 or 24 && typedAt!=null && InputStamp()==typedAt)
+                    await Read(() =>
+                    {
+                        if (LocalDocument.ReadName(picker,filename) == file.FilePath && !filename.Current.HasKeyboardFocus)
+                        {
+                            Guard();
+                            filename.SetFocus();
+                        }
+                        return true;
+                    },ct);
+                if (Environment.TickCount64>=deadline) throw new InvalidOperationException(UiLang.Pick("文件名回读不符，未按回车。","Filename did not match. Enter was withheld."));
             }
             file.Check();
+            if (await Read(()=>LocalDocument.ReadName(picker),ct) != file.FilePath) throw new ForegroundChangedException();
             Guard();
             Key("enter");
             Count++;

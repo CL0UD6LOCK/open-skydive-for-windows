@@ -181,7 +181,7 @@ internal sealed class ControlReader
     }
 
     internal async Task<Snapshot> WithImage(Target target, Snapshot view, CancellationToken ct, bool detail = false,
-        Action<string>? status = null, bool extendCheck = true)
+        Action<string>? status = null, bool extendCheck = true, bool labels = false)
     {
         List<VisualButton> buttons = [];
         // A retry needs every protection flag but no optional button metadata.
@@ -191,7 +191,7 @@ internal sealed class ControlReader
         target.Guard(ct);
         try
         {
-            var snapshot = await Task.Run(() => WindowImage.Capture(target, view, ct, detail), ct)
+            var snapshot = await Task.Run(() => WindowImage.Capture(target, view, ct, detail, labels), ct)
                 .WaitAsync(TimeSpan.FromSeconds(4), ct);
             // A host and its embedded document may expose the very same button.
             return snapshot with { ControlsOnly = false, Buttons = buttons.DistinctBy(b => (b.Rect, b.Name)).ToArray() };

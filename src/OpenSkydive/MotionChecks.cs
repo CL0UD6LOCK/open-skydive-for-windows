@@ -9,6 +9,12 @@ internal static partial class Acceptance
 {
     static void MotionCheck()
     {
+        if (!new Movement(["w","left"],950,130).Valid || !new Movement([],100).Valid ||
+            new Movement(["w","down"],200).Valid || new Movement(["f"],200).Valid || new Movement(["q","d"],100,Hint:"reset position").Valid ||
+            !new Movement(["h"],100,Hint:"restore view").Auxiliary || new Movement(["h"],600,Hint:"restore view").Valid ||
+            new Movement(["up","left"],200,1501).Valid || new Movement(["left"],0).Valid ||
+            new Movement(["ctrl","w"],100).Valid || new Movement(["d","a"],100).Valid)
+            throw new Exception("Invalid movement key validation");
         // Two unrelated synthetic frames: alternate palette, shifted origin,
         // a vertical barrier, and a distractor outside the tracking area.
         var pixels = new byte[200 * 150 * 3];

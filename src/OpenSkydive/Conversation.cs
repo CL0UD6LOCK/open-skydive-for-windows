@@ -37,6 +37,7 @@ public partial class MainWindow
         previous = null; previousBrowser = null;
         Messages.Children.Clear();
         captureCard = null;
+        priorFile = null;
         ThreadView.Visibility = Visibility.Collapsed;
         Empty.Visibility = Visibility.Visible;
         SetConversation(false);
@@ -86,7 +87,7 @@ public partial class MainWindow
         if (Messages.Children.Count > 40) Messages.Children.RemoveAt(0);
         ThreadView.ScrollToEnd();
     }
-    void Reply(string goal, string answer)
+    void Reply(string goal, string answer, string? historyAnswer = null)
     {
         run?.Token.ThrowIfCancellationRequested();
         finished = true;
@@ -96,7 +97,7 @@ public partial class MainWindow
         Message(answer, false);
         SetConversation(true);
         ReadReply(answer);
-        RememberTurn(goal, answer);
+        RememberTurn(goal, historyAnswer ?? answer);
         if (!live) Goal.Clear();
     }
     void RememberTurn(string goal, string answer)
@@ -188,7 +189,8 @@ public partial class MainWindow
             // requested client. Prefer the registered desktop entry.
             var names = new HashSet<string>(StringComparer.OrdinalIgnoreCase) { AppCatalog.Compact(key) };
             if (await PackagedApps.Find(names, ct, desktopOnly: true) is { } client) return await client.Open(ct);
-            matches = windows.Where(t => t.Title.Contains(key, StringComparison.OrdinalIgnoreCase)).ToList();
+            if (decision?.OpenLocal != true)
+                matches = windows.Where(t => t.Title.Contains(key, StringComparison.OrdinalIgnoreCase)).ToList();
         }
         if (notepad && (matches.Count == 0 || goal.Contains("新建记事本"))) return await LaunchNotepad(ct);
         if (WindowChoice.Choose(LauncherReady.PreferWorking(matches), goal, foreground, previous, decision?.Mode == "open") is { } match)

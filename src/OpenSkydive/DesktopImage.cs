@@ -15,7 +15,7 @@ internal sealed record DesktopImage(nint Owner, byte[] Dib)
 {
     internal static bool Requested(string goal, Decision decision)
     {
-        if (decision.Mode != "operate" ||
+        if (decision.Mode != "operate" || RecentImage.Reference(goal) != null ||
             Regex.IsMatch(goal, @"(?i)(?:别|不要|不用|禁止|无需|勿|do not|don't).{0,10}(?:截|capture|screenshot)|窗口|区域|局部|部分|选区|window\b|region\b|上传|发送|发给|分享|已有的?截图|之前的?截图|桌面上(?:的|保存)")) return false;
         if (!Regex.IsMatch(goal, @"(?i)截屏|屏幕快照|(?:桌面|屏幕|全屏).{0,12}截|截.{0,12}(?:桌面|屏幕|全屏)|\bscreen\s*shot\b|capture (?:the |my )?(?:desktop|screen)"))
             return false;

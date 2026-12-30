@@ -15,6 +15,7 @@ public partial class MainWindow
 
     void AddCaptureCard(BitmapSource pixels)
     {
+        captureAt = DateTime.UtcNow;
         if (captureCard != null) Messages.Children.Remove(captureCard);
         var row = new StackPanel { Orientation = Orientation.Horizontal };
         var thumb = new Image { Source = pixels, Width = 106, Height = 66, Stretch = Stretch.Uniform };

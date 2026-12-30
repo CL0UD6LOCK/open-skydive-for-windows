@@ -311,6 +311,9 @@ internal sealed partial class Agent
 
     internal static bool SameTurnGesture(Step a, Step b) =>
         a.Op == b.Op && a.Key == b.Key && a.Direction == b.Direction &&
+        (a.Points==null && b.Points==null || a.Points!=null && b.Points!=null &&
+            a.Points.Length==b.Points.Length && a.Points.Zip(b.Points).All(p=>p.First is {Length:2} && p.Second is {Length:2} &&
+                Math.Abs(p.First[0]-p.Second[0])<9 && Math.Abs(p.First[1]-p.Second[1])<9)) &&
         Math.Abs(a.X - b.X) < 9 && Math.Abs(a.Y - b.Y) < 9 &&
         (a.Op != "drag" || Math.Abs(a.EndX - b.EndX) < 9 && Math.Abs(a.EndY - b.EndY) < 9);
 }

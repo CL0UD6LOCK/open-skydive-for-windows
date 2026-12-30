@@ -328,7 +328,12 @@ internal static partial class Acceptance
         }
         finally { password.Close(); }
         await CheckPopups(ct);
-        File.WriteAllText("auto-test.txt", "ok=True windowMatch=True activated=True controlsFirst=True visualRounds=1 resumedControls=True noReplay=True optOut=True passwordBlocked=True ownedPopup=True lateOwner=True existingBlocked=True siblingBlocked=True timeoutFallback=True delayedScan=True delayedPasswordBlocked=True privacyRetry=True privacyFallbackVision=True privacyRetryBlocked=True boundedPrivacyRetry=True lateClickBlocked=True inFlightNotRetried=True staleBatch=True staleBounded=True");
+        // Separate budget for the additional real-window transitions, independent
+        // of the time already spent on the slow UIA and password fixtures.
+        File.AppendAllText("auto-trace.txt", "checking modal handoff\n");
+        using var handoffTimeout = new CancellationTokenSource(TimeSpan.FromSeconds(12));
+        await CheckModalHandoff(handoffTimeout.Token);
+        File.WriteAllText("auto-test.txt", "ok=True windowMatch=True activated=True controlsFirst=True visualRounds=1 resumedControls=True noReplay=True optOut=True passwordBlocked=True ownedPopup=True modalHandoff=True lateOwner=True existingBlocked=True siblingBlocked=True timeoutFallback=True delayedScan=True delayedPasswordBlocked=True privacyRetry=True privacyFallbackVision=True privacyRetryBlocked=True boundedPrivacyRetry=True lateClickBlocked=True inFlightNotRetried=True staleBatch=True staleBounded=True");
     }
 
     sealed class ObservationComplete : Exception;
