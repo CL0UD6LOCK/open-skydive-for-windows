@@ -36,6 +36,38 @@ internal sealed partial class Agent
         (int Scene, Step Source, List<Step> Options)? selection = null;
         Box previousBounds = default;
         string? lockedDocument = null;
+        // A setup action may legitimately replace the page. Once free-form
+        // play starts, pin the selected native tab, not the page title (which
+        // often updates after every action). Some providers expose no strip.
+        TabEntry? observedTab = null, lockedTab = null;
+        async Task<TabEntry?> SelectedTab()
+        {
+            try
+            {
+                var strip = await Read(() => ReadStrip(target, ct), ct);
+                return strip.Tabs.Where(t => t.Selected).Take(2).ToArray() is [var tab] ? tab : null;
+            }
+            catch (Exception ex) when (ex is UnstableStripException or TimeoutException or
+                System.Windows.Automation.ElementNotAvailableException or System.Runtime.InteropServices.COMException)
+            {
+                target.Guard(ct);
+                return null;
+            }
+        }
+        async Task CheckTab()
+        {
+            if (lockedTab is not { } tab) return;
+            try
+            {
+                if (await Read(() => tab.Element.GetCurrentPropertyValue(
+                    System.Windows.Automation.SelectionItemPattern.IsSelectedProperty) is true, ct)) return;
+            }
+            catch (Exception ex) when (ex is System.Windows.Automation.ElementNotAvailableException or
+                System.Runtime.InteropServices.COMException) { }
+            var refreshed = await SelectedTab();
+            if (refreshed?.Id != tab.Id) throw new InvalidOperationException("标签页已切换，未继续。");
+            lockedTab = refreshed;
+        }
         string CurrentDocument()
         {
             var ui = System.Windows.Automation.AutomationElement.FromHandle(target.Handle);
@@ -59,6 +91,8 @@ internal sealed partial class Agent
         async Task<Snapshot> Capture()
         {
             Check();
+            await CheckTab();
+            if (!desktop && !played && observedTab == null) observedTab = await SelectedTab();
             if (lockedDocument != null && lockedDocument != await Read(CurrentDocument, ct))
                 throw new InvalidOperationException("当前页面已切换，未继续。");
             var view = browser == null ? new Snapshot(Bounds(target.Handle), []) : await Read(() => browser.Inspect(target, ct, false, false), ct);
@@ -154,6 +188,7 @@ internal sealed partial class Agent
             GridLayout? grid = null;
             if ((plan.State != "setup" || !played) && plan.Gesture(desktop) is { } gesture)
             {
+                if (plan.State == "choose") lockedTab ??= observedTab;
                 prior = null;
                 axes = null;
                 selection = null;
@@ -233,6 +268,7 @@ internal sealed partial class Agent
                             if (!desktop && !await Read(() => InBrowserDocument(target, null, pt, false), ct))
                                 throw new TargetUnavailableException("所选位置不在网页内容区。");
                         }
+                        await CheckTab();
                         if (lockedDocument != null && lockedDocument != await Read(CurrentDocument, ct))
                             throw new InvalidOperationException("标签页已切换，未点击。");
                         if (browser != null) await Read(() => { browser.Check(target, view, null); return true; }, ct);
@@ -253,6 +289,7 @@ internal sealed partial class Agent
                             await Dispatch(target, goal, browser, view, s, events, pointer, null, ct);
                         }
                         if (plan.State != "setup") played = true;
+                        else observedTab = null;
                         sent.Add((state, s));
                         lastGesture = grid == null ? (s, view.LocalFrame!, evidence) : null;
                     }

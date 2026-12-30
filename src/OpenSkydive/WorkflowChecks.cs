@@ -53,12 +53,15 @@ internal static partial class Acceptance
             {
                 using var timeout = new CancellationTokenSource(95000);
                 var ct = timeout.Token;
-                if (mode == "--workflow-sandbox")
+                if (mode is "--workflow-pointer-test" or "--workflow-handoff-test")
+                    await WorkflowPointerCheck(log,ct,mode=="--workflow-handoff-test");
+                else if (mode == "--workflow-sandbox")
                     await SandboxFlow(log, ct);
                 else if (mode == "--workflow-live")
                 {
                     // Plan only with synthetic data. No real contacts, windows or pixels in the request.
                     foreach (var goal in new[] {
+                        "打开obs，开始录屏然后完成当前浏览器页面的aim trainer，最后结束录屏，把视频文件发给微信里的文件传输助手",
                         "打开obs然后开始录屏，打开微信给测试联系人甲发一个当前的时间戳，然后关闭录屏",
                         "在计时器开始计时，然后打开记事本写下ABC，最后返回停止计时",
                         "Start sampling in Monitor, then open Notes and type hello, then stop sampling",
@@ -70,6 +73,13 @@ internal static partial class Acceptance
                         File.AppendAllText(log, $"{watch.ElapsedMilliseconds}ms {route.Mode} {string.Join(" / ", route.Workflow?.Select(p => $"{p.Op}@{p.App}:{p.Text}") ?? [])}\n");
                         if (goal.Contains("表情包")) { if (route.Mode != "operate") throw new Exception("Single operation misrouted"); continue; }
                         var stages = WorkPhase.Bind(goal, route.Workflow);
+                        if (goal.Contains("aim trainer"))
+                        {
+                            if (stages is not [{ Op:"start" },{ Op:"operate", App:"current", Browser:true, TurnBased:true },
+                                { Op:"stop", Reuse:1 }, { Op:"deliver", Kind:"video", From:1, Recipient:"文件传输助手" }])
+                                throw new Exception("Incomplete dependencies " + JsonSerializer.Serialize(stages));
+                            continue;
+                        }
                         if (goal.Contains("画图")) { if (stages.Length != 2) throw new Exception("Dropped application"); continue; }
                         if (stages is not [{ Op:"start" },{ Op:"operate" },{ Op:"stop", Reuse:1 }]) throw new Exception("Missing phases");
                         if (goal.Contains("时间戳") && DirectMessage.Parse(stages[1].Text) is not { To:"测试联系人甲", Content:"一个当前的时间戳" })
@@ -97,6 +107,12 @@ internal static partial class Acceptance
                     Reject([Sampler[0], Sampler[1], Sampler[1], Sampler[2]]);
                     Reject([Sampler[0], Sampler[1], Sampler[2] with { Op="operate" }]);
                     Reject([Sampler[0] with { App="随意虚构" }, Sampler[1], Sampler[2]]);
+                    CheckWorkflowGrounding();
+                    AttachmentChecks();
+                    await WorkflowOutputChecks(ct);
+                    File.AppendAllText(log,"output identity and recipient checks passed\n");
+                    await AttachmentWindowCheck(ct);
+                    File.AppendAllText(log,"one-shot file drop passed\n");
                     await CheckPairedControls(ct);
                     File.AppendAllText(log,"binding, rerender and one-shot pair passed\n");
                     await TestHandoff(false, ct);
@@ -112,6 +128,39 @@ internal static partial class Acceptance
             catch (Exception e) { File.AppendAllText(log,e.ToString()); app.Shutdown(1); }
         };
         return app.Run();
+    }
+
+    static void CheckWorkflowGrounding()
+    {
+        const string goal = "打开记录台，开始录音然后在当前窗口画一条线，最后停止录音，把音频发给消息台里的小蓝";
+        WorkPhase[] proposal = [
+            new("start","ignored proposed text","记录台",Through:2),
+            new("operate",App:"current",Through:3,Drawing:true),
+            new("stop",Reuse:1,Through:4),
+            new("deliver",App:"消息台",Through:5,From:3,Kind:"audio",Recipient:"小蓝")
+        ];
+        var bound=WorkPhase.Bind(goal,proposal);
+        if (bound is not [{Text:"打开记录台，开始录音"},{App:"current",Visual:true,Drawing:true},
+            {Reuse:1},{From:1,Recipient:"小蓝"}] || !WorkPhase.Bind(goal,bound).SequenceEqual(bound))
+            throw new Exception("Numbered source ranges did not survive revalidation");
+        var state=new WorkflowState();
+        Target original=new(20,23,"Demo","First");
+        state.Pin(bound,[original],new(20,23,[]),null);
+        if (state.Origins[("current",false)]!=original) throw new Exception("Lost original window");
+        var page=original with {Handle=21,Process="msedge"};
+        state.Pin([bound[1] with {Browser=true}],[original,page],new(20,23,[]),null);
+        if (state.Origins[("current",true)]!=page) throw new Exception("Did not resolve unique original browser");
+        void Reject(params WorkPhase[] altered)
+        {
+            try { WorkPhase.Bind(goal,altered); }
+            catch (InvalidOperationException) { return; }
+            throw new Exception("Invalid action or output reference was accepted");
+        }
+        Reject(proposal[..3]);
+        Reject(proposal[0],proposal[1],proposal[2] with {Through=5});
+        Reject(proposal[0],proposal[1],proposal[2],proposal[3] with {From=2});
+        Reject(proposal[0],proposal[1],proposal[2],proposal[3] with {Recipient="小红"});
+        Reject(proposal[0],proposal[1] with {Through=2},proposal[2],proposal[3]);
     }
 
     // Live planning on local-only WPF fixtures. The button merely adds a

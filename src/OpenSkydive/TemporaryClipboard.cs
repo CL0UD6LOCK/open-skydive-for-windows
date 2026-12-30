@@ -4,7 +4,7 @@ namespace OpenSkydive;
 
 // Ctrl+V is scoped to a verified editor. Keep the previous formats locally and
 // never overwrite a new copy made by the user while the paste is in progress.
-internal sealed class TemporaryClipboard(nint owner) : IAsyncDisposable
+internal sealed partial class TemporaryClipboard(nint owner) : IAsyncDisposable
 {
     [DllImport("user32.dll")] static extern bool OpenClipboard(nint h);
     [DllImport("user32.dll")] static extern bool CloseClipboard();

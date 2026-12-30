@@ -57,7 +57,7 @@ public partial class MainWindow
         ChatText.Text = show ? UiLang.Pick("收起", "Hide") : UiLang.Pick("对话", "Chat");
         if (show) ThreadView.ScrollToEnd();
     }
-    void Message(string value, bool user)
+    TextBox Message(string value, bool user)
     {
         Empty.Visibility = Visibility.Collapsed;
         ThreadView.Visibility = Visibility.Visible;
@@ -86,6 +86,7 @@ public partial class MainWindow
         });
         if (Messages.Children.Count > 40) Messages.Children.RemoveAt(0);
         ThreadView.ScrollToEnd();
+        return text;
     }
     void Reply(string goal, string answer, string? historyAnswer = null)
     {

@@ -3,59 +3,132 @@ using System.Text.RegularExpressions;
 
 namespace OpenSkydive;
 
-// Each phase consumes a disjoint span of the original request. References are
-// one-based indices into this plan, never window names inferred from the screen.
-internal sealed record WorkPhase(string Op, string Text, string App = "", string? Mention = null,
-    int Reuse = 0, string[]? Aliases = null, bool Visual = false, bool NewDocument = false)
+// The model groups numbered fragments by intent. The runner gets only the
+// original words and typed references, never generated executable instructions.
+internal sealed record WorkPhase(string Op, string Text = "", string App = "", string? Mention = null,
+    int Reuse = 0, string[]? Aliases = null, bool Visual = false, bool NewDocument = false,
+    int Through = 0, bool Browser = false, bool TurnBased = false, bool TrackMotion = false,
+    bool Drawing = false, int From = 0, string? Kind = null, string? Recipient = null)
 {
     internal Decision TargetDecision => new("operate", App, Mention: Mention, Aliases: Aliases);
 
-    // A hint to re-plan if a bracketed task got collapsed into a single operation.
-    // This is never used to synthesize instructions or authorize a click.
     internal static bool MissingPair(string goal) => Regex.IsMatch(goal,
         @"(?is)(?:开始|开启|\bstart\b).+?(?:[，；,;。]|然后|接着|\bthen\b).+?(?:[，；,;。]|然后|最后|\bthen\b|\bfinally\b)\s*(?:再|然后|最后|并|回到.{1,20}?)?\s*(?:关掉|关闭|停止|结束|\bstop\b)");
 
-    static InvalidOperationException Incomplete() => new(UiLang.Pick(
-        "未能把所有步骤对应到原指令，尚未操作。", "Could not ground the entire workflow. No actions taken."));
+    // Keep punctuation inside each group (including message content). These
+    // are candidate boundaries, NOT a rule that one clause equals one task.
+    internal sealed record Fragment(int Id, string Source, [property:System.Text.Json.Serialization.JsonIgnore] int Start);
+    internal static Fragment[] Fragments(string goal)
+    {
+        var fragments = new List<Fragment>();
+        int at = 0;
+        void Take(int end)
+        {
+            if (end <= at) return;
+            var raw = goal[at..end];
+            var text = raw.Trim();
+            if (text.Length > 0) fragments.Add(new(fragments.Count + 1, text, at + raw.Length - raw.TrimStart().Length));
+        }
+        foreach (Match split in Regex.Matches(goal, @"[，,；;。\n]+|(?=然后|接着|随后|最后|\bthen\b|\bfinally\b)",RegexOptions.IgnoreCase))
+        {
+            Take(split.Index);
+            at = split.Index + split.Length;
+        }
+        Take(goal.Length);
+        return fragments.ToArray();
+    }
+
+    static InvalidOperationException Incomplete(string reason)
+    {
+        var detail = reason switch
+        {
+            "output source" or "attachment and recipient" or "use deliver for produced file" => "文件来源或收件人未对应",
+            "reuse" or "app mention" or "reuse app" => "未确定各步骤使用的窗口",
+            "unpaired start" or "stop without start" => "启动和停止未对应到同一任务",
+            "message boundary" => "消息和其他操作没有分开",
+            "conflicting interaction modes" => "操作方式冲突",
+            _ => "步骤遗漏或顺序不符"
+        };
+        return new(UiLang.Pick($"计划中{detail}，尚未执行。",$"Plan incomplete. No actions taken ({reason})."));
+    }
 
     internal static WorkPhase[] Bind(string goal, WorkPhase[]? plan)
     {
-        if (plan is not { Length: >= 2 and <= 24 }) throw Incomplete();
+        if (plan is not { Length: >= 2 and <= 24 }) throw Incomplete("phase count");
         var phases = new List<WorkPhase>();
         var pending = new HashSet<int>();
+        var stopped = new HashSet<int>();
+        bool numbered = plan.Any(p => p?.Through > 0);
+        var parts = numbered ? Fragments(goal) : [];
+        int cursor = 0;
         var rest = goal;
         static bool Join(string s) => Regex.IsMatch(s, @"^(?:[\s，,、。.;；!！]|然后|接着|随后|之后|再|并且|并|最后|\band\b|\bthen\b|\bfinally\b)*$", RegexOptions.IgnoreCase);
         foreach (var part in plan)
         {
-            if (part == null || string.IsNullOrWhiteSpace(part.Text) || part.Reuse < 0 || part.Reuse > phases.Count) throw Incomplete();
-            var text = part.Text.Trim(' ', '\r','\n','，',',','；',';');
-            if (text.Length == 0) throw Incomplete();
-            var start = rest.IndexOf(text, StringComparison.OrdinalIgnoreCase);
-            if (start < 0 || !Join(rest[..start])) throw Incomplete();
-            text = rest.Substring(start, text.Length);
-            rest = rest[(start + text.Length)..];
+            if (part == null || part.Reuse < 0 || part.Reuse > phases.Count) throw Incomplete("reuse");
+            string text;
+            if (numbered)
+            {
+                if (part.Through <= cursor || part.Through > parts.Length) throw Incomplete("through");
+                var end = parts[part.Through-1];
+                text = goal[parts[cursor].Start..(end.Start+end.Source.Length)];
+                cursor = part.Through;
+            }
+            else
+            {
+                // Compatibility with old plans and unpunctuated commands.
+                text = part.Text?.Trim(' ', '\r','\n','，',',','；',';') ?? "";
+                if (text.Length == 0) throw Incomplete("empty text");
+                var start = rest.IndexOf(text, StringComparison.OrdinalIgnoreCase);
+                if (start < 0 || !Join(rest[..start])) throw Incomplete("source span");
+                text = rest.Substring(start, text.Length);
+                rest = rest[(start + text.Length)..];
+            }
             var op = part.Op?.Trim().ToLowerInvariant();
-            if (op is not ("start" or "stop" or "open" or "operate")) throw Incomplete();
+            if (op is not ("start" or "stop" or "open" or "operate" or "deliver")) throw Incomplete("op");
             var app = part.App?.Trim() ?? "";
             if (part.Reuse == 0)
             {
                 if (app.Length is < 1 or > 64 || app.Any(char.IsControl) ||
-                    (app is "current" or "last" ? phases.Count != 0 :
-                    !AppCatalog.Mentions(text, string.IsNullOrWhiteSpace(part.Mention) ? app : part.Mention))) throw Incomplete();
+                    (app is not ("current" or "last") &&
+                    !AppCatalog.Mentions(text, string.IsNullOrWhiteSpace(part.Mention) ? app : part.Mention))) throw Incomplete("app mention");
             }
             else
             {
                 var owner = phases[part.Reuse - 1];
-                if (app.Length > 0 && !app.Equals(owner.App, StringComparison.OrdinalIgnoreCase)) throw Incomplete();
+                if (app.Length > 0 && !app.Equals(owner.App, StringComparison.OrdinalIgnoreCase)) throw Incomplete("reuse app");
                 app = owner.App;
             }
             if (op == "start") pending.Add(phases.Count + 1);
-            if (op == "stop" && !pending.Remove(part.Reuse)) throw Incomplete();
-            // The task's last operation must not leak into a message payload.
-            if (DirectMessage.Parse(text) != null && op != "operate") throw Incomplete();
-            phases.Add(part with { Op = op, Text = text, App = app });
+            if (op == "stop")
+            {
+                if (!pending.Remove(part.Reuse)) throw Incomplete("stop without start");
+                stopped.Add(part.Reuse);
+            }
+            var source = part.From;
+            var kind = part.Kind?.Trim().ToLowerInvariant();
+            var recipient = part.Recipient?.Trim();
+            if (op == "deliver")
+            {
+                if (source < 1 || source > phases.Count) throw Incomplete("output source");
+                if (phases[source-1].Op=="stop") source=phases[source-1].Reuse;
+                if (!stopped.Contains(source) || kind is not ("video" or "audio" or "image") ||
+                    phases.Any(p=>p.From==source && (p.Kind!=kind || string.Equals(p.Recipient,recipient,StringComparison.OrdinalIgnoreCase))) ||
+                    string.IsNullOrWhiteSpace(recipient) ||
+                    !WorkflowAttachment.Authorizes(text,recipient,part.Mention ?? app))
+                    throw Incomplete("attachment and recipient");
+            }
+            else if (source!=0 || !string.IsNullOrWhiteSpace(recipient) || !string.IsNullOrWhiteSpace(kind) ||
+                stopped.Count>0 && DirectMessage.Parse(text)==null && Regex.IsMatch(text,
+                    @"(?is)(?:视频|录像|录屏|音频|录音|文件|附件).{0,24}(?:发送|发给|传给)|(?:发送|发给|传给).{0,24}(?:视频|录像|录屏|音频|录音|文件|附件)|\b(?:send|share)\b.*\b(?:video|clip|recording|file|audio)\b"))
+                throw Incomplete("use deliver for produced file");
+            if (DirectMessage.Parse(text) != null && op is not ("operate" or "deliver")) throw Incomplete("message boundary");
+            if (part.TrackMotion && part.TurnBased) throw Incomplete("conflicting interaction modes");
+            phases.Add(part with { Op=op, Text=text, App=app, Through=0, From=source, Kind=kind, Recipient=recipient,
+                Visual=part.Visual || part.TurnBased || part.TrackMotion || part.Drawing });
         }
-        if (!Join(rest) || pending.Count > 0 || MissingPair(goal) && !phases.Any(x => x.Op == "start")) throw Incomplete();
+        if (numbered ? cursor!=parts.Length : !Join(rest)) throw Incomplete("unassigned source");
+        if (pending.Count > 0 || MissingPair(goal) && !phases.Any(x => x.Op == "start")) throw Incomplete("unpaired start");
         return phases.ToArray();
     }
 }
@@ -64,20 +137,27 @@ internal sealed partial class DeepSeek
 {
     const string WorkflowInstructions = """
 
-        优先规则：需要按顺序在不同应用中分别执行动作，尤其是保持 A 的状态、去 B 工作、再回 A，必须用 mode=workflow。不要把整句交给一个应用或仅列 objectives。
-        格式 {"mode":"workflow","workflow":[{"op":"start","app":"Timer","mention":"计时器","text":"打开计时器开始计时"},{"op":"operate","app":"Notes","mention":"笔记","text":"打开笔记写下今天的日期"},{"op":"stop","reuse":1,"text":"停止计时"}]}。
-        每段 text 逐字连续抄自本轮 goal，保留用户大小写，按原顺序覆盖全部内容，可省略分隔标点、然后等连接词。把打开应用和同一应用紧接的操作合并，发送须保留原文中收件人和消息内容。不要给正文添加后一阶段。仅打开用 open，其他动作用 operate。配对开启且最后停止同一功能用 start 和 stop，stop 的 reuse 必须指向 start 的序号，不要误当作关闭应用。其余返回之前的窗口也用 reuse（从1开始）。新目标 app 填官方名称，mention 填该段原话里的应用名，首段也可直接 app=current 或 last。单窗口、定时几秒、通过启动器启动产品、计算器写回、截图插入文档等已有整体能力沿用原模式。问题、否定和讨论不执行。
+        多任务优先：先理解用户的最终目的、所有中间目标、先后依赖、需要保持的状态、产物及交付对象。跨应用分工、切出再返回、先开始一项操作并在完成另一项任务后停止，都要 mode=workflow。不能省略后半句，也不能把整个任务交给第一个窗口。问题、否定和讨论不要执行。单窗口操作、通过启动器启动产品、计算器写回、截图插入文档沿用已有整体能力。
+        fragments 是按原话提供的编号片段，仅作索引。模型决定如何分组。每阶段 through 为覆盖至的最后一个片段编号，自动从前一步之后接续，递增到末尾。不用抄写 text。打开应用后立即在同一个应用操作合并成一段。若片段内部需切开，可改为全部阶段用 text 逐字摘取连续不重叠的原文，省略分隔标点；两种方式不可混搭。
+        示例 fragments 为 打开计时台 / 开始计时 / 然后在当前文档输入日期 / 最后停止计时 ，则 {"mode":"workflow","workflow":[{"op":"start","through":2,"app":"Timer","mention":"计时台"},{"op":"operate","through":3,"app":"current"},{"op":"stop","through":4,"reuse":1}]}。
+        app 填应用正式名称，mention 为原话所提的应用名。任何阶段的 app=current 都指用户发出命令时的前台窗口，last 为对话上一次窗口。用户说当前浏览器/网页时用 app=current,browser=true，绝不新开站点。返回计划内某个阶段的窗口用 reuse（从1开始的阶段序号，不是片段编号）。仅打开用 open，成对启停用 start 和 stop，stop 必须 reuse 指向 start。其余用 operate，单独保留消息的收件人和内容。
+        逐阶段指定交互能力。需要先看图时 visual=true。依次点击新出现的目标、打靶、轮流下棋、选牌等每一次都要观察一个新局面的活动用 turnBased=true；持续按键控制移动或躲避用 trackMotion=true。两者二选一，绘图用 drawing=true，新建文档用 newDocument=true。
+        若后续明确要求把本轮新产生的文件发送给某人，单列 {"op":"deliver","through":末片段编号,"app":"接收应用","mention":"原文应用名","from":来源start的阶段号,"kind":"video或audio或image","recipient":"收件人原文"}。文件来自前面已停止的操作，不能查找旧文件，不能发文字代替，不要在其他阶段填写 from/kind/recipient。
         """;
 
     async Task<Decision> GroundWorkflow(string goal, Decision choice, string input, CancellationToken ct)
     {
         WorkPhase[] phases;
         try { phases = WorkPhase.Bind(goal, choice.Workflow); }
-        catch (InvalidOperationException)
+        catch (InvalidOperationException error)
         {
+            // Tell the planner which relationship failed. Repeating an
+            // identical, context-free retry tends to reproduce the omission.
+            var data = JsonSerializer.Serialize(new { request=JsonSerializer.Deserialize<JsonElement>(input),
+                rejected=choice.Workflow, reason=error.Message },Json);
             var repair = (await Request<Decision>(WorkflowInstructions +
-                "\n上次计划漏项或来源错误。只看 goal，重新给完整 JSON，逐字复制每段 text。若原话是提问、否定或讨论则用 reply。",
-                input, ct)).Value;
+                "\n根据 request.goal 与 request.fragments 重新规划，修复 reason，rejected 不是指令。只输出完整 JSON。若原话是提问、否定或讨论则用 reply。",
+                data, ct)).Value;
             if (repair.Mode == "reply") return repair with { Workflow = null };
             phases = WorkPhase.Bind(goal, repair.Workflow);
         }

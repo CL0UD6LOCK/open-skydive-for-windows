@@ -348,10 +348,39 @@ public partial class MainWindow : Window
         }
         var previousTurn = turns.LastOrDefault();
         List<AppOption> phaseOptions = [];
+        var flowState = resume?.State ?? new WorkflowState();
+        TextBox? checklist=null;
+        int phaseIndex=resume?.Results.Length ?? 0;
+        void ProgressPlan(int current, bool interrupted=false)
+        {
+            if (!live || workflow==null) return;
+            phaseIndex=current;
+            var lines = workflow.Select((part,i) =>
+            {
+                var label=part.Text.ReplaceLineEndings(" ");
+                if (label.Length>64)
+                {
+                    int end=char.IsHighSurrogate(label[63]) ? 63 : 64;
+                    label=label[..end]+"…";
+                }
+                var mark = i<current ? "✓" : i>current ? "·" : interrupted ? "–" : "›";
+                return $"{mark}  {label}";
+            });
+            string text = UiLang.Pick("执行计划","Plan") + $"  {current}/{workflow.Length}\n" + string.Join("\n",lines);
+            if (checklist==null) checklist=Message(text,false);
+            else checklist.Text=text;
+        }
         async Task<Target> LocatePhase(WorkPhase phase, CancellationToken ct)
         {
             var request = phase.TargetDecision;
-            if (request.App is not ("current" or "last"))
+            if (request.App is "current" or "last")
+            {
+                var pinned=flowState.Origins[(request.App, phase.Browser)];
+                return WindowChoice.Match(Native.Windows(),pinned) ??
+                    throw new InvalidOperationException(UiLang.Pick("任务开始时的窗口已关闭，未操作其他窗口。",
+                        "The original window closed. No other window was used."));
+            }
+            else
             {
                 var windows = Native.Windows();
                 var names = AppCatalog.ProductNames(phase.Text, request);
@@ -367,6 +396,16 @@ public partial class MainWindow : Window
         var agent = new Agent(testPlanner ?? model, Status, vision, Switch)
             { Avoid = Avoid, Reveal = RevealPanel, SystemMouse = UseSystemMouse.IsChecked == true,
               SystemDragOnly = UseSystemDrag.IsChecked == true, Closures = resume?.Closures ?? closures,
+              WorkflowState = flowState, PhaseChanged = i => ProgressPlan(i),
+              ContinuousPhase = handle => {
+                  continuousTarget=handle;
+                  if (handle==0 && HideDuringControl.IsChecked!=true)
+                  {
+                      hiddenDuringControl=false;
+                      RevealPanel();
+                  }
+                  else CheckPanelOverlap();
+              },
               RenewTimeout = () => cts.CancelAfter(TimeSpan.FromSeconds(120)) };
         var monitor = new DispatcherTimer { Interval = TimeSpan.FromMilliseconds(50) };
         monitor.Tick += (_, _) =>
@@ -441,6 +480,7 @@ public partial class MainWindow : Window
                     "暂停前的动作可能已生效，请指定下一步，未重放。", "An action may have taken effect. Specify the next step to avoid replay.") +
                     (resume.Sessions.Count > 0 ? UiLang.Pick(" 先前启动的操作可能仍在运行。", " An earlier activity may still be running.") : ""));
                 workflow = resume.Phases;
+                ProgressPlan(phaseIndex);
                 target = resume.Foreground;
             }
             else if (automatic)
@@ -541,6 +581,10 @@ public partial class MainWindow : Window
                 {
                     phaseOptions = options;
                     workflow = WorkPhase.Bind(goal, decision.Workflow);
+                    // Capture all deictic targets before opening the first app.
+                    // The foreground tracker changes again on pause and resume.
+                    ProgressPlan(0);
+                    flowState.Pin(workflow,Native.Windows(),foregroundAnchor,previous);
                     target = await LocatePhase(workflow[0], cts.Token);
                 }
                 else if (stages == null && (decision.Mode == "browserSteps" || decision.Stages is { Length: > 0 } || TaskStage.NeedsSequence(goal)))
@@ -638,6 +682,7 @@ public partial class MainWindow : Window
             var summary = openOnly ? UiLang.Pick("已打开 ", "Opened ") + (web?.Address?.Host ?? target.AppLabel) : agent.Outcome ?? agent.CalculationReport ?? UiLang.Pick("已操作 ", "Used ") + target.AppLabel;
             if (agent.Outcome == null && agent.CalculationReport != null && target.Process.Equals("Notepad", StringComparison.OrdinalIgnoreCase) && agent.DidWrite)
                 summary += UiLang.Pick("\n已写入记事本", "\nWritten to Notepad");
+            if (checklist?.Parent is Border planCard) Messages.Children.Remove(planCard);
             Reply(goal, openOnly ? summary : summary + "\n" + report);
             if (!live) { hud.Status(openOnly ? summary : report); await Task.Delay(850); }
             if (!live && web != null && target.Active && !(agent.Outcome?.Contains(UiLang.Pick("未能", "unverified")) ?? false))
@@ -652,6 +697,7 @@ public partial class MainWindow : Window
         }
         catch (Exception ex)
         {
+            if (checklist!=null) ProgressPlan(phaseIndex,interrupted:true);
             if (command != null) TestError = ex;
             var reason = ex switch
             {

@@ -7,10 +7,36 @@ namespace OpenSkydive;
 // model to reconstruct which window or start button the task owned.
 internal sealed record WorkflowPause(string Goal, WorkPhase[] Phases, Target Foreground,
     Target[] CompletedTargets, string[] Results, Dictionary<int, PairedControl> Sessions,
-    CloseBudget Closures, bool Uncertain, bool Entered)
+    CloseBudget Closures, bool Uncertain, bool Entered, WorkflowState State)
 {
     internal static bool Continue(string input) => input.Trim().TrimEnd('。', '!', '！', '.').ToLowerInvariant()
         is "继续" or "继续执行" or "接着做" or "继续刚才的任务" or "continue" or "resume";
+}
+
+// Private to this user turn, retained on pause, never reconstructed from
+// conversation or a model supplied file name.
+internal sealed class WorkflowState
+{
+    internal Dictionary<(string App, bool Browser),Target> Origins { get; } = [];
+    internal Dictionary<int,WorkflowOutputs> Writers { get; } = [];
+    internal Dictionary<int,WorkflowOutput> Files { get; } = [];
+
+    internal void Pin(IEnumerable<WorkPhase> plan,IReadOnlyList<Target> windows,ForegroundAnchor anchor,Target? previous)
+    {
+        foreach (var phase in plan.Where(p=>p.Reuse==0 && p.App is "current" or "last"))
+        {
+            var original=WindowChoice.Context(windows,phase.App=="last",anchor,previous);
+            if (phase.Browser && phase.App=="current" && (original==null || !TabCloseRequest.BrowserWindow(original)))
+            {
+                var browsers=windows.Where(TabCloseRequest.BrowserWindow).ToList();
+                original=browsers.Count==1 ? browsers[0] : WindowChoice.Match(browsers,previous);
+            }
+            if (original==null || phase.Browser && !TabCloseRequest.BrowserWindow(original))
+                throw new InvalidOperationException(UiLang.Pick("无法定位任务开始时的窗口，尚未开始。",
+                    "Could not identify the original window. No actions taken."));
+            Origins[(phase.App,phase.Browser)]=original;
+        }
+    }
 }
 
 internal sealed partial class DeepSeek
@@ -30,6 +56,9 @@ internal sealed partial class Agent
     internal Agent FocusOwner => phaseWorker ?? this;
     internal Agent? LastWorker { get; private set; }
     internal WorkflowPause? PausedWorkflow { get; private set; }
+    internal WorkflowState WorkflowState { get; init; } = new();
+    internal Action<int>? PhaseChanged { get; init; }
+    internal Action<nint>? ContinuousPhase { get; init; }
     internal string PendingActivity { get; private set; } = "";
 
     async Task<PairedControl> BindStart(Target target, string text, CancellationToken ct)
@@ -66,7 +95,7 @@ internal sealed partial class Agent
         throw new InvalidOperationException(UiLang.Pick("未找到可核实开关状态的开始按钮，未切换。", "No verifiable start control. Left unchanged."));
     }
 
-    async Task<string> OperatePhase(Target target, WorkPhase phase, PointerWindow pointer, CancellationToken ct)
+    async Task<string> OperatePhase(Target target, WorkPhase phase, PointerWindow pointer, CancellationToken ct, WorkflowOutput? output=null)
     {
         // A fresh action loop prevents popup stacks, budgets, completion flags,
         // and stale item identifiers from following us across applications.
@@ -74,12 +103,22 @@ internal sealed partial class Agent
         {
             Avoid = Avoid, Reveal = Reveal, SystemMouse = SystemMouse, SystemDragOnly = SystemDragOnly,
             Closures = Closures, RenewTimeout = RenewTimeout, VisualFirst = phase.Visual,
+            TurnBased = phase.TurnBased, TrackMotion = phase.TrackMotion, Drawing = phase.Drawing,
             NewDocument = phase.NewDocument, Controls = Controls, ActiveTarget = target, SharedPointer = pointer
         };
         phaseWorker = LastWorker = child;
         try
         {
+            if (phase.Op=="deliver")
+            {
+                var receipt = await child.SendAttachment(target,output!,phase.Recipient!,pointer,ct);
+                DeliveryVerified=child.DeliveryVerified;
+                return receipt;
+            }
+            if (child.TurnBased || child.TrackMotion) ContinuousPhase?.Invoke(target.Handle);
             await child.Run(target, phase.Text, ct);
+            if ((child.TurnBased || child.TrackMotion) && string.IsNullOrWhiteSpace(child.Outcome))
+                throw new InvalidOperationException(UiLang.Pick("未观察到任务结束画面。","No final result was observed."));
             if (DirectMessage.Parse(phase.Text) != null && !child.DeliveryVerified)
                 throw new InvalidOperationException(UiLang.Pick("未核实新发出的消息，未重复发送。", "Outgoing message not verified. Did not resend."));
             if (child.Count == 0 && child.Outcome == null)
@@ -88,6 +127,7 @@ internal sealed partial class Agent
         }
         finally
         {
+            if (child.TurnBased || child.TrackMotion) ContinuousPhase?.Invoke(0);
             Count += child.Count;
             VisualRounds += child.VisualRounds;
             ModelCalls += child.ModelCalls;
@@ -111,6 +151,7 @@ internal sealed partial class Agent
         var phases = WorkPhase.Bind(goal, workflow);
         var pinned = resume?.CompletedTargets.ToList() ?? [];
         var sessions = resume?.Sessions ?? [];
+        var state = resume?.State ?? WorkflowState;
         var done = resume?.Results.ToList() ?? [];
         var pointer = SharedPointer ?? new PointerWindow { Avoid = Avoid };
         int index = done.Count;
@@ -139,10 +180,12 @@ internal sealed partial class Agent
             Count++;
             Dispatched.Add(label);
         }
-        async Task End(int start)
+        async Task End(int start, bool capture=false)
         {
             var session = sessions[start];
             await Enter(pinned[start - 1], phases[start - 1]);
+            if (capture && state.Writers.TryGetValue(start,out var writer))
+                await writer.BeforeStopAsync(pinned[start-1],ct);
             await session.Stop(pointer, () => Mark(UiLang.Pick("已派发停止 · ", "Stop dispatched · ") + session.Label), ct);
             sessions.Remove(start);
         }
@@ -159,19 +202,37 @@ internal sealed partial class Agent
                 status(UiLang.Pick($"第 {index + 1}/{phases.Length} 阶段 · ", $"Phase {index + 1}/{phases.Length} · ") + part.Text);
                 var target = index == 0 || resume is { Entered:true } && index == resume.Results.Length
                     ? first : part.Reuse > 0 ? pinned[part.Reuse - 1] : null;
+                WorkflowOutput? output=null;
+                if (part.Op=="deliver")
+                {
+                    // Resolve only after the producer has been stopped. Never
+                    // let a subsequent task fall back to the last video on disk.
+                    if (!state.Files.TryGetValue(part.From,out output))
+                    {
+                        output=await state.Writers[part.From].ResolveAsync(ct);
+                        state.Files.Add(part.From,output);
+                    }
+                    if (!output.ProducerVerified || output.Kind!=part.Kind)
+                        throw new InvalidOperationException(UiLang.Pick("无法确认文件来自本次操作，未发送。",
+                            "Could not tie this file to the current task. Nothing sent."));
+                    output.Verify();
+                }
                 if (part.Op != "stop") target = await Enter(target, part);
                 pinned.Add(target!);
                 switch (part.Op)
                 {
                     case "start":
                         var pair = await BindStart(target!, part.Text, ct);
+                        var dependent = phases.FirstOrDefault(p=>p.From==index+1);
+                        if (dependent!=null)
+                            state.Writers[index+1] = await Task.Run(()=>WorkflowOutputs.Begin(dependent.Kind!),ct);
                         await pair.Start(pointer, () => Mark(UiLang.Pick("已派发开始 · ", "Start dispatched · ") + pair.Label), ct);
                         sessions.Add(index + 1, pair);
                         done.Add(UiLang.Pick("已核实启动 · ", "Started · ") + pair.Label);
                         Reveal?.Invoke();
                         break;
                     case "stop":
-                        await End(part.Reuse);
+                        await End(part.Reuse, capture:true);
                         done.Add(UiLang.Pick("已核实停止 · ", "Stopped · ") + target!.AppLabel);
                         break;
                     case "open":
@@ -179,11 +240,12 @@ internal sealed partial class Agent
                         Mark(done[^1]);
                         break;
                     default:
-                        done.Add(await OperatePhase(target!, part, pointer, ct));
+                        done.Add(await OperatePhase(target!, part, pointer, ct, output));
                         pinned[index] = LastWorker?.ContextTarget ?? ActiveTarget!;
                         break;
                 }
                 Dispatched.Add($"✓ {index + 1}/{phases.Length} {done[^1]}");
+                PhaseChanged?.Invoke(index+1);
             }
             Outcome = string.Join("\n", done);
         }
@@ -193,7 +255,7 @@ internal sealed partial class Agent
             if (sessions.Count > 0 || (uncertain && index < phases.Length && phases[index].Op == "start"))
                 PendingActivity = UiLang.Pick(" 先前启动的操作可能仍在运行。", " An earlier activity may still be running.");
             PausedWorkflow = new(goal, phases, ActiveTarget ?? first, [.. pinned.Take(index)], [.. done],
-                sessions, Closures, uncertain, pinned.Count > index);
+                sessions, Closures, uncertain, pinned.Count > index, state);
             throw;
         }
         catch (Exception ex) when (!ct.IsCancellationRequested)
@@ -216,6 +278,8 @@ internal sealed partial class Agent
                 }
                 cleanup.Add(UiLang.Pick("尚未核实停止状态，请检查 ", "Stop not verified. Check ") + pinned[key - 1].AppLabel);
             }
+            if (done.Count>0 && cleanup.Count==0 && sessions.Count==0)
+                cleanup.Add(UiLang.Pick($"已完成前 {done.Count} 个阶段。",$"Completed the first {done.Count} phases."));
             var reason = ex is JsonException ? UiLang.Pick("无法读取模型回复。", "Invalid model response.") : UiLang.Diagnostic(ex.Message);
             if (sessions.Count == 0 && LastWorker?.DeliveryHint is { } hint)
                 DeliveryHint = hint;

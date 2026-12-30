@@ -177,7 +177,7 @@ internal sealed partial class DeepSeek(string key, List<Turn>? chat = null, Acti
         “通过 A 打开 B 然后做 C”若本机支持这项启动操作，选择 B 的候选，系统会自动经 A 启动 B，mode=operate，由 B 接着执行 C。仅切到 A 无法完成启动要求。
         区分「在应用内操作内容」与「通过启动器启动另一个程序」。在 A 中搜索、下载、安装、管理、查看或播放 B 等内容时，首个操作界面是 A。返回 mode=operate、inApp=true、app 为 A，mention 和 candidate 也必须对应 A，把 B 留作操作目标。仅打开 A 或明确要通过 A 启动独立应用 B 时不填 inApp。保留网页、文档、跨应用等专用路由。
         若第一个动作必须依据画面内容（颜色、无文字图标、画布位置、视口、图片内容等）才能确定目标，在 operate 中添加 "visual":true。文字按钮、表单、输入、直接键盘操作和不确定时省略。
-        用户要在已经打开的页面或窗口进行回合制棋盘、格子游戏、卡牌、轮流操作或完成整局这类任务，返回 {"mode":"operate","app":"current","turnBased":true,"visual":true}。指定浏览器但未指定网址时也使用已经打开的窗口。先启动游戏再游玩时保留游戏名及候选并加 turnBased 和 visual，避免切到其他窗口。承接上一局用 last。仅询问规则、仅打开页面、普通表格操作不使用此能力。
+        用户要在已经打开的页面或窗口进行依次点击新目标的训练、回合制棋盘、格子游戏、卡牌、轮流操作或完成整局这类任务，返回 {"mode":"operate","app":"current","turnBased":true,"visual":true}。指定浏览器但未指定网址时也使用已经打开的窗口。先启动游戏再游玩时保留游戏名及候选并加 turnBased 和 visual，避免切到其他窗口。承接上一局用 last。仅询问规则、仅打开页面、普通表格操作不使用此能力。
         其他动态画布中，要求实际游玩、追踪、收集、靠近可见目标、躲避移动障碍、旋转视角对准目标时，用 mode=operate，另加 "trackMotion":true,"visual":true。本机能实时跟踪、转向和定时按键。已经打开的游戏或浏览器游戏页面用 app=current，承接上次操作用 last。不要用 website 重新打开。明确单步模式、指定按键序列、只打开或切换模式、文字输入、普通网页操作不使用该能力。
         对需要多个结果的 operate 任务，增加 objectives 字符串数组，按用户要求简短列出尚需达到的结果，保留指定对象及限制。不要编造按钮名、实现步骤或附加任务。只打开应用不是后续任务的完成条件。
         """;
@@ -187,7 +187,7 @@ internal sealed partial class DeepSeek(string key, List<Turn>? chat = null, Acti
             kind = o.Library ? "libraryItem" : "application", host = o.Library ? o.Source : null,
             action = o.Source == "运行中" ? $"切换到{o.Name}" : $"通过{o.Source}打开{o.Name}" });
         var parts = TaskStage.Parts(goal);
-        var input = JsonSerializer.Serialize(new { goal, parts = parts.Length > 1 ? parts : null, apps, revisions, recentTarget=RecentTarget, priorFile = PriorFile == null ? null : FileLabel(PriorFile), history = chat?.TakeLast(6), localTime = DateTimeOffset.Now }, Json);
+        var input = JsonSerializer.Serialize(new { goal, parts = parts.Length > 1 ? parts : null, fragments = WorkPhase.Fragments(goal) is {Length:>1} units ? units : null, apps, revisions, recentTarget=RecentTarget, priorFile = PriorFile == null ? null : FileLabel(PriorFile), history = chat?.TakeLast(6), localTime = DateTimeOffset.Now }, Json);
         var timed = TimedControl.Seconds(goal) != null;
         var routing = timed
             ? "\n用户明确给出秒数的定时启停由本机一次完成。通过平台启动某应用随后定时操作该应用，只用 mode=operate 指向最终应用，保留 candidate，不能拆为两个步骤。"
