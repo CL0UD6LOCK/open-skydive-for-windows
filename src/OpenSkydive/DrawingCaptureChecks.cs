@@ -36,6 +36,15 @@ internal static class DrawingCaptureChecks
         Paint(ink,40,15,30,10,150); // unrelated title/toolbar changes
         var outline=Frame(ink);
         var crop=DrawingCapture.Extract(start,outline,[line]);
+        var group=StrokeGeometry.Group(new Step("stroke",Text:"details"),
+            "M 400 500 L 400 520 M 600 500 L 600 520 M 450 600 L 550 600")!;
+        var first=group with {NextStroke=null};
+        var second=group.NextStroke! with {NextStroke=null};
+        if (StrokeGeometry.SkipRepeatedPrefix(group,[first])!=group.NextStroke ||
+            StrokeGeometry.SkipRepeatedPrefix(group,[first,second])!=group.NextStroke!.NextStroke ||
+            StrokeGeometry.SkipRepeatedPrefix(group,[first,second,group.NextStroke.NextStroke!])!=group ||
+            StrokeGeometry.SkipRepeatedPrefix(group,[second])!=group)
+            throw new Exception("Repeated prefix discarded new absolute strokes or replayed a whole group");
         var data=new byte[crop.PixelWidth*crop.PixelHeight*3];
         crop.CopyPixels(data,crop.PixelWidth*3,0);
         if (!crop.IsFrozen || crop.PixelWidth<=161 || crop.PixelHeight<=121 ||

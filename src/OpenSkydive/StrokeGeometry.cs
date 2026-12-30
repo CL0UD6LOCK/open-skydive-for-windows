@@ -4,6 +4,19 @@ namespace OpenSkydive;
 
 internal static class StrokeGeometry
 {
+    // A fresh proposal can include a prefix already dispatched before a
+    // re-observation. Each M is an independent absolute path. Never apply
+    // this to a cached continuation, a shape selection or an ordinary drag.
+    internal static Step SkipRepeatedPrefix(Step first, IReadOnlyList<Step> recent)
+    {
+        var candidate=first;
+        while (candidate is { Op:"drag",Points:not null,NextStroke:{Op:"drag",Points:not null} next } &&
+            recent.Any(old=>Agent.SameTurnGesture(candidate,old)))
+            candidate=next;
+        // Keep a fully repeated group on the normal no-replay path.
+        return candidate!=first && !recent.Any(old=>Agent.SameTurnGesture(candidate,old)) ? candidate : first;
+    }
+
     // Closed paths can have identical endpoints. Retain their footprint
     // across palette changes without sending an entire path each round.
     internal static string Describe(Step step) => step.Points is { Length: > 0 } path

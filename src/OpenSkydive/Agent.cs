@@ -1204,6 +1204,13 @@ internal sealed partial class Agent(IPlanner planner, Action<string> status, boo
                     locateComposer = false;
                     var changed = await FrameWatch.Monitor(target, view, planned, ct);
                     plan = await planned;
+                    if (part==null && !changed && Drawing && browser==null && message==null &&
+                        !view.InMenu && !view.InPopup && view.Image!=null &&
+                        plan.Actions is [{NextStroke:not null} group])
+                    {
+                        var fresh=StrokeGeometry.SkipRepeatedPrefix(group,recentStrokes);
+                        if (!ReferenceEquals(group,fresh)) plan=plan with { Actions=[fresh], Finish=false };
+                    }
                     // Before spending another input on a potentially complete
                     // result, ask a read-only observer. The proposed gesture
                     // still has to pass all normal checks if work remains.
@@ -1546,7 +1553,7 @@ internal sealed partial class Agent(IPlanner planner, Action<string> status, boo
                         {
                             if (++stalls>2) throw new InvalidOperationException("已在此处拖动，未重复执行。");
                             history.Add(action.Points!=null
-                                ? "刚才是重复笔画，已跳过。重新对照目标和当前图，若各个部分都已出现，立即 finish 并用 evidence 描述可见结果。"
+                                ? $"重复笔画已跳过：{StrokeGeometry.Describe(action)}。不要再从这里起笔，只画缺失的其他部位。细线看不清时换更粗且颜色有反差的画笔。若各个部分都已出现，立即返回 complete 和 evidence。"
                                 : "重复拖动未执行。根据当前画面检查工具是否已选中，二维形状应拖出有宽度和高度的外接框，避免重复刚才的端点。");
                             needImage=expectChange=true;
                             break;
