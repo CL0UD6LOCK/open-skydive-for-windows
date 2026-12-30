@@ -1848,6 +1848,16 @@ internal sealed partial class Agent(IPlanner planner, Action<string> status, boo
                         MotionTrace?.Invoke($"locate {ex.GetType().Name}: {ex.Message} {ex.StackTrace?.Split('\n').FirstOrDefault()}");
 #endif
                         Progress = "";
+                        if (ex is OpenFillException)
+                        {
+                            pendingMark=null;
+                            preparations=0;
+                            history.Add("填色未执行。实测落点与画布外侧连通，不能再点。换工具补齐轮廓，或用要求的颜色直接画出主体和细节。");
+                            last=null;
+                            needImage=true;
+                            expectChange=false;
+                            break;
+                        }
                         if (ex is QueryMismatchException)
                         {
                             history.Add("本轮未输入、未提交。先按用户指令中的目标原名搜索。只有原名已经搜过且无结果时，才可用同一对象的官方译名，mention 填原名。");

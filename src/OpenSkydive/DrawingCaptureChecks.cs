@@ -58,6 +58,21 @@ internal static class DrawingCaptureChecks
         var original=blank.ToArray();
         Paint(original,190,165,1,1,0);
         var area=DrawingCapture.ClearArea(start,default,line);
+        DrawingCapture.CheckFill(outline,area,fill);
+        var gap=ink.ToArray();
+        Paint(gap,201,120,1,2,255);
+        try { DrawingCapture.CheckFill(Frame(gap),area,fill); throw new Exception("Missed single pixel leak"); }
+        catch (OpenFillException) { }
+        var observed=new int[w*h];
+        DrawingCapture.CheckFill(Frame(filled),area,fill,observed);
+        var divided=filled.ToArray();
+        Paint(divided,200,120,1,121,0);
+        var divider=new Step("drag",X:500,Y:400,EndX:500,EndY:800);
+        _=DrawingCapture.Extract(start,Frame(divided),[line,fill,divider],observed:observed);
+        Paint(divided,165,164,10,10,80);
+        try { DrawingCapture.Extract(start,Frame(divided),[line,fill,divider],observed:observed);
+            throw new Exception("Old fill authorized unrelated content"); }
+        catch (InvalidOperationException) { }
         if (area.IsEmpty || DrawingCapture.ClearArea(start,area,fill)!=area) throw new Exception("Lost blank area");
         try { DrawingCapture.ClearArea(Frame(original),default,line); throw new Exception("Drawing over existing work"); }
         catch (TargetUnavailableException) { }

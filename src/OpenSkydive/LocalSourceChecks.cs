@@ -51,6 +51,8 @@ internal static partial class Acceptance
             && DeepSeek.CanvasStep(active,use with {X=1200},1,null,null)==null,
             "stage the tool, recheck the current target and never finish on a preparation");
         var dab=DeepSeek.CanvasStep(active,use,1,6,null)!.Actions.Single();
+        Check(!dab.CanvasFill && DeepSeek.CanvasStep(active,use with {Purpose="fill"},1,6,null)
+            is {Actions:[{CanvasDab:true,CanvasFill:true,Purpose:"apply"}]},"preserve fill intent across gesture normalization");
         Check(Agent.IsCanvasDab(active,dab,new(400,288)) &&
             !Agent.IsCanvasDab(active,use,new(400,288)) &&
             !Agent.IsCanvasDab(active,dab,new(25,25)) &&

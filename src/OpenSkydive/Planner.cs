@@ -10,6 +10,7 @@ internal sealed record Step(string Op, int Id = 0, string Text = "", string Key 
     string Chat = "", string Recipient = "", int EndX = -1, int EndY = -1, string Mouse = "left")
 {
     internal bool CanvasDab { get; init; }
+    internal bool CanvasFill { get; init; }
     internal Step? NextStroke { get; init; }
     internal VisualButton? Button { get; init; }
     public string? Label { get; init; }

@@ -5,6 +5,9 @@ using static OpenSkydive.Native;
 
 namespace OpenSkydive;
 
+internal sealed class OpenFillException() : TargetUnavailableException(UiLang.Pick(
+    "填色会越过轮廓，未落笔。", "Fill would spill outside the outline. No click sent."));
+
 // A sheet can be larger than the viewport. Anchor the crop to the actual
 // gestures, not the viewport edges, and copy only pixels that were blank
 // before the first mark. Both frames must come from the same window.
@@ -60,8 +63,43 @@ internal static class DrawingCapture
         return data;
     }
 
+    // Check an interior fill at native resolution. A single missing pixel
+    // can connect its seed to the margin even when the preview looks closed.
+    internal static void CheckFill(BitmapSource frame, Int32Rect area, Step step, int[]? observed=null)
+    {
+        int w=frame.PixelWidth, h=frame.PixelHeight;
+        var seed=Trace(w,h,step).Single();
+        int width=area.Width, height=area.Height;
+        var data=Read(frame,area);
+        int start=(seed.Y-area.Y)*width+seed.X-area.X;
+        var seen=new bool[width*height];
+        Queue<int> queue=new();
+        void Visit(int i)
+        {
+            if (seen[i] || !data.AsSpan(3*i,3).SequenceEqual(data.AsSpan(3*start,3))) return;
+            seen[i]=true;
+            queue.Enqueue(i);
+        }
+        Visit(start);
+        while (queue.TryDequeue(out int i))
+        {
+            if (i<width || i>=width*(height-1) || i%width==0 || i%width==width-1)
+            {
+                if (observed!=null) throw Unverified();
+                throw new OpenFillException();
+            }
+            Visit(i-1); Visit(i+1); Visit(i-width); Visit(i+width);
+        }
+        if (observed==null) return;
+        // A later stroke can divide the region or cover the seed. Remember
+        // only the exact pixels reachable immediately after this fill.
+        int color=data[3*start] | data[3*start+1]<<8 | data[3*start+2]<<16;
+        for (int i=0;i<seen.Length;i++)
+            if (seen[i]) observed[(area.Y+i/width)*w+area.X+i%width]=color+1;
+    }
+
     internal static BitmapSource Extract(BitmapSource before, BitmapSource after, IReadOnlyList<Step> marks,
-        Pt? hover=null)
+        Pt? hover=null, int[]? observed=null)
     {
         int w=before.PixelWidth, h=before.PixelHeight;
         if (marks.Count==0 || after.PixelWidth!=w || after.PixelHeight!=h || (long)w*h>20_000_000)
@@ -185,7 +223,8 @@ internal static class DrawingCapture
         {
             int i=y*width+x;
             if (Color(ink,i)==background) continue;
-            if (!allowed[i] || x<=trim+1 || y<=trim+1 || x>=width-trim-2 || y>=height-trim-2)
+            if ((!allowed[i] && observed?[(region.Y+y)*w+region.X+x]!=Color(ink,i)+1) ||
+                x<=trim+1 || y<=trim+1 || x>=width-trim-2 || y>=height-trim-2)
                 throw Unverified();
             count++;
             leftmost=Math.Min(leftmost,x);

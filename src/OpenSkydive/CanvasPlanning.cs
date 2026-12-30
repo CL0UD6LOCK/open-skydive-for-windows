@@ -23,6 +23,7 @@ internal sealed partial class DeepSeek
         每一笔必须指定 tool，使用已选工具也要写出它在本轮 tools 里的 id，不得为0。工具必须能完成 mark，不能用当前选中的填色工具画线。ink 从 swatches 选择色块，不改色用0。客户端根据当前选中状态自动准备工具和颜色。pending 是正在准备的笔画，每次重新读取本轮 id，直到落笔前不要改变意图。只有实际画出后才继续下一笔。
         多部件主体先画完整轮廓，再上色。默认首个 mark 用普通铅笔或画笔和 stroke 的 pathData 一次给出一条连贯的闭合外轮廓，其他细节各以 M 开始，组成一组笔画。选有反差的轮廓色，内部留白，然后用指定色填充。不要在相同颜色的底上画同色的线或实心图形。用户只允许单色时保留底色作为留白来区分细节。单独的几何图形、用户指定形状工具等才优先用形状的外接框拖动。
         strokes 记录已经执行的轨迹，不代表效果已实现。按最新画面核对。重叠图形的几何中心可能已是目标色，需在仍未着色的连通区域内部落点，避开轮廓。相邻同色区域合并后若细节不清，换对比色画出关键特征。
+        后续需要填色的轮廓优先用有宽度的普通画笔，或用形状工具。避免单像素铅笔的缺口导致漏色。用填色工具时 mark 必须加 "purpose":"fill"。若客户端发现区域未封闭，换有宽度的笔补好缺口再填，或改用指定色直接画轮廓和细节，不要重复尝试漏色的区域。
         mark 的选择（坐标均为整个窗口千分比整数，非画布相对值）：
         1. 用形状工具拖出图形的外接框 {"op":"drag","x":左,"y":上,"endX":右,"endY":下,"text":"这一笔的内容"}。正圆和正方形要加 "equalSides":true。两个相同物体按实际坐标保持等宽高和对齐。
         2. 直接在画布上单击应用当前工具 {"op":"point","x":横,"y":纵,"text":"意图"}。闭合区域上色优先选择单击填色工具，落点取内部中心，避开边线。无需打开形状属性菜单。颜色是实际生效的前景色。tools 的 selected 为 true 时 name 往往含当前颜色；要换色直接选择对应色块。画布上有形状选框时切换到另一工具会结束选框。在内部绘制前先确认选框已消失。
@@ -75,7 +76,7 @@ internal sealed partial class DeepSeek
             ? new Plan([],true,Evidence:evidence) : null;
         if (mark is not {Op:"point" or "stroke" or "drag",Id:0,Mouse:"left",Retry:false,
               Key:"",Chat:"",Text:{Length:>0 and <=100}} || mark.Text.Any(char.IsControl)) return null;
-        if (mark.Op=="point") mark=mark with {Purpose="apply",Label=null,CanvasDab=true};
+        if (mark.Op=="point") mark=mark with {Purpose="apply",Label=null,CanvasDab=true,CanvasFill=mark.Purpose=="fill"};
         var plan=NormalizeGestures(new Plan([mark],false,StepBudget:budget),view);
         if (plan.Actions is not [{ Op:"point" or "drag", X:>=0 and <=1000, Y:>=0 and <=1000 } operation])
             return null;

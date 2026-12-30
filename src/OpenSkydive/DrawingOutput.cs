@@ -12,6 +12,8 @@ internal sealed class DrawingOutput(Target editor)
     Box bounds;
     System.Windows.Int32Rect clear, proposed;
     readonly List<Step> marks = [];
+    int[]? observed;
+    int checkedFill;
     internal bool HasMarks => marks.Count != 0;
     internal BitmapSource? Result { get; private set; }
 
@@ -39,6 +41,22 @@ internal sealed class DrawingOutput(Target editor)
         else if (target.Handle != editor.Handle || target.Pid != editor.Pid || view.Bounds != bounds ||
             view.InPopup || view.InMenu) throw Changed();
         proposed = DrawingCapture.ClearArea(before!,clear,step);
+        bool captureFill=marks.Count>checkedFill && marks[^1].CanvasFill;
+        if (step.CanvasFill || captureFill)
+        {
+            await Task.Run(() =>
+            {
+                var frame=ReadFrame(target,view,ct);
+                if ((long)frame.PixelWidth*frame.PixelHeight>20_000_000) throw Changed();
+                if (captureFill)
+                {
+                    observed ??= new int[frame.PixelWidth*frame.PixelHeight];
+                    DrawingCapture.CheckFill(frame,clear,marks[^1],observed);
+                    checkedFill=marks.Count;
+                }
+                if (step.CanvasFill) DrawingCapture.CheckFill(frame,proposed,step);
+            },ct);
+        }
         editor.Guard(ct);
     }
 
@@ -53,7 +71,7 @@ internal sealed class DrawingOutput(Target editor)
         if (before == null || !HasMarks) throw Changed();
         var mouse = Pointer();
         Result = await Task.Run(() => DrawingCapture.Extract(before,ReadFrame(target,view,ct),marks,
-            mouse == Pointer() ? new Pt(mouse.X-bounds.Left,mouse.Y-bounds.Top) : null),ct)
+            mouse == Pointer() ? new Pt(mouse.X-bounds.Left,mouse.Y-bounds.Top) : null,observed),ct)
             .WaitAsync(TimeSpan.FromSeconds(5),ct);
         editor.Guard(ct);
         before = null;
