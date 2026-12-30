@@ -387,7 +387,7 @@ public partial class MainWindow : Window
                 var names = AppCatalog.ProductNames(phase.Text, request);
                 var existing = await Task.Run(() => AppCatalog.RunningProducts(windows, names, ct), ct);
                 if (existing.Count != 0)
-                    return await LauncherReady.Existing(WindowChoice.Choose(existing, phase.Text, foregroundAnchor.Match(windows), previous, phase.Op == "open")
+                    return await LauncherReady.Existing(WindowChoice.Choose(existing, phase.Text, foregroundAnchor.Match(windows), previous, phase.Op is "open" or "document")
                         ?? throw new InvalidOperationException(UiLang.Pick("有多个同名窗口，无法确定操作目标。", "Multiple matching windows. Could not identify the target.")), ct);
                 // A window listed during planning may now be in the tray.
                 // Only the fresh window scan above can supply a running app.
@@ -400,7 +400,7 @@ public partial class MainWindow : Window
         var agent = new Agent(testPlanner ?? model, Status, vision, Switch)
             { Avoid = Avoid, Reveal = RevealPanel, SystemMouse = UseSystemMouse.IsChecked == true,
               SystemDragOnly = UseSystemDrag.IsChecked == true, Closures = resume?.Closures ?? closures,
-              WorkflowState = flowState, PhaseChanged = i => ProgressPlan(i),
+              WorkflowState = flowState, PhaseChanged = i => ProgressPlan(i), PreviewCapture = AddCaptureCard,
               ContinuousPhase = handle => {
                   continuousTarget=handle;
                   if (handle==0 && HideDuringControl.IsChecked!=true)

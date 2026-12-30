@@ -115,8 +115,20 @@ internal sealed class ControlReader
         var token = pending.Token;
         try
         {
-            return await Task.Run(() => Desktop.Locate(target, item, token), token)
-                .WaitAsync(TimeSpan.FromSeconds(2), ct);
+            return await Task.Run(async () =>
+            {
+                // UIA can report a control before DWM finishes raising its
+                // window. Retry only the hit test, never the click or send.
+                for (int attempt=0;;attempt++)
+                {
+                    try { return Desktop.Locate(target,item,token); }
+                    catch (ObscuredTargetException) when (attempt<2 && item.Menu==null)
+                    {
+                        await Task.Delay(attempt==0 ? 85 : 165,token);
+                        target.Guard(token);
+                    }
+                }
+            },token).WaitAsync(TimeSpan.FromSeconds(2),ct);
         }
         catch (TimeoutException)
         {

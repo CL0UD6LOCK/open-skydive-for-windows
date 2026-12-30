@@ -24,7 +24,7 @@ public partial class MainWindow
         var label = new StackPanel { Margin = new Thickness(12, 0, 6, 0), VerticalAlignment = VerticalAlignment.Center };
         label.Children.Add(new TextBlock
         {
-            Text = UiLang.Pick($"桌面截图  ·  {pixels.PixelWidth} × {pixels.PixelHeight}", $"Screenshot  ·  {pixels.PixelWidth} × {pixels.PixelHeight}"),
+            Text = UiLang.Pick($"截图  ·  {pixels.PixelWidth} × {pixels.PixelHeight}", $"Screenshot  ·  {pixels.PixelWidth} × {pixels.PixelHeight}"),
             FontWeight = FontWeights.SemiBold,
             Foreground = Foreground,
             FontSize = 13
@@ -46,7 +46,7 @@ public partial class MainWindow
             Background = new SolidColorBrush(Color.FromArgb(223, 255, 255, 255)),
             ToolTip = UiLang.Pick("查看或另存为 PNG", "View or save as PNG")
         };
-        System.Windows.Automation.AutomationProperties.SetName(captureCard, UiLang.Pick("查看桌面截图", "View desktop screenshot"));
+        System.Windows.Automation.AutomationProperties.SetName(captureCard, UiLang.Pick("查看截图", "View screenshot"));
         captureCard.Click += (_, _) => { if (!Busy) ShowCapture(pixels); };
         Messages.Children.Add(captureCard);
         ThreadView.ScrollToEnd();
@@ -58,7 +58,7 @@ public partial class MainWindow
         var viewer = new Window
         {
             Owner = this,
-            Title = UiLang.Pick($"桌面截图  ·  {pixels.PixelWidth} × {pixels.PixelHeight}", $"Screenshot  ·  {pixels.PixelWidth} × {pixels.PixelHeight}"),
+            Title = UiLang.Pick($"截图  ·  {pixels.PixelWidth} × {pixels.PixelHeight}", $"Screenshot  ·  {pixels.PixelWidth} × {pixels.PixelHeight}"),
             Width = Math.Min(1080, SystemParameters.WorkArea.Width * .86),
             Height = Math.Min(760, SystemParameters.WorkArea.Height * .85),
             WindowStartupLocation = WindowStartupLocation.CenterScreen,
@@ -80,7 +80,7 @@ public partial class MainWindow
         {
             var picker = new Microsoft.Win32.SaveFileDialog
             {
-                FileName = UiLang.Pick($"桌面截图-{DateTime.Now:yyyyMMdd-HHmmss}.png", $"Desktop-{DateTime.Now:yyyyMMdd-HHmmss}.png"),
+                FileName = UiLang.Pick($"截图-{DateTime.Now:yyyyMMdd-HHmmss}.png", $"Screenshot-{DateTime.Now:yyyyMMdd-HHmmss}.png"),
                 Filter = UiLang.Pick("PNG 图片|*.png","PNG image|*.png"),
                 DefaultExt = ".png"
             };

@@ -5,18 +5,29 @@ using Microsoft.Win32.SafeHandles;
 
 namespace OpenSkydive;
 
-// No paths come from the model. The producer must be using this exact new
-// file before Stop, and its writer must release it before a handoff.
-internal sealed class WorkflowOutput(string path, string kind, OutputStamp stamp, bool producerVerified)
+// Paths come from an observed producer or the local document writer. External
+// writers must own their new file before Stop and release it before handoff.
+internal sealed class WorkflowOutput(string path, string kind, OutputStamp stamp, bool producerVerified, byte[]? documentDigest=null)
 {
     internal string Path => path;
     internal string Kind => kind;
     internal bool ProducerVerified => producerVerified;
     internal void Verify()
     {
-        if (OutputStamp.Read(Path, completed:true) != stamp)
-            throw new InvalidOperationException(UiLang.Pick("本次生成的文件已变更，未使用其他文件。",
-                "The output changed. No substitute file was used."));
+        // An editor may keep our saved document open for writing. Only our own
+        // byte-verified output is eligible for this check, never a recording.
+        if (kind=="document" && documentDigest!=null)
+        {
+            if (OutputStamp.Read(Path, completed:false)==stamp)
+            {
+                using var file=new FileStream(Path,FileMode.Open,FileAccess.Read,FileShare.ReadWrite);
+                if (System.Security.Cryptography.SHA256.HashData(file).AsSpan().SequenceEqual(documentDigest) &&
+                    OutputStamp.Read(Path, completed:false)==stamp) return;
+            }
+        }
+        else if (OutputStamp.Read(Path, completed:true)==stamp) return;
+        throw new InvalidOperationException(UiLang.Pick("本次生成的文件已变更，未使用其他文件。",
+            "The output changed. No substitute file was used."));
     }
 #if DEVTOOLS
     internal static WorkflowOutput TestFile(string path, bool producerVerified=true, string kind="video") =>

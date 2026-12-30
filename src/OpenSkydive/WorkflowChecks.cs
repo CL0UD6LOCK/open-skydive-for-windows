@@ -53,7 +53,9 @@ internal static partial class Acceptance
             {
                 using var timeout = new CancellationTokenSource(95000);
                 var ct = timeout.Token;
-                if (mode is "--workflow-pointer-test" or "--workflow-handoff-test")
+                if (mode is "--workflow-document-test" or "--workflow-document-cold")
+                    await WorkflowDocumentCheck(log,ct,mode=="--workflow-document-cold");
+                else if (mode is "--workflow-pointer-test" or "--workflow-handoff-test")
                     await WorkflowPointerCheck(log,ct,mode=="--workflow-handoff-test");
                 else if (mode == "--workflow-sandbox")
                     await SandboxFlow(log, ct);
@@ -109,6 +111,7 @@ internal static partial class Acceptance
                     Reject([Sampler[0] with { App="随意虚构" }, Sampler[1], Sampler[2]]);
                     CheckWorkflowGrounding();
                     AttachmentChecks();
+                    CheckCaptureDocument();
                     await WorkflowOutputChecks(ct);
                     File.AppendAllText(log,"output identity and recipient checks passed\n");
                     await CheckRetryBoundaries(ct);

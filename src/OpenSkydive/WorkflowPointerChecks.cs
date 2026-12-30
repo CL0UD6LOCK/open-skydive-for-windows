@@ -80,6 +80,11 @@ internal static partial class Acceptance
         void Log(string status) => File.AppendAllText(log, $"{watch.ElapsedMilliseconds}ms {status}\n");
         try
         {
+            // Establish the same foreground ownership as the interactive
+            // panel before launching a new browser from a hidden test host.
+            sampler.Show();
+            var first = new Target(new WindowInteropHelper(sampler).Handle, Environment.ProcessId, sampler.Title, sampler.Title);
+            await FocusTest(first,ct);
             page = await Browser.Launch(new Uri(file), ct, Path.Combine(folder, "profile"), Browser.DefaultKind(), id);
             await FocusTest(page, ct);
             var original = page;
@@ -109,8 +114,6 @@ internal static partial class Acceptance
                 events.Add(starting ? "start" : Finished() ? "stop" : "early-stop");
                 toggle.Content = starting ? (handoff ? "停止录制" : "停止采样") : startLabel;
             };
-            sampler.Show();
-            var first = new Target(new WindowInteropHelper(sampler).Handle, Environment.ProcessId, sampler.Title, sampler.Title);
             await FocusTest(first, ct);
             var agent = new Agent(model, Log, true) {WorkflowState=state};
             Task<Target> Locate(WorkPhase phase, CancellationToken token)

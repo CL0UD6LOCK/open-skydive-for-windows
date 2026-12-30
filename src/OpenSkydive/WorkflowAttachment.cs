@@ -30,10 +30,25 @@ internal static class WorkflowAttachment
 {
     // The model names the destination, but only the user's own delivery
     // clause grants permission. Never use a name found merely on screen.
-    internal static bool Authorizes(string text, string recipient, string? appMention)
+    internal static bool Authorizes(string text, string recipient, string? appMention, bool document=false, bool adjacent=false)
     {
-        if (string.IsNullOrWhiteSpace(recipient) || recipient.Length>64 || recipient.Any(char.IsControl) ||
-            recipient!=recipient.Trim() || !Regex.IsMatch(text.Replace(recipient,"",StringComparison.OrdinalIgnoreCase),
+        if (string.IsNullOrWhiteSpace(recipient)) return false;
+        var clause=text.Replace(recipient,"",StringComparison.OrdinalIgnoreCase);
+        if (document)
+        {
+            // "Save, then send to X" can refer to the immediately preceding
+            // document. Do not infer that reference across an intervening task
+            // or when the clause explicitly names a different payload.
+            var payload=string.IsNullOrWhiteSpace(appMention) ? clause :
+                clause.Replace(appMention,"",StringComparison.OrdinalIgnoreCase);
+            if (Regex.IsMatch(payload,@"视频|录像|录屏|音频|录音|消息|图片|截图|照片|链接|其他|另一个|旧文件|\b(video|recording|audio|message|photo|image|link|another|other)\b",RegexOptions.IgnoreCase))
+                return false;
+            if (!Regex.IsMatch(payload,@"文档|word|docx|\bdocument\b",RegexOptions.IgnoreCase) &&
+                (!adjacent || !Regex.IsMatch(payload,@"^(?:[\s，,。.;；！!]|保存后?|存好后?|再|然后|打开|接着|并|将|把|它|这个|该|文件|附件|通过|用|在|里|的|给|发送|发|分享|传给|到|[“”「」""]|\b(?:save|open|then|and|share|send|it|the|file|attachment|to|with|via|in|on|using)\b)+$",RegexOptions.IgnoreCase)))
+                return false;
+        }
+        if (recipient.Length>64 || recipient.Any(char.IsControl) ||
+            recipient!=recipient.Trim() || !document && !Regex.IsMatch(clause,
                 @"视频|录像|录屏|文件|附件|录制|录音|音频|图片|截图|照片|成果|成品|把它|将它|\b(?:it|file|attachment|video|recording|clip|audio|screenshot|image|photo|output)\b", RegexOptions.IgnoreCase) ||
             Regex.IsMatch(recipient,
                 @"[、，,;；！？?]|^(?:他|她|他们|对方|所有人|群里|大家|我|them|her|him|anyone|all|everyone)$", RegexOptions.IgnoreCase) ||

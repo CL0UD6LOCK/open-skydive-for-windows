@@ -12,8 +12,21 @@ internal sealed record WorkPhase(string Op, string Text = "", string App = "", s
 {
     internal Decision TargetDecision => new("operate", App, Mention: Mention, Aliases: Aliases);
 
+    // A document is a scoped producer, separate from any recording session.
+    // Require an explicit source and a new document, never an existing file.
+    static bool PageDocument(string text) =>
+        Regex.IsMatch(text, @"截图|截屏|截取|屏幕快照|\bscreen\s*shot\b|\bcapture\b",RegexOptions.IgnoreCase) &&
+        Regex.IsMatch(text, @"(?:当前|这个|此|本)(?:的)?(?:页|窗口|网页|浏览器|标签页)|\b(current|this|active)\s+(?:browser\s+)?(page|window|tab)\b",RegexOptions.IgnoreCase) &&
+        Regex.IsMatch(text, @"新建|新开|新的|新\s*(?:文档|word|docx)|\bnew\b|\bcreate\b",RegexOptions.IgnoreCase) &&
+        Regex.IsMatch(text, @"文档|word|docx|document\b",RegexOptions.IgnoreCase) &&
+        !Regex.IsMatch(text,@"(?:别|不要|不用|禁止|无需|勿|do not|don't).{0,14}(?:截|新建|capture|screenshot|create)|已有的?截图|上一次|之前的?截图|选区|区域|滚动截图|整页|full.page",RegexOptions.IgnoreCase);
+
+    internal static bool SaveRequested(string text) =>
+        Regex.IsMatch(text,@"保存|存好|存盘|另存|\bsave\b",RegexOptions.IgnoreCase) &&
+        !Regex.IsMatch(text,@"(?:别|不|禁止|无需|勿|do not|don't|without|never).{0,8}(?:存|sav)",RegexOptions.IgnoreCase);
+
     internal static bool MissingPair(string goal) => Regex.IsMatch(goal,
-        @"(?is)(?:开始|开启|\bstart\b).+?(?:[，；,;。]|然后|接着|\bthen\b).+?(?:[，；,;。]|然后|最后|\bthen\b|\bfinally\b)\s*(?:再|然后|最后|并|回到.{1,20}?)?\s*(?:关掉|关闭|停止|结束|\bstop\b)");
+        @"(?is)(?:开始|开启|\bstart\b|打开(?=[^，；,;。]{0,32}(?:录屏|录制|录音|计时|采样))).+?(?:[，；,;。]|然后|接着|\bthen\b).+?(?:[，；,;。]|然后|最后|\bthen\b|\bfinally\b)\s*(?:再|然后|最后|并|回到.{1,20}?)?\s*(?:关掉|关闭|停止|结束|\bstop\b)");
 
     // Keep punctuation inside each group (including message content). These
     // are candidate boundaries, NOT a rule that one clause equals one task.
@@ -85,8 +98,11 @@ internal sealed record WorkPhase(string Op, string Text = "", string App = "", s
                 rest = rest[(start + text.Length)..];
             }
             var op = part.Op?.Trim().ToLowerInvariant();
-            if (op is not ("start" or "stop" or "open" or "operate" or "deliver")) throw Incomplete("op");
+            if (op=="operate" && PageDocument(text)) op="document";
+            if (op is not ("start" or "stop" or "open" or "operate" or "deliver" or "document")) throw Incomplete("op");
             var app = part.App?.Trim() ?? "";
+            if (op=="document" && (!PageDocument(text) || part.Reuse!=0 || app is "current" or "last" ||
+                part.TrackMotion || part.TurnBased || part.Drawing)) throw Incomplete("document source");
             if (part.Reuse == 0)
             {
                 if (app.Length is < 1 or > 64 || app.Any(char.IsControl) ||
@@ -112,13 +128,16 @@ internal sealed record WorkPhase(string Op, string Text = "", string App = "", s
             {
                 if (source < 1 || source > phases.Count) throw Incomplete("output source");
                 if (phases[source-1].Op=="stop") source=phases[source-1].Reuse;
-                if (!stopped.Contains(source) || kind is not ("video" or "audio" or "image") ||
+                var document=phases[source-1].Op=="document" && kind=="document";
+                if (document && !SaveRequested(phases[source-1].Text+" "+text)) throw Incomplete("output source");
+                if (!document && (!stopped.Contains(source) || kind is not ("video" or "audio" or "image")) ||
                     phases.Any(p=>p.From==source && (p.Kind!=kind || string.Equals(p.Recipient,recipient,StringComparison.OrdinalIgnoreCase))) ||
                     string.IsNullOrWhiteSpace(recipient) ||
-                    !WorkflowAttachment.Authorizes(text,recipient,part.Mention ?? app))
+                    !WorkflowAttachment.Authorizes(text,recipient,part.Mention ?? app,document,source==phases.Count))
                     throw Incomplete("attachment and recipient");
             }
             else if (source!=0 || !string.IsNullOrWhiteSpace(recipient) || !string.IsNullOrWhiteSpace(kind) ||
+                phases.LastOrDefault()?.Op=="document" && Regex.IsMatch(text,@"发给|发送|传给|分享给|\b(send|share)\b",RegexOptions.IgnoreCase) && SaveRequested(phases[^1].Text+" "+text) ||
                 stopped.Count>0 && DirectMessage.Parse(text)==null && Regex.IsMatch(text,
                     @"(?is)(?:视频|录像|录屏|音频|录音|文件|附件).{0,24}(?:发送|发给|传给)|(?:发送|发给|传给).{0,24}(?:视频|录像|录屏|音频|录音|文件|附件)|\b(?:send|share)\b.*\b(?:video|clip|recording|file|audio)\b"))
                 throw Incomplete("use deliver for produced file");
@@ -142,7 +161,8 @@ internal sealed partial class DeepSeek
         示例 fragments 为 打开计时台 / 开始计时 / 然后在当前文档输入日期 / 最后停止计时 ，则 {"mode":"workflow","workflow":[{"op":"start","through":2,"app":"Timer","mention":"计时台"},{"op":"operate","through":3,"app":"current"},{"op":"stop","through":4,"reuse":1}]}。
         app 填应用正式名称，mention 为原话所提的应用名。任何阶段的 app=current 都指用户发出命令时的前台窗口，last 为对话上一次窗口。用户说当前浏览器/网页时用 app=current,browser=true，绝不新开站点。返回计划内某个阶段的窗口用 reuse（从1开始的阶段序号，不是片段编号）。仅打开用 open，成对启停用 start 和 stop，stop 必须 reuse 指向 start。其余用 operate，单独保留消息的收件人和内容。
         逐阶段指定交互能力。需要先看图时 visual=true。依次点击新出现的目标、打靶、按颜色或画面信号快速反应、轮流下棋、选牌等每一次都要观察一个新局面的活动用 turnBased=true；持续按键控制移动或躲避用 trackMotion=true。两者二选一，绘图用 drawing=true，新建文档用 newDocument=true。
-        若后续明确要求把本轮新产生的文件发送给某人，单列 {"op":"deliver","through":末片段编号,"app":"接收应用","mention":"原文应用名","from":来源start的阶段号,"kind":"video或audio或image","recipient":"收件人原文"}。文件来自前面已停止的操作，不能查找旧文件，不能发文字代替，不要在其他阶段填写 from/kind/recipient。
+        任务含多个阶段时，应用候选仅帮助识别名称，不要降级成单一 operate。截取当前页面或当前窗口并插入新文档合为一个阶段 {"op":"document","app":"文档编辑器的正式名称","mention":"原文应用名","through":文档的最后片段号}。来源是发指令时的窗口，app 是接收截图的编辑器。不要拆开截图和插入。单独的保存要求归入文档阶段，保存和后面的发送同属一个片段时可归入发送阶段。
+        明确要求把本轮新产生的文件发送给某人时，单列 {"op":"deliver","through":末片段编号,"app":"接收应用","mention":"原文应用名","from":来源阶段号,"kind":"video或audio或image或document","recipient":"收件人原文"}。保存后发送新文档时，kind=document，from 指向 document 阶段，可以在其他操作停止之前交付。录制媒体来自前面已停止的操作，from 指向 start 阶段。不要把文档和录像混淆。不能查找旧文件或发文字代替，不要在其他阶段填写 from/kind/recipient。
         """;
 
     async Task<Decision> GroundWorkflow(string goal, Decision choice, string input, CancellationToken ct)

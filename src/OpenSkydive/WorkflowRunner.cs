@@ -1,4 +1,5 @@
 using System.Text.Json;
+using System.Windows.Media.Imaging;
 using static OpenSkydive.Native;
 
 namespace OpenSkydive;
@@ -43,6 +44,7 @@ internal sealed class WorkflowState
     internal Dictionary<(string App, bool Browser),Target> Origins { get; } = [];
     internal Dictionary<int,WorkflowOutputs> Writers { get; } = [];
     internal Dictionary<int,WorkflowOutput> Files { get; } = [];
+    internal string? DocumentFolder { get; init; }
 
     internal WorkflowOutput VerifiedFile(WorkPhase part)
     {
@@ -55,6 +57,9 @@ internal sealed class WorkflowState
 
     internal void Pin(IEnumerable<WorkPhase> plan,IReadOnlyList<Target> windows,ForegroundAnchor anchor,Target? previous)
     {
+        if (plan.Any(p=>p.Op=="document"))
+            Origins[("current",false)]=anchor.Match(windows) ??
+                throw new InvalidOperationException(UiLang.Pick("未能定位要截图的原始窗口。","Could not identify the original window for capture."));
         foreach (var phase in plan.Where(p=>p.Reuse==0 && p.App is "current" or "last"))
         {
             var original=WindowChoice.Context(windows,phase.App=="last",anchor,previous);
@@ -90,6 +95,7 @@ internal sealed partial class Agent
     internal WorkflowPause? PausedWorkflow { get; private set; }
     internal WorkflowState WorkflowState { get; init; } = new();
     internal Action<int>? PhaseChanged { get; init; }
+    internal Action<BitmapSource>? PreviewCapture { get; init; }
     internal Action<nint>? ContinuousPhase { get; init; }
     internal string PendingActivity { get; private set; } = "";
 
@@ -127,7 +133,8 @@ internal sealed partial class Agent
         throw new InvalidOperationException(UiLang.Pick("未找到可核实开关状态的开始按钮，未切换。", "No verifiable start control. Left unchanged."));
     }
 
-    async Task<string> OperatePhase(Target target, WorkPhase phase, PointerWindow pointer, CancellationToken ct, WorkflowOutput? output=null)
+    async Task<string> OperatePhase(Target target, WorkPhase phase, PointerWindow pointer, CancellationToken ct,
+        WorkflowOutput? output=null, DesktopImage? image=null)
     {
         // A fresh action loop prevents popup stacks, budgets, completion flags,
         // and stale item identifiers from following us across applications.
@@ -136,7 +143,8 @@ internal sealed partial class Agent
             Avoid = Avoid, Reveal = Reveal, SystemMouse = SystemMouse, SystemDragOnly = SystemDragOnly,
             Closures = Closures, RenewTimeout = RenewTimeout, VisualFirst = phase.Visual,
             TurnBased = phase.TurnBased, TrackMotion = phase.TrackMotion, Drawing = phase.Drawing,
-            NewDocument = phase.NewDocument, Controls = Controls, ActiveTarget = target, SharedPointer = pointer
+            NewDocument = image!=null || phase.NewDocument, Controls = Controls, ActiveTarget = target, SharedPointer = pointer,
+            Image = image
         };
         phaseWorker = LastWorker = child;
         try
@@ -214,6 +222,16 @@ internal sealed partial class Agent
                 if (!from.Active && !destination.Active)
                     throw new InvalidOperationException(UiLang.Pick("切换期间前台已变化。", "Foreground changed during handoff."));
                 await SwitchTo(from, destination, ct);
+                // Newly shown windows can take foreground ownership before
+                // their surface is visible. Wait only if the last application
+                // is still covering the destination.
+                for (int i=0;i<12 && destination.Pid!=from.Pid;i++)
+                {
+                    var bounds=Bounds(destination.Handle);
+                    if (Pid(WindowFromPoint(bounds.Center))!=from.Pid) break;
+                    await Task.Delay(100,ct);
+                    destination.Guard(ct);
+                }
                 pointer.Begin(destination);
                 return destination;
             }
@@ -247,18 +265,44 @@ internal sealed partial class Agent
                 var target = index == 0 || resume is { Entered:true } && index == resume.Results.Length
                     ? first : part.Reuse > 0 ? pinned[part.Reuse - 1] : null;
                 WorkflowOutput? output=null;
+                BitmapSource? captured=null;
+                if (part.Op=="document")
+                {
+                    var source=await Enter(state.Origins[("current",false)],part);
+                    captured=await Read(()=>CaptureOriginal(source,part.Text,ct),ct);
+                    PreviewCapture?.Invoke(captured);
+                    Mark(UiLang.Pick("已截取原页面","Captured the original view"));
+                }
                 if (part.Op=="deliver")
                 {
-                    // Resolve only after the producer has been stopped. Never
-                    // let a subsequent task fall back to the last video on disk.
-                    if (!state.Files.ContainsKey(part.From))
-                        state.Files.Add(part.From,await state.Writers[part.From].ResolveAsync(ct));
+                    // Sessions produce a file after stopping. Explicit outputs
+                    // already have an identity and never trigger a folder scan.
+                    if (!state.Files.ContainsKey(part.From) && state.Writers.TryGetValue(part.From,out var writer))
+                        state.Files.Add(part.From,await writer.ResolveAsync(ct));
                     output = state.VerifiedFile(part);
                 }
                 if (part.Op != "stop") target = await Enter(target, part);
                 pinned.Add(target!);
                 switch (part.Op)
                 {
+                    case "document":
+                        if (WorkPhase.SaveRequested(part.Text) || phases.Any(p=>p.From==index+1))
+                        {
+                            target!.Guard(ct);
+                            var file=await Task.Run(()=>CaptureDocument.Save(captured!,ct,state.DocumentFolder),ct);
+                            state.Files.Add(index+1,file);
+                            Mark(UiLang.Pick("已保存文档","Document saved"));
+                            pinned[index]=await ShowDocument(target,file,ct);
+                            pointer.Begin(pinned[index]);
+                            done.Add(UiLang.Pick("已保存截图文档 · ","Screenshot saved in ") + file.Path);
+                        }
+                        else
+                        {
+                            var image=ClipboardImage(pointer,captured!);
+                            done.Add(await OperatePhase(target!,part,pointer,ct,image:image));
+                            pinned[index]=LastWorker?.ContextTarget ?? ActiveTarget!;
+                        }
+                        break;
                     case "start":
                         var pair = await BindStart(target!, part.Text, ct);
                         var dependent = phases.FirstOrDefault(p=>p.From==index+1);
