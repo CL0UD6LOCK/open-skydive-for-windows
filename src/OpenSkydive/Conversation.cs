@@ -77,10 +77,10 @@ public partial class MainWindow
         Messages.Children.Add(new Border
         {
             Child = text,
-            Padding = new Thickness(10, 8, 10, 8),
+            Padding = new Thickness(9, 5, 9, 5),
             CornerRadius = new CornerRadius(12),
-            Margin = new Thickness(0, 4, 8, 4),
-            MaxWidth = 376,
+            Margin = new Thickness(0, 2, 6, 2),
+            MaxWidth = 342,
             HorizontalAlignment = user ? HorizontalAlignment.Right : HorizontalAlignment.Left,
             Background = new SolidColorBrush(user ? Color.FromRgb(40, 100, 235) : Color.FromArgb(215, 255, 255, 255))
         });

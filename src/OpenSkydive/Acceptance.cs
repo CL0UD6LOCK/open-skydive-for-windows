@@ -24,6 +24,34 @@ public partial class MainWindow
         Reply(question, choice.Answer);
     }
 
+    internal async Task<string> CheckCompactPanel()
+    {
+        var bar = ActualHeight;
+        Goal.Text = "把当前页面整理成一份简短的摘要";
+        await Task.Delay(100);
+        RenderWindow(this, "single-line.png", 2);
+        if (bar > 34 || Math.Abs(ActualHeight - bar) > 1 || Goal.LineCount != 1 || Goal.ViewportHeight < Goal.ExtentHeight)
+            throw new InvalidOperationException($"单行高度不正确 {bar} → {ActualHeight}，行数 {Goal.LineCount}");
+        Goal.Text = string.Join('\n', Enumerable.Repeat("可滚动的长指令", 10));
+        await Task.Delay(100);
+        if (ActualHeight > 92 || Goal.ExtentHeight <= Goal.ViewportHeight) throw new InvalidOperationException("长文本未在输入栏内滚动");
+        Goal.Clear();
+        for (int i = 0; i < 4; i++)
+        {
+            Message("打开一个空白文档", true);
+            Message("已打开空白文档。", false);
+        }
+        SetConversation(true);
+        await Task.Delay(120);
+        RenderWindow(this, "chat.png", 2);
+        var chat = ActualHeight;
+        if (chat > 254 || ThreadView.ScrollableHeight <= 0) throw new InvalidOperationException($"对话高度不正确 {chat}");
+        SetConversation(false);
+        await Task.Delay(100);
+        if (Math.Abs(ActualHeight - bar) > 1) throw new InvalidOperationException("对话收起后未恢复原高度");
+        return $"width={ActualWidth:0.#} bar={bar:0.#} chat={chat:0.#}";
+    }
+
     internal async Task<string> CheckGlassResize()
     {
         if (glass == null || layer == null || shape == null) return "static";
@@ -80,6 +108,7 @@ internal static partial class Acceptance
             mode == "--inverse-live" ? App.OpenPractice("--inverse-sample") :
             App.OpenPractice(mode == "--alignment-live" ? "--alignment-sample" : mode == "--motion-live" ? "--snake" : mode == "--vision-test" ? "--canvas" : mode == "--fallback-test" ? "--hybrid" : "--practice");
         var main = new MainWindow();
+        if (mode == "--preview") main.ShowActivated = false;
         app.ShutdownMode = ShutdownMode.OnExplicitShutdown;
         main.ContentRendered += async (_, _) =>
         {
@@ -135,11 +164,14 @@ internal static partial class Acceptance
                     if (main.Hint.IsVisible || main.Goal.ToolTip != null || main.FailureIcon.IsVisible) throw new Exception("提示未清除");
                     main.Goal.Clear();
                     await Task.Delay(100);
-                    if (!main.Hint.IsVisible || main.Hint.Text != "想让我做什么？" || main.FailureIcon.IsVisible ||
+                    if (!main.Hint.IsVisible || main.Hint.Text != UiLang.Pick("想让我做什么？", "What would you like me to do?") || main.FailureIcon.IsVisible ||
                         main.Hint.Foreground.ToString() != defaultHint || main.Goal.CaretBrush.ToString() != "#FF165AEE")
                         throw new Exception("默认提示未恢复");
-                    if (!main.IsDragPoint(new(300, 5)) || !main.IsDragPoint(new(11, 32)) ||
-                       main.IsDragPoint(new(436, 34)) || main.IsDragPoint(new(200, 34)) || main.IsDragPoint(new(300, 270)))
+                    Point Center(FrameworkElement box) => box.TranslatePoint(new Point(box.ActualWidth / 2, box.ActualHeight / 2), main);
+                    if (!main.IsDragPoint(new(main.ActualWidth / 2, 2)) || !main.IsDragPoint(new(7, main.ActualHeight / 2)) ||
+                        main.IsDragPoint(Center(main.Send)) || main.IsDragPoint(Center(main.Mic)) ||
+                        main.IsDragPoint(Center(main.More)) || main.IsDragPoint(Center(main.Goal)) ||
+                        main.IsDragPoint(new(200, main.ActualHeight + 5)))
                         throw new InvalidOperationException("标题栏拖动范围错误");
                     var pointer = new PointerWindow();
                     pointer.Show();
@@ -158,7 +190,8 @@ internal static partial class Acceptance
                     main.ChatButton.RaiseEvent(new RoutedEventArgs(System.Windows.Controls.Button.ClickEvent));
                     if (main.Conversation.IsVisible) throw new InvalidOperationException("对话收起失败");
                     var resize = await main.CheckGlassResize();
-                    File.WriteAllText("preview.txt", $"ok=True warning=True reset=True topEdge=True tools=True buttonsExcluded=True glass={resize}");
+                    var layout = await main.CheckCompactPanel();
+                    File.WriteAllText("preview.txt", $"ok=True warning=True reset=True topEdge=True tools=True buttonsExcluded=True glass={resize} {layout}");
                 }
                 else
                 {

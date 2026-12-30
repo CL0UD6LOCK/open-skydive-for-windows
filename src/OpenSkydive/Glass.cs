@@ -104,7 +104,7 @@ public partial class MainWindow
         Native.SetWindowPos(layer.Handle, hwnd, rect.Left, rect.Top, rect.Width, rect.Height, 0x50);
         var scale = (float)VisualTreeHelper.GetDpi(this).DpiScaleX;
         shape.Size = glass.Size = new Vector2(rect.Width, rect.Height);
-        shape.CornerRadius = new Vector2(34 * scale);
+        shape.CornerRadius = new Vector2(Math.Min((float)Frost.CornerRadius.TopLeft * scale, rect.Height / 2f));
     }
     void More_Click(object sender, RoutedEventArgs e)
     {

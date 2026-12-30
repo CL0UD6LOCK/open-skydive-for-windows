@@ -97,7 +97,7 @@ public partial class MainWindow : Window
         Loaded += (_, _) =>
         {
             PackagedApps.Warm();
-            ThreadView.MaxHeight = Math.Clamp(SystemParameters.WorkArea.Height - 360, 120, 292);
+            ThreadView.MaxHeight = Math.Clamp(SystemParameters.WorkArea.Height - 360, 120, ThreadView.MaxHeight);
             if (!Ready(out _)) Settings.Visibility = Visibility.Visible;
             // A non-activating Show can finish loading after the target
             // already owns the keyboard. Do not pull focus back to our bar.
