@@ -15,7 +15,8 @@ internal static partial class Acceptance
     // Both endpoints are local fixtures. Never touch a recorder or chat client.
     static async Task WorkflowDrawingCheck(string log,CancellationToken ct)
     {
-        const string goal=WorkflowImageBindingChecks.Request, recipient="文件传输助手";
+        const string goal="打开OBS录屏，然后再画图里面画一个猪头，然后把这个图片发给微信的文件传输助手，然后关闭录屏";
+        const string recipient="文件传输助手";
         var watch=Stopwatch.StartNew();
         void Log(string s)=>File.AppendAllText(log,$"{watch.ElapsedMilliseconds}ms {s}\n");
         var model=Live();
@@ -42,8 +43,11 @@ internal static partial class Acceptance
         var preview=new Image {Height=145,HorizontalAlignment=HorizontalAlignment.Left};
         var status=new TextBlock {Height=32,HorizontalAlignment=HorizontalAlignment.Right};
         var button=new Button {Content="发送",Height=44,Width=120,HorizontalAlignment=HorizontalAlignment.Right};
-        var receiver=new Window {Title="本机附件测试",Width=600,Height=576,Background=Brushes.LightGray,FontSize=17,
-            Content=new StackPanel {Margin=new Thickness(12),Children={contact,sent,status,preview,input,button}}};
+        var busy=new Border {Width=26,Background=Brushes.LightSteelBlue};
+        var panel=new DockPanel { Children={busy,new StackPanel {Margin=new Thickness(12),Children={contact,sent,status,preview,input,button}}}};
+        var receiver=new Window {Title="本机附件测试",Width=600,Height=576,Background=Brushes.LightGray,FontSize=17,Content=panel};
+        var animation=new System.Windows.Threading.DispatcherTimer { Interval=TimeSpan.FromMilliseconds(290) };
+        animation.Tick+=(_,_)=> busy.Background=busy.Background==Brushes.LightSteelBlue ? Brushes.SlateGray : Brushes.LightSteelBlue;
         Target Test(Window w)=>new(new WindowInteropHelper(w).Handle,Environment.ProcessId,w.Title,w.Title);
         BitmapSource? expected=null;
         string? path=null;
@@ -84,7 +88,11 @@ internal static partial class Acceptance
                 events.Add("edit");
                 return editor;
             }
-            if (phase.Op is "open" or "deliver" && events is ["start","edit","image"]) return Test(receiver);
+            if (phase.Op is "open" or "deliver" && events is ["start","edit","image"])
+            {
+                animation.Start();
+                return Test(receiver);
+            }
             throw new Exception("Unexpected handoff");
         }
         try
@@ -113,6 +121,7 @@ internal static partial class Acceptance
         finally
         {
             Log(string.Join("/",events));
+            animation.Stop();
             receiver.Close();
             sampler.Close();
         }

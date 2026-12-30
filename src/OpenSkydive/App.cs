@@ -10,6 +10,8 @@ internal static class App
         var app = new Application();
         UiLang.Initialize(args.Length != 0);
 #if DEVTOOLS
+        if (args is ["--attachment-focus-live",var pid,var recipient,var sample] && int.TryParse(pid,out var chatPid))
+            return Acceptance.AttachmentFocusLive(app,chatPid,recipient,sample);
         if (args is ["--play-window-live" or "--draw-window-live"]) return Acceptance.InteractiveWindowCheck(app,args[0]);
         if (args is ["--portrait-live" or "--open-source-live" or "--find-open-live" or "--recent-live" or "--recent-saved-live" or "--recent-route"]) return Acceptance.DocumentOpenCheck(app,args[0]);
         if (args is ["--handoff-live"]) return Acceptance.VerificationHandoff(app);

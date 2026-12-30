@@ -8,7 +8,17 @@ internal interface IComposerReview
 {
     Task<ComposerCheck> ReviewComposer(Snapshot snapshot, Pt at, CancellationToken ct);
 }
-internal sealed record ComposerCheck(string Recipient, bool InBody, bool Focused, bool Empty);
+internal sealed record ComposerCheck(string Recipient, bool InBody, bool Focused, bool Empty,
+    int[]? TitleBox=null, int[]? BodyBox=null)
+{
+    internal bool StillCurrent(FrameWatch.Sample before, FrameWatch.Sample now, Pt point)
+    {
+        if (before.Differs(now,null) || before.Differs(now,new Step("point",X:point.X,Y:point.Y))) return false;
+        if (TitleBox!=null && !before.StableRegion(now,TitleBox) ||
+            BodyBox!=null && !before.StableRegion(now,BodyBox,point)) return false;
+        return TitleBox!=null && BodyBox!=null || !before.Differs(now,null,true);
+    }
+}
 
 internal sealed partial class DeepSeek : IComposerReview
 {
@@ -19,6 +29,7 @@ internal sealed partial class DeepSeek : IComposerReview
             recipient 为当前会话标题，不取联系人列表、消息内容。未知填空字符串。
             x,y 是全图千分比。inBody 仅落点位于当前会话发消息的正文编辑区时为 true，搜索、笔记、联系人、按钮均为 false。
             focused 仅该编辑区内有插入光标或明确焦点时为 true。empty 仅正文完全空白且无附件、表情、引用时为 true。有疑问填 false。
+            若能看清，请提供会话标题文字 titleBox 和完整正文编辑区 bodyBox 的边界，均为全图千分比 [左,上,右,下]，看不清时省略。
             {"recipient":"","inBody":false,"focused":false,"empty":false}
             """;
         var b = snapshot.Bounds;
@@ -55,9 +66,11 @@ internal sealed partial class Agent
         ComposerCheck check;
         try { check = await review.ReviewComposer(fresh, at, ct); }
         finally { ModelMs += Environment.TickCount64 - start; }
+        var point = new Pt((at.X-fresh.Bounds.Left)*1000/fresh.Bounds.Width,(at.Y-fresh.Bounds.Top)*1000/fresh.Bounds.Height);
         if (!request.To.Equals(check.Recipient?.Trim(), StringComparison.OrdinalIgnoreCase) ||
             !check.InBody || !check.Focused || mustBeEmpty && !check.Empty ||
-            fresh.LocalFrame.Differs(await FrameWatch.ReadLocal(target, fresh.Bounds, ct), null, strict: true))
+            Bounds(target.Handle)!=fresh.Bounds ||
+            !check.StillCurrent(fresh.LocalFrame,await FrameWatch.ReadLocal(target, fresh.Bounds, ct),point))
             throw new ComposerFocusException(UiLang.Pick("无法核实目标会话和输入区，未改动。", "Cannot verify recipient and composer. No edit made."));
     }
 

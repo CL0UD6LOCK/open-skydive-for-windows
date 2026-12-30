@@ -85,7 +85,8 @@ internal static class WorkflowAttachment
 // A constrained observation, not an arbitrary action plan. No path, keyboard
 // command or file choice is ever taken from a model or the visible window.
 internal sealed record AttachmentView(string State, string? Recipient=null, string? Name=null,
-    int? Id=null, int? X=null, int? Y=null, string? Label=null, bool Single=false, int[]? Preview=null)
+    int? Id=null, int? X=null, int? Y=null, string? Label=null, bool Single=false, int[]? Preview=null,
+    int[]? TitleBox=null, int[]? DraftBox=null)
 {
     internal bool To(string recipient) => recipient.Equals(Recipient?.Trim(), StringComparison.OrdinalIgnoreCase);
     internal bool Matches(string recipient, string name) =>
@@ -101,16 +102,45 @@ internal sealed record AttachmentView(string State, string? Recipient=null, stri
             AttachmentPreview.Matches(source, before.LocalFrame, Preview)) return this;
         return this with { Name=name };
     }
-    internal Step? Submit(Snapshot view, string recipient, string name, bool attempted)
+    internal Step? Submit(Snapshot view, string recipient, string name, bool attempted, string? missed=null)
     {
         if (attempted || State!="draft" || !Matches(recipient,name)) return null;
-        var matches = view.Items.Where(MessageReceipt.SendButton).Where(c=>Id is null or 0 || c.Id==Id).ToArray();
-        if (matches is [var button])
-            return new Step("click",button.Id,Chat:"send",Recipient:recipient) { Purpose="submit" };
-        if (view.Image==null || !DirectMessage.IsSendLabel(Label) || X is not (>=0 and <=1000) || Y is not (>=0 and <=1000))
-            return null;
+        var controls = view.Items.Where(MessageReceipt.SendButton).ToArray();
+        var button=controls.FirstOrDefault(c=>c.Id==Id && c.Id>0) ?? (controls.Length==1 ? controls[0] : null);
+        if (controls.Length>1 && button==null) return null;
+        var click=button==null ? null : new Step("click",button.Id,Chat:"send",Recipient:recipient) { Purpose="submit" };
+        if (view.Image==null || click!=null && missed!="click") return click;
+        if (view.Buttons.Where(b=>DirectMessage.IsSendLabel(b.Name)).ToArray() is [var visible])
+            return new Step("point",Text:visible.Name,Chat:"send",Recipient:recipient,
+                X:(visible.Rect.Center.X-view.Bounds.Left)*1000/view.Bounds.Width,
+                Y:(visible.Rect.Center.Y-view.Bounds.Top)*1000/view.Bounds.Height)
+                { Purpose="submit", Button=visible };
+        if (!DirectMessage.IsSendLabel(Label) || X is not (>=0 and <=1000) || Y is not (>=0 and <=1000))
+            return click;
         return new Step("point",Text:Label!,X:X.Value,Y:Y.Value,Chat:"send",Recipient:recipient)
             { Purpose="submit", Label=Label };
+    }
+
+    // Only relax whole-window equality when both the recipient and the
+    // attachment have independent, still-current evidence. A live selection
+    // is checked via UIA by the caller. Other boxes come from this very frame.
+    internal bool DraftCurrent(Snapshot view, FrameWatch.Sample now, bool selectionVerified)
+    {
+        if (view.LocalFrame is not { } before || before.Differs(now,null)) return false;
+        // A tiny edit to a name can be below the whole-window noise floor.
+        // Examine every supplied anchor before considering a quiet fallback.
+        if (TitleBox!=null && !before.StableRegion(now,TitleBox)) return false;
+        if (DraftBox!=null && !before.StableRegion(now,DraftBox)) return false;
+        if (Preview!=null && !before.StableRegion(now,Preview)) return false;
+        if (!before.Differs(now,null,true)) return true;
+        if (!selectionVerified && TitleBox==null) return false;
+        if (DraftBox!=null || Preview!=null) return true;
+        if (string.IsNullOrWhiteSpace(Name)) return false;
+        var named=view.Items.Where(c=>!c.Editable && c.Name.EndsWith(Name,StringComparison.OrdinalIgnoreCase)).ToArray();
+        if (named is not [var file]) return false;
+        var b=view.Bounds;
+        return before.StableRegion(now,[(file.Rect.Left-b.Left)*1000/b.Width,(file.Rect.Top-b.Top)*1000/b.Height,
+            (file.Rect.Right-b.Left)*1000/b.Width,(file.Rect.Bottom-b.Top)*1000/b.Height]);
     }
 }
 
@@ -131,27 +161,31 @@ internal sealed partial class DeepSeek : IAttachmentReview
             在目标会话且发消息正文框完全空白、无引用或附件时用 composer，给出正文框 id 或中心坐标。已有草稿用 blocked。不要点击发送。
             pasted=true 后只观察是否出现本次新增的一个文件附件。不能把路径文本当附件，不能误用旧消息。single 只有实际新增单个文件且没有其他内容时为 true。
             新附件在草稿区或确认框时用 draft，提供可见发送按钮编号或按钮原文与中心坐标。提交过后不得再提交。
+            draft 状态下尽量返回收件人标题文字 titleBox 及完整附件草稿区 draftBox 的全图千分比边界 [左,上,右,下]，不包括发送按钮。看不清则省略。反馈 feedback 只用于重新定位，不据此推测收件人或内容。
             只有画面出现本次新增的己方文件消息、没有失败或待发送标志才用 outgoing。输入框变空、弹窗消失均不足以证明发送。无法确认或加载中用 wait。
             imageFile=true 时，可能只显示图片缩略图。仅在能确定为本次新增的唯一图片草稿或己方消息时，按同样规则填 draft 或 outgoing。无文件名则 name=null，增加 "preview":[左,上,右,下]，填整张缩略图边界的全图千分比，不含外框、头像或其他内容。不能猜测文件名。发送按钮仍用单独的 x,y。
             """;
         var imageFile=FileFinder.MatchesKind(name,"image");
-        var data=JsonSerializer.Serialize(new { to, name=imageFile ? null : name, imageFile, pasted=before!=null, submitted,
+        var data=JsonSerializer.Serialize(new { to, name=imageFile ? null : name, imageFile, pasted=before!=null, submitted, feedback=view.ReviewHint,
             changed=MessageEvidence.Changes(before?.LocalFrame,view.LocalFrame),
             before=before?.Items.Select(c=>c.Describe(before.Bounds)),
             current=view.Items.Select(c=>c.Describe(view.Bounds)) },Json);
         object input=view.Image==null ? data : new object[] { new {type="text",text=data},
             new {type="image_url",image_url=new {url="data:image/jpeg;base64,"+view.Image}} };
-        return (await Request<AttachmentView>(prompt,input,ct)).Value;
+        return (await Request<AttachmentView>(prompt,input,ct,AdaptiveReasoning.Step(view))).Value;
     }
 }
 
 internal sealed partial class Agent
 {
+#if DEVTOOLS
+    internal bool AttachmentFocusOnly { get; init; }
+#endif
     internal async Task<string> SendAttachment(Target target,WorkflowOutput file,string recipient,
         PointerWindow pointer,CancellationToken ct)
     {
         static InvalidOperationException Unverified() => new(UiLang.Pick(
-            "尚未核实目标会话或唯一附件，未重复操作。","The conversation or attachment could not be verified. No retry."));
+            "未能确认目标会话或唯一附件，已停止。","Could not verify the conversation or attachment. Stopped."));
         if (!file.ProducerVerified || string.IsNullOrWhiteSpace(recipient) || planner is not IAttachmentReview reviewer ||
             TabCloseRequest.BrowserWindow(target)) throw Unverified();
         file.Verify();
@@ -163,18 +197,50 @@ internal sealed partial class Agent
         bool submitted=false, searched=false;
         var initial=target;
         DeliveryVerified=false;
-
-        async Task Click(Snapshot view,Step step,bool send=false)
+        string? feedback=null, missed=null;
+        int refreshes=0;
+        void Relocate()
         {
-            if (step.Op=="point" && send) step=await LabelAim.Resolve(view,step,ct);
-            if (view.LocalFrame is { } frame && frame.Differs(await FrameWatch.ReadLocal(target,view.Bounds,ct),null,true))
-                throw new TargetUnavailableException("画面已变化，尚未点击。");
-            if (send)
+            refreshes++;
+            feedback=baseline==null ? "界面或焦点变化。核对当前会话与目标控件。正文区使用本轮有效编号或内部坐标，不沿用原坐标。" :
+                "已经粘贴，尚未提交。重新核对收件人、唯一附件与发送按钮位置，给出可见按钮的原文、中心坐标和可用的编号。";
+            status(UiLang.Pick("界面有变化，正在重新定位…","View changed. Locating the target again…"));
+        }
+
+        async Task<bool> TryClick(Snapshot view,Step step,AttachmentView? draft=null)
+        {
+            int count=Count, writes=writesStarted;
+            // Buttons can move while the pointer is travelling. Check the
+            // selection and the draft in the dispatch gate, after movement.
+            void VerifyDraft()
             {
+                if (Bounds(target.Handle)!=view.Bounds) throw new MovedPointException();
+                var selected=MessageEvidence.Selected(view,request);
+                if (selected!=null && !MessageEvidence.StillSelected(selected,request)) throw Unverified();
+                if (view.LocalFrame!=null && !draft!.DraftCurrent(view,FrameWatch.ReadNow(target,view.Bounds,ct),selected!=null))
+                    throw new TargetUnavailableException("附件区域有变化，正在重新核对。");
                 file.Verify();
-                submitted=true;
             }
-            try { await Dispatch(target,send?"发送附件":recipient,null,view,step,[],pointer,null,ct); }
+            try
+            {
+                if (draft!=null && step.Op=="point") step=await LabelAim.Resolve(view,step,ct);
+                if (draft==null && step.Op=="point" && view.LocalFrame is { } frame &&
+                    (Bounds(target.Handle)!=view.Bounds || frame.Differs(await FrameWatch.ReadLocal(target,view.Bounds,ct),null)))
+                    throw new MovedPointException();
+                // Navigation uses Dispatch's live control or hit-region check.
+                await Dispatch(target,draft!=null?"发送附件":recipient,null,view,step,[],pointer,null,ct,
+                    validateClick:draft==null ? null : VerifyDraft);
+                feedback=null;
+                missed=null;
+                return true;
+            }
+            catch (Exception e) when (e is TargetUnavailableException or System.Windows.Automation.ElementNotAvailableException &&
+                Count==count && Progress.Length==0 && writesStarted==writes && !ct.IsCancellationRequested)
+            {
+                if (draft!=null) missed=step.Op;
+                Relocate();
+                return false;
+            }
             finally { Reveal?.Invoke(); }
         }
 
@@ -187,9 +253,14 @@ internal sealed partial class Agent
             }
         }
 
-        for (int round=0;round<10;round++)
+        // Each irreversible transition gets a fresh observation budget. A
+        // late click must still leave time for a receipt. No path after paste
+        // leads back to navigation, and submission switches to read-only.
+        int remaining=10;
+        for (int round=0;remaining>0;round++)
         {
-            if (round>0) await Task.Delay(160,ct);
+            remaining--;
+            if (round>0) await Task.Delay(submitted ? Math.Min(650,180+(5-remaining)*100) : 160,ct);
             target.Guard(ct);
             popups.CheckParents(target);
             var view=await Observe(target,null,false,null,false,ct);
@@ -210,6 +281,7 @@ internal sealed partial class Agent
             {
                 if (autoVision) view=await WithImage(target,null,view,false,ct,detail:true);
                 if (view.Loading) continue;
+                view=view with { ReviewHint=feedback, ReasoningRetries=refreshes };
                 var start=Environment.TickCount64;
                 ModelCalls++;
                 try { check=await reviewer.InspectAttachment(recipient,name,baseline,view,submitted,ct); }
@@ -217,7 +289,7 @@ internal sealed partial class Agent
                 finally { ModelMs+=Environment.TickCount64-start; }
             }
             target.Guard(ct);
-            if (check.State=="blocked") throw Unverified();
+            if (check.State=="blocked" && baseline==null) throw Unverified();
             if (baseline!=null)
             {
                 if (MessageEvidence.ConflictingRecipient(view,request)) throw Unverified();
@@ -230,14 +302,21 @@ internal sealed partial class Agent
                     Progress="";
                     return UiLang.Pick($"已核实向「{recipient}」发出的文件 {name}。",$"Verified outgoing file {name} in {recipient}.");
                 }
-                var send=check.Submit(view,recipient,name,submitted);
-                if (send==null) continue;
-                if (selected!=null && !await Read(()=>MessageEvidence.StillSelected(selected,request),ct)) throw Unverified();
+                if (submitted) continue;
+                var send=check.Submit(view,recipient,name,submitted,missed);
+                if (send==null)
+                {
+                    feedback="只核实本次粘贴的附件和会话，若为草稿请给出发送按钮及缩略图边界。不要重复粘贴。";
+                    continue;
+                }
                 Switching=true;
                 try
                 {
                     popups.BeforeClick(target);
-                    await Click(view,send,true);
+                    if (!await TryClick(view,send,check)) continue;
+                    submitted=true;
+                    remaining=5;
+                    feedback="已派发一次发送，只核对新增的己方消息。";
                     await Follow();
                 }
                 finally { Switching=false; }
@@ -246,8 +325,10 @@ internal sealed partial class Agent
 
             if (check.State=="search" && !searched && view.Items.FirstOrDefault(c=>c.Id==check.Id) is {Editable:true,SearchField:true} search)
             {
-                searched=true;
-                await Click(view,new("type",search.Id,recipient));
+#if DEVTOOLS
+                if (AttachmentFocusOnly) throw new InvalidOperationException("Focus test requires a visible contact.");
+#endif
+                searched=await TryClick(view,new("type",search.Id,recipient));
                 continue;
             }
             if (!check.To(recipient)) continue;
@@ -255,10 +336,15 @@ internal sealed partial class Agent
             {
                 var rows=view.Items.Where(c=>c.Role is "ListItem" or "DataItem" or "TabItem" &&
                     recipient.Equals(c.Name,StringComparison.OrdinalIgnoreCase)).ToArray();
-                if (rows is [var row]) await Click(view,new("click",row.Id));
+                if (rows is [var row]) await TryClick(view,new("click",row.Id));
                 else if (rows.Length==0 && view.Image!=null && check.X is >=0 and <=1000 && check.Y is >=0 and <=1000)
-                    await Click(view,new("point",Text:recipient,X:check.X.Value,Y:check.Y.Value));
-                else throw Unverified();
+                    await TryClick(view,new("point",Text:recipient,X:check.X.Value,Y:check.Y.Value));
+                else if (rows.Length>1) throw Unverified();
+                else
+                {
+                    Relocate();
+                    feedback="请提供当前画面中唯一匹配联系人行的中心 x,y，使用全图千分比。";
+                }
                 continue;
             }
             if (check.State!="composer" || MessageEvidence.ConflictingRecipient(view,request)) continue;
@@ -266,20 +352,50 @@ internal sealed partial class Agent
             if (editor!=null)
             {
                 if (check.Id is >0 && check.Id!=editor.Id || !MessageEvidence.NamedComposer(editor) && view.Image==null)
-                    throw Unverified();
+                {
+                    Relocate();
+                    continue;
+                }
                 at=editor.Rect.Center;
-                if (!editor.Focused) await Click(view,new("click",editor.Id));
+                if (!editor.Focused && !await TryClick(view,new("click",editor.Id))) continue;
             }
             else if (view.Image!=null && check.X is >=0 and <=1000 && check.Y is >=0 and <=1000)
             {
                 var point=new Step("point",Text:"正文",X:check.X.Value,Y:check.Y.Value,Chat:"compose"){Purpose="body"};
                 at=WindowImage.PointFor(view.Bounds,point);
-                await Click(view,point);
+                if (!await TryClick(view,point)) continue;
             }
-            else throw Unverified();
+            else
+            {
+                Relocate();
+                continue;
+            }
             await Task.Delay(95,ct);
-            var focus=await Read(()=>Desktop.CheckKeyboard(target,editor,ct),ct);
-            if (!local) await ConfirmComposer(target,null,request,view,at,true,ct);
+            System.Windows.Automation.AutomationElement focus;
+            try
+            {
+                focus=await Read(()=>Desktop.CheckKeyboard(target,editor,ct),ct);
+                if (!local) await ConfirmComposer(target,null,request,view,at,true,ct);
+            }
+            catch (Exception e) when (e is ComposerFocusException or FocusPendingException or
+                System.Windows.Automation.ElementNotAvailableException or JsonException)
+            {
+                Relocate();
+                continue;
+            }
+            Task VerifyFocus() => Read(()=>
+            {
+                if (selected!=null && !MessageEvidence.StillSelected(selected,request) ||
+                    editor!=null && (DraftText(editor) is { } text ? text.Length>0 : !photo)) throw Unverified();
+                return Desktop.CheckKeyboard(target,editor,ct,focus);
+            },ct);
+#if DEVTOOLS
+            if (AttachmentFocusOnly)
+            {
+                await VerifyFocus();
+                return "focus-only";
+            }
+#endif
             var owner=new WindowInteropHelper(pointer).EnsureHandle();
             Switching=true;
             try
@@ -287,18 +403,16 @@ internal sealed partial class Agent
                 file.Verify();
                 await using (var clip=await TemporaryClipboard.Attachment(owner,file.Path,ct))
                 {
-                    await Read(()=>
-                    {
-                        if (selected!=null && !MessageEvidence.StillSelected(selected,request) ||
-                            editor!=null && (DraftText(editor) is { } text ? text.Length>0 : !photo)) throw Unverified();
-                        return Desktop.CheckKeyboard(target,editor,ct,focus);
-                    },ct);
+                    await VerifyFocus();
                     HoverInput.CheckTakeover();
                     popups.BeforeClick(target);
                     file.Verify();
                     clip.Check();
                     target.Guard(ct);
                     baseline=view;
+                    remaining=7;
+                    feedback=null;
+                    refreshes=0;
                     Progress=UiLang.Pick("已尝试粘贴一个文件，未重复粘贴。","Attempted a single file paste.");
                     PasteShortcut();
                     Count++;
@@ -310,6 +424,10 @@ internal sealed partial class Agent
             }
             finally { Switching=false; }
         }
+        if (submitted) throw new InvalidOperationException(UiLang.Pick("已提交一次，尚未核实送达，未重发。",
+            "Submitted once. Delivery not verified. No resend."));
+        if (baseline!=null) throw new InvalidOperationException(UiLang.Pick("已粘贴附件，未能核实发送条件，未再次粘贴。",
+            "Attachment pasted once. Could not verify the draft and recipient."));
         throw Unverified();
     }
 }

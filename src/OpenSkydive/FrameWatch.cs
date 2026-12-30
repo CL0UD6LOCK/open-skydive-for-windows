@@ -50,11 +50,32 @@ internal static class FrameWatch
             }
             return delta > count * (strict ? point == null ? .0015 : .05 : point == null ? .16 : .12);
         }
+
+        // Boxes use the same 0..1000 coordinates as visual actions. An
+        // invalid/tiny region is missing evidence, never an unchanged patch.
+        internal bool StableRegion(Sample other, int[]? box, Native.Pt? inside = null)
+        {
+            if (Width != other.Width || Height != other.Height ||
+                box is not [int l,int t,int r,int b] || l<0 || t<0 || r>1000 || b>1000 ||
+                r<=l || b<=t || inside is { } p && (p.X<l || p.X>r || p.Y<t || p.Y>b)) return false;
+            int left=l*Width/1000, top=t*Height/1000, right=(r*Width+999)/1000, bottom=(b*Height+999)/1000;
+            if (right-left<5 || bottom-top<3) return false;
+            // Cap the allowance so a large blank editor can't hide a newly
+            // inserted word. Tolerate the blink of a narrow insertion caret.
+            int remaining=Math.Clamp((right-left)*(bottom-top)/500, 2, 8);
+            for (int y=top;y<bottom;y++)
+            for (int i=(y*Width+left)*3;i<(y*Width+right)*3;i+=3)
+                if (Math.Abs(Pixels[i]-other.Pixels[i])+Math.Abs(Pixels[i+1]-other.Pixels[i+1])+
+                    Math.Abs(Pixels[i+2]-other.Pixels[i+2])>98 && --remaining<0) return false;
+            return true;
+        }
     }
     static Sample Reference(Snapshot view) => view.LocalFrame ??
         throw new InvalidOperationException("缺少本机画面，未执行坐标操作。");
+    internal static Sample ReadNow(Target t, Native.Box bounds, CancellationToken ct) =>
+        Sample.From(WindowImage.Frame(t, bounds, Size, ct));
     internal static Task<Sample> ReadLocal(Target t, Native.Box bounds, CancellationToken ct) =>
-        Task.Run(() => Sample.From(WindowImage.Frame(t, bounds, Size, ct)), ct)
+        Task.Run(() => ReadNow(t, bounds, ct), ct)
             .WaitAsync(TimeSpan.FromSeconds(3), ct);
 
     // Desktop surfaces and pages often repaint without changing the control

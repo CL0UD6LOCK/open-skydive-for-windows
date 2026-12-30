@@ -4,11 +4,41 @@ using System.Windows;
 using System.Windows.Controls;
 using System.Windows.Input;
 using System.Windows.Interop;
+using System.Windows.Media;
 
 namespace OpenSkydive;
 
 internal static partial class Acceptance
 {
+    // Explicit, opt-in check against a visible client. No text entry,
+    // clipboard access or submit. Do not log names, chats or screenshots.
+    internal static int AttachmentFocusLive(Application app,int pid,string recipient,string sample)
+    {
+        app.ShutdownMode=ShutdownMode.OnExplicitShutdown;
+        app.Startup+=async (_,_)=>{
+            const string log="attachment-focus-live.txt";
+            using var timer=new CancellationTokenSource(TimeSpan.FromSeconds(80));
+            var pointer=new PointerWindow();
+            int exit=1;
+            try
+            {
+                var target=Native.Windows().Single(w=>w.Pid==pid);
+                await target.Activate(timer.Token);
+                pointer.Begin(target);
+                var agent=new Agent(Live(),s=>{
+                    if (s.Contains("正在重新定位")) File.AppendAllText(log,"refresh\n");
+                },true) { AttachmentFocusOnly=true };
+                var result=await agent.SendAttachment(target,WorkflowOutput.TestFile(sample,kind:"image"),recipient,pointer,timer.Token);
+                if (result!="focus-only" || agent.DeliveryVerified) throw new Exception("Unexpected result");
+                File.AppendAllText(log,$"PASS focus-only actions={agent.Count} calls={agent.ModelCalls} frames={agent.VisualRounds}\n");
+                exit=0;
+            }
+            catch (Exception ex) { File.AppendAllText(log,ex.GetType().Name+" "+ex.Message+"\n"+ex.StackTrace); }
+            finally { pointer.Close();app.Shutdown(exit); }
+        };
+        return app.Run();
+    }
+
     internal static void AttachmentChecks()
     {
         CheckInlineAttachment();
@@ -78,23 +108,48 @@ internal static partial class Acceptance
             Verified(draft with {Preview=[0,0,1001,995]},before,now) ||
             Verified(draft with {State="outgoing"},before,now,true))
             throw new Exception("Inline image attachment evidence mismatch");
+
+        // Same contact and draft, busy sidebar. Moving the title or replacing
+        // the attachment must invalidate the decision even on a quiet screen.
+        int[] title=[220,20,500,105];
+        var anchored=draft with { TitleBox=title,DraftBox=[470,470,920,830] };
+        var composer=new ComposerCheck(recipient,true,true,true,title,anchored.DraftBox);
+        var point=new Native.Pt(620,670);
+        FrameWatch.Sample WithChange(int x,int y,int width=12,int height=10)
+        {
+            var changed=now.LocalFrame! with { Pixels=[..now.LocalFrame.Pixels] };
+            for (int j=y;j<y+height;j++) changed.Pixels.AsSpan((j*changed.Width+x)*3,width*3).Clear();
+            return changed;
+        }
+        var sidebar=WithChange(10,10);
+        var renamed=WithChange(53,6,5,4);
+        var replaced=WithChange(118,90);
+        if (now.LocalFrame!.Differs(renamed,null,true) || anchored.DraftCurrent(now,renamed,true) ||
+            !anchored.DraftCurrent(now,sidebar,false) || anchored.DraftCurrent(now,renamed,false) ||
+            anchored.DraftCurrent(now,replaced,true) || draft.DraftCurrent(now,sidebar,false) ||
+            !composer.StillCurrent(now.LocalFrame!,sidebar,point) || composer.StillCurrent(now.LocalFrame!,renamed,point) ||
+            composer.StillCurrent(now.LocalFrame!,replaced,point) ||
+            composer.StillCurrent(now.LocalFrame!,sidebar,new(5,5)))
+            throw new Exception("Changed recipient, changed content or peripheral repaint misclassified");
     }
 
-    sealed class AttachmentFixture : IPlanner, IAttachmentReview
+    sealed class AttachmentFixture(Func<Snapshot,Task> onDraft, Action onPending) : IPlanner, IAttachmentReview
     {
         public Task<Plan> Next(string goal, Target target, Snapshot snapshot, List<string> history, CancellationToken ct) =>
             throw new Exception("An attachment cannot fall through to a free-form text plan");
-        public Task<AttachmentView> InspectAttachment(string to,string name,Snapshot? before,Snapshot view,bool submitted,CancellationToken ct)
+        public async Task<AttachmentView> InspectAttachment(string to,string name,Snapshot? before,Snapshot view,bool submitted,CancellationToken ct)
         {
             var row = view.Items.FirstOrDefault(i=>i.Name.EndsWith(name,StringComparison.Ordinal));
             var state = row?.Name=="Draft: "+name ? "draft" : row?.Name=="Sent: "+name ? "outgoing" : "wait";
-            return Task.FromResult(new AttachmentView(state,to,name,Single:true));
+            if (state=="draft" && !submitted) await onDraft(view);
+            if (state=="draft" && submitted) onPending();
+            return new AttachmentView(state,to,name,Single:true);
         }
     }
 
     // A local-only test window consumes a real CF_HDROP with Ctrl+V.
     // No messaging client, network connection or real file is involved.
-    internal static async Task AttachmentWindowCheck(CancellationToken ct)
+    internal static async Task AttachmentWindowCheck(CancellationToken ct,bool repaint=false,bool reflow=false)
     {
         var name=Guid.NewGuid().ToString("N")+".mp4";
         var path=Path.Combine(Path.GetTempPath(),name);
@@ -103,9 +158,10 @@ internal static partial class Acceptance
         System.Windows.Automation.AutomationProperties.SetName(editor,"Message input");
         var submit=new Button { Content="Send", Height=42 };
         var row=new Button { Height=32 };
+        var activity=new Border { Height=20,Width=90,HorizontalAlignment=HorizontalAlignment.Left,Background=Brushes.White };
         var window=new Window { Title="Local test",Width=465,Height=300,
-            Content=new StackPanel { Children={list,editor,row,submit} } };
-        int pastes=0, sends=0;
+            Content=new StackPanel { Children={activity,list,editor,row,submit} } };
+        int pastes=0, sends=0, moves=0, pending=0, reviews=0;
         editor.PreviewKeyDown+=(_,e)=>
         {
             if (e.Key!=Key.V || Keyboard.Modifiers!=ModifierKeys.Control) return;
@@ -117,7 +173,11 @@ internal static partial class Acceptance
                 pastes++;
             }
         };
-        submit.Click+=(_,_)=> { sends++; row.Content="Sent: "+name; };
+        submit.Click+=(_,_)=> { sends++; if (!reflow) row.Content="Sent: "+name; };
+        void Pending()
+        {
+            if (reflow && ++pending==3) row.Content="Sent: "+name;
+        }
         var pointer=new PointerWindow();
         File.WriteAllBytes(path,[1,2,3,4]);
         try
@@ -126,9 +186,42 @@ internal static partial class Acceptance
             var t=new Target(new WindowInteropHelper(window).Handle,Environment.ProcessId,window.Title,window.Title);
             await FocusTest(t,ct);
             pointer.Begin(t);
-            var worker=new Agent(new AttachmentFixture(),_=>{});
+            // The sidebar changes while the planner is inspecting the draft.
+            // Require a real frame change that would trip the whole-window guard.
+            bool repainted=false;
+            async Task OnDraft(Snapshot view)
+            {
+                reviews++;
+                if (reflow && moves<3)
+                {
+                    // A reflow in the draft area also moves the send button.
+                    // Require three separate preflight misses before stability.
+                    row.Height=++moves%2==1 ? 64 : 32;
+                    row.Background=moves%2==1 ? Brushes.Pink : Brushes.LightBlue;
+                    await Task.Delay(90,ct);
+                    return;
+                }
+                if (!repaint || repainted) return;
+                var frame=view.LocalFrame ?? throw new Exception("Missing attachment review frame");
+                var center=view.Items.Single(MessageReceipt.SendButton).Rect.Center;
+                var point=new Step("point",X:(center.X-view.Bounds.Left)*1000/view.Bounds.Width,
+                    Y:(center.Y-view.Bounds.Top)*1000/view.Bounds.Height);
+                activity.Background=Brushes.Navy;
+                for (int i=0;i<10;i++)
+                {
+                    await Task.Delay(35,ct);
+                    var fresh=await FrameWatch.ReadLocal(t,view.Bounds,ct);
+                    if (!frame.Differs(fresh,null,true) || frame.Differs(fresh,point,true)) continue;
+                    repainted=true;
+                    return;
+                }
+                throw new Exception("Expected a repaint away from the send button");
+            }
+            var worker=new Agent(new AttachmentFixture(OnDraft,Pending),_=>{},autoVision:repaint||reflow);
             await worker.SendAttachment(t,WorkflowOutput.TestFile(path),"Studio",pointer,ct);
-            if (pastes!=1 || sends!=1 || !worker.DeliveryVerified) throw new Exception("Unexpected attachment dispatch count");
+            if (pastes!=1 || sends!=1 || !worker.DeliveryVerified || repaint!=repainted ||
+                reflow && (moves!=3 || reviews<4 || pending!=3) || repaint && reviews!=1)
+                throw new Exception($"Unexpected dispatch: pastes={pastes} sends={sends} moved={moves} reviewed={reviews} pending={pending}");
         }
         finally { pointer.Close(); window.Close(); File.Delete(path); }
     }

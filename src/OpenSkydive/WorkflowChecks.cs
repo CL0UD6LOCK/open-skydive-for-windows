@@ -143,6 +143,10 @@ internal static partial class Acceptance
                     File.AppendAllText(log,"checkpoint rejects changed files and uncertain dispatches\n");
                     await AttachmentWindowCheck(ct);
                     File.AppendAllText(log,"one-shot file drop passed\n");
+                    await AttachmentWindowCheck(ct,repaint:true);
+                    File.AppendAllText(log,"one-shot file drop after unrelated repaint passed\n");
+                    await AttachmentWindowCheck(ct,reflow:true);
+                    File.AppendAllText(log,"three layout changes, one paste, one submit, three pending receipts passed\n");
                     await CheckPairedControls(ct);
                     File.AppendAllText(log,"binding, rerender and one-shot pair passed\n");
                     await TestHandoff(false, ct);

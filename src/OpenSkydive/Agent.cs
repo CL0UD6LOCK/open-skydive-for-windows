@@ -398,7 +398,8 @@ internal sealed partial class Agent(IPlanner planner, Action<string> status, boo
         return result;
     }
     async Task<string?> Dispatch(Target target, string goal, Browser? browser, Snapshot view, Step action, List<string> history,
-        PointerWindow pointer, PointAttempts? attempts, CancellationToken ct, PointerProgram? program = null)
+        PointerWindow pointer, PointAttempts? attempts, CancellationToken ct, PointerProgram? program = null,
+        Action? validateClick = null)
     {
         HoverInput.CheckTakeover();
         var fromHover = lastHover == (target.Handle, target.Pid, view.Location);
@@ -551,6 +552,7 @@ internal sealed partial class Agent(IPlanner planner, Action<string> status, boo
             {
                 if (FrameWatch.Changed(target, view, s, ct, settle: TurnBased && program==null, program:program))
                     throw new TargetUnavailableException("落点附近画面已变化，未执行点击。");
+                validateClick?.Invoke();
                 s.Button?.Recheck();
                 if (editor != null && editor.Role == "Edit")
                 {
@@ -603,7 +605,8 @@ internal sealed partial class Agent(IPlanner planner, Action<string> status, boo
             // A visual click can focus an editor with unreliable hit testing.
             if (hasFocus) await Read(() => { browser?.Check(target, view, control); return Desktop.CheckKeyboard(target, control, ct); }, ct);
             else await pointer.Click(target, control, ct, point, Attempted,
-                () => browser?.Check(target, view, control), () => status(UiLang.Pick("控件移动了，正在重新定位…", "Relocating a control…")));
+                () => { browser?.Check(target, view, control); validateClick?.Invoke(); },
+                () => status(UiLang.Pick("控件移动了，正在重新定位…", "Relocating a control…")));
             if (s.Op == "type" && s.Chat == "compose")
             {
                 if (DirectMessage.Parse(goal) is not { Kind: "text" } request || !request.Matches(s) || control.SearchField || search)
