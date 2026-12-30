@@ -41,7 +41,7 @@ internal static class AppCatalog
     // host. Rebind only to a unique, explicitly requested application.
     internal static Decision BindHost(string goal, IReadOnlyList<AppOption>? options, Decision decision)
     {
-        if (!decision.InApp || decision.Mode != "operate" || options is not { Count: > 0 } ||
+        if (decision.Inferred || !decision.InApp || decision.Mode != "operate" || options is not { Count: > 0 } ||
             decision.App is "current" or "last") return decision;
         var named = options.Select((app, index) => (app, id: index + 1))
             .Where(x => !x.app.Library && Mentions(goal, x.app.Name) &&
@@ -59,13 +59,17 @@ internal static class AppCatalog
     {
         var selected = Select(options, decision);
         if (selected != null || decision.Candidate != 0 || decision.App is "current" or "last") return selected;
-        var names = ProductNames(goal, decision);
+        return await RegisteredOption(ProductNames(goal, decision), ct, desktopOnly: true);
+    }
+
+    internal static async Task<AppOption?> RegisteredOption(string[] names, CancellationToken ct, bool desktopOnly)
+    {
         if (names.Length == 0) return null;
         // The planner often expands the user's short Start label into a
         // formal product name. Bind both to validated local launch entries.
         var primary = new HashSet<string>(StringComparer.OrdinalIgnoreCase) { Compact(names[0]) };
         var aliases = names.Skip(1).Select(Compact).ToHashSet(StringComparer.OrdinalIgnoreCase);
-        if (await PackagedApps.Find(primary, ct, desktopOnly: true, fallback: aliases) is { } local) return local;
+        if (await PackagedApps.Find(primary, ct, desktopOnly: desktopOnly, fallback: aliases) is { } local) return local;
         ct.ThrowIfCancellationRequested();
         var registered = names.Select(WorkspaceApps.Registered).OfType<string>()
             .Distinct(StringComparer.OrdinalIgnoreCase).Take(2).ToArray();

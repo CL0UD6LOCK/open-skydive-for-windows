@@ -21,6 +21,19 @@ internal static class FrameWatch
             src.CopyPixels(data, src.PixelWidth * 3, 0);
             return new(src.PixelWidth,src.PixelHeight,data);
         }
+        // Ordinary interaction can change only a small mark between two
+        // coarse motion samples. Scan every pixel of the existing thumbnail
+        // locally, preserving colour while ignoring low-bit capture noise.
+        internal int ContentKey()
+        {
+            var hash = new HashCode();
+            hash.Add(Width);
+            hash.Add(Height);
+            for (int i = 0; i < Pixels.Length; i += 3)
+                hash.Add((Pixels[i] >> 4) | (Pixels[i+1] & 240) | ((Pixels[i+2] & 240) << 4));
+            return hash.ToHashCode();
+        }
+
         public bool Differs(Sample other, Step? point, bool strict = false)
         {
             if (Width != other.Width || Height != other.Height) return true;

@@ -55,7 +55,7 @@ The tab demo uses a local page. Excel uses desktop automation.
 
 1. Check the unsigned MSI’s SHA-256 against the [release notes](https://github.com/CL0UD6LOCK/open-skydive-for-windows/releases/latest). Install and launch from Start.
 2. In **… → ⚙**, [connect a model](#connect-a-model). Set menus, replies and speech under **Language → English / 简体中文**.
-3. Try “Open Notepad and write a three-item packing list.”
+3. Try “Start a plain text draft with a three-item packing list.” Then say “Add a fourth item.” You can name an app, refer to the current page or let OpenSkydive pick a local tool.
 
 | Shortcut | Action |
 | --- | --- |
@@ -83,7 +83,7 @@ Dictation requires a matching Windows speech pack and microphone access.
 
 ## Privacy and control
 
-**Automatic vision is on by default.** Your provider may receive target-window images, instructions, recent chat, enabled memories and control labels. Turn off **Use screenshots when controls are insufficient** for text-only models. Control metadata still goes to the provider.
+**Automatic vision is on by default.** Your provider may receive target-window images, instructions, recent chat, enabled memories and control labels. To resolve requests like “scroll down here”, it can also receive the current and previous target process names. Turn off **Use screenshots when controls are insufficient** for text-only models. Control metadata still goes to the provider.
 
 Foreground actions can send messages or edit files without another prompt. Some games need **Use primary mouse for drags and canvas marks**.
 

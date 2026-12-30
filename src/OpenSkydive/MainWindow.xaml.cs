@@ -334,7 +334,9 @@ public partial class MainWindow : Window
             Api = api,
             Preferences = command == null ? memory.Context : [],
             PriorFile = priorFile,
-            RecentTarget = previous != null && Native.Pid(previous.Handle)==previous.Pid ? previous.Process : null
+            ForegroundTarget = foregroundAnchor.Match(Native.Windows())?.Process ?? ShellDesktop.Identity(foregroundAnchor),
+            RecentTarget = previous != null && Native.Pid(previous.Handle)==previous.Pid
+                ? previous.Shell != null ? "desktop" : previous.Process : null
         };
         var target = selected;
         AppOption? opened = null;
@@ -342,7 +344,9 @@ public partial class MainWindow : Window
         bool vision = AutoVision.IsChecked == true && command == null;
         async Task<Target> Switch(Step change, CancellationToken ct)
         {
-            var decision = new Decision("operate", change.Text, Mention: change.Mention, Aliases: change.Aliases);
+            var decision = new Decision("operate", change.Text, Mention: change.Mention, Aliases: change.Aliases)
+                { Inferred = change.Inferred };
+            if (decision.Inferred) return await ResolveInferred(decision, goal, ct);
             if (AppCatalog.ProductNames(goal, decision).Length > 0)
                 return await Resolve(change.Text, goal, ct, decision);
             return await Resolve(WorkspaceApps.Requested(change.Text, goal), goal, ct);
@@ -572,6 +576,10 @@ public partial class MainWindow : Window
                 {
                     target = draft.Window;
                 }
+                else if (ShellDesktop.Bind(decision, foregroundAnchor, previous) is { } desktop)
+                {
+                    target = desktop;
+                }
                 else if (decision.Mode == "workflow")
                 {
                     phaseOptions = options;
@@ -615,6 +623,8 @@ public partial class MainWindow : Window
                         // Window management must never launch a fresh instance.
                         target = await Resolve(decision.App, goal, cts.Token, decision, existingOnly: true);
                     }
+                    else if (decision.Inferred && decision.App is not ("current" or "last" or "desktop") && agent.Document == null)
+                        target = await ResolveInferred(decision, goal, cts.Token);
                     else
                     {
                         opened = decision.EditImage || decision.FindFile!=null

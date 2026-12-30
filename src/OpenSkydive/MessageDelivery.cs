@@ -462,7 +462,6 @@ internal sealed partial class Agent
                     break;
                 }
                 if (browser != null) await Read(() => { browser.Check(target, current, null); return true; }, ct);
-                budget.Reserve(Count, 1, null);
                 if (send.Op == "key")
                 {
                     var editor = composedEditor ?? MessageEvidence.Editor(current);

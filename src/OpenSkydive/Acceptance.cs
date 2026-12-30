@@ -103,7 +103,7 @@ internal static partial class Acceptance
     internal static int Run(Application app, string mode)
     {
         using var child = mode is "--preview" or "--excel-test" or "--notepad-test" or "--edge-test" or "--calc-test" or "--calc-live" or "--math-test" or "--document-test" or "--document-live" or "--image-live" or "--image-cold" or "--close-live" or "--create-close-live" or "--multiline-test" or "--reflow-test" or "--web-test" or "--chrome-test" or "--site-check" or "--edge-site-check" ? null :
-            mode is "--motion-test" or "--memory-test" or "--memory-live" or "--reaction-live" or "--turn-test" ? null :
+            mode is "--motion-test" or "--memory-test" or "--memory-live" or "--reaction-live" or "--turn-test" or "--implicit-note-live" or "--implicit-paint-live" ? null :
             mode == "--camera-live" ? App.OpenPractice("--camera-sample") :
             mode == "--inverse-live" ? App.OpenPractice("--inverse-sample") :
             App.OpenPractice(mode == "--alignment-live" ? "--alignment-sample" : mode == "--motion-live" ? "--snake" : mode == "--vision-test" ? "--canvas" : mode == "--fallback-test" ? "--hybrid" : "--practice");
@@ -120,6 +120,13 @@ internal static partial class Acceptance
                 if (mode == "--notepad-test") { main.Hide(); await Notepad(); }
                 else if (mode == "--excel-test") { main.Hide(); await ExcelTest(main); }
                 else if (mode == "--auto-test") { await AutoTest(main,child!); }
+                else if (mode == "--implicit-live") { await ImplicitLive(main, child!); }
+                else if (mode == "--implicit-note-live") { main.Hide(); await Notepad(main,mode); }
+                else if (mode == "--implicit-paint-live")
+                {
+                    try { await ImplicitPaint(main); }
+                    catch (Exception ex) { File.AppendAllText("paint-trace.txt",ex.ToString()); throw; }
+                }
                 else if (mode == "--transfer-test") { main.Hide(); await Transfer(main, child!); }
                 else if (mode == "--transport-test") { main.Hide(); await Transport(main, child!); }
                 else if (mode == "--stream-test") { main.Hide(); await StreamTest(main, child!); }
@@ -369,6 +376,25 @@ internal static partial class Acceptance
             // A cold launch may restore previous unsaved tabs.
             shared |= await Task.Run(() => Agent.ReadStrip(t, ct).Tabs.Length > 1, ct);
             if (shared) await Task.Run(() => FixtureTab(t, id, ct), ct);
+            if (mode == "--implicit-note-live")
+            {
+                sample = "Blue Sky 427";
+                var model = new DeepSeek(Environment.GetEnvironmentVariable("DEEPSEEK_API_KEY")!) { ForegroundTarget = t.Process };
+                const string goal = "在正文中输入 Blue Sky 427，不要加其他内容";
+                var route = await model.Decide(goal, ct);
+                if (route is not { Mode:"operate", App:"current" }) throw new Exception("Expected current, got " + route.App);
+                RequireFixture("写入前");
+                t.Guard(ct);
+                var agent = new Agent(model, _ => {}, false);
+                await agent.Run(t, goal, ct);
+                RequireFixture("写入后");
+                t.Guard(ct);
+                Key("ctrl+s");
+                await Task.Delay(750, ct);
+                if (await File.ReadAllTextAsync(file, ct) != sample) throw new Exception("Unexpected fixture contents");
+                File.WriteAllText(mode[2..] + ".txt", $"ok=True route={route.App} fileVerified=True steps={agent.Count}");
+                return;
+            }
             if (main != null)
             {
                 var posBefore = Pointer();

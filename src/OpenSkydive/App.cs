@@ -38,6 +38,9 @@ internal static class App
         if (args is ["--update-live"]) return Task.Run(Acceptance.VerifyPublicUpdate).GetAwaiter().GetResult();
         if (args is ["--delivery-test" or "--api-live"]) return Task.Run(()=>Acceptance.VerifyDelivery(args[0]=="--api-live")).GetAwaiter().GetResult();
         if (args is ["--turn-test"]) return Acceptance.Run(app, args[0]);
+        if (args is ["--shell-test" or "--shell-live"]) return Acceptance.ShellTest(app, args[0] == "--shell-live");
+        if (args is ["--paint-lines-live"]) return Acceptance.Run(app, "--implicit-paint-live");
+        if (args is ["--implicit-live" or "--implicit-note-live" or "--implicit-paint-live"]) return Acceptance.Run(app, args[0]);
         if (args is ["--snake"]) return app.Run(new SnakeWindow());
         if (args is ["--alignment-sample"]) return app.Run(new AlignmentSurface());
         if (args is ["--camera-sample" or "--inverse-sample"]) return app.Run(new CameraSurface(args[0]=="--inverse-sample"));

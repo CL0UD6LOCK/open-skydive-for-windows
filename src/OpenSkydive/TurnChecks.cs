@@ -217,19 +217,29 @@ internal static partial class Acceptance
             var layout = GridLayout.Fit(f, 6, 6, [125, 125, 875, 875]);
             if (layout == null || layout.Y[3] != 90 + heights[2]) throw new Exception("variable height");
         }
+        var fine = new FrameWatch.Sample(384, 200, new byte[384 * 200 * 3]);
         int renew = 0;
         for (int i = 0; i < 100; i++)
         {
-            budget.Observe(i, true, () => renew++);
-            budget.Reserve(i, 1, (i / 10 + 1) * 10);
+            // Every change falls between the coarse four-pixel motion samples.
+            fine.Pixels[(384 * 3 + 2 * i + 1) * 3] = 240;
+            budget.Forecast(i == 0 ? 4 : i % 2 == 0 ? 1 : null);
+            if (!budget.TrackScene(fine.ContentKey(),i,true,() => renew++))
+                throw new Exception("Lost fine-grained visual progress");
+            if (budget.ReviewDue(i) != (i == 4)) throw new Exception("Repeated estimate review");
         }
-        if (renew != 99) throw new Exception("progress");
-        budget.Observe(100, false, () => renew++);
-        try { budget.Reserve(100, 1, 200); throw new Exception("renewed without evidence"); }
+        if (renew != 99 || budget.Estimate != 4) throw new Exception("Progress or estimate regression");
+        budget.Forecast(200);
+        for (int i = 0; i < 12; i++) budget.TrackScene(fine.ContentKey(),100,false,() => renew++);
+        if (renew != 99) throw new Exception("New forecast or waiting renewed a stalled task");
+        for (int i = 0; i < 8; i++) budget.TrackScene(fine.ContentKey(),100+i,true,() => renew++);
+        try { budget.TrackScene(fine.ContentKey(),108,true,null); throw new Exception("Unbounded stagnant actions"); }
         catch (InvalidOperationException) { }
-        budget.Observe(100, true, () => renew++);
-        if (!budget.NeedsRevision(100, 2, 100) || budget.NeedsRevision(100, 2, 100)) throw new Exception("revision");
-        budget.Reserve(100, 2, 125);
-        File.WriteAllText("turn-test.txt", "ok=True grids=4,6,8,10 reverse=True padding=True variable=True blankRejected=True actions=100 stalledRenewalBlocked=True revised=True repeatedCue=True intermission=True noReplay=True visualChanges=True");
+        if (ActionBudget.LocalBatch(101,30,105) != 4 || ActionBudget.LocalBatch(101,2,130) != 2 ||
+            ActionBudget.LocalBatch(101,30,null) != 0 || ActionBudget.LocalBatch(101,1,4) != 0)
+            throw new Exception("Local program exceeded its own allowance");
+        var closed = new Step("drag",Text:"shape"){Points=[[30,45],[180,40],[90,220],[30,45]]};
+        if (StrokeGeometry.Describe(closed)!="shape [30,40,180,220]") throw new Exception("Closed path lost its extent");
+        File.WriteAllText("turn-test.txt", "ok=True grids=4,6,8,10 reverse=True padding=True variable=True blankRejected=True actions=100 stalledRenewalBlocked=True softEstimate=True localBound=True fineChange=True repeatedCue=True intermission=True noReplay=True visualChanges=True");
     }
 }

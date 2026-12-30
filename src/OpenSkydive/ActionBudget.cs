@@ -1,38 +1,50 @@
 namespace OpenSkydive;
 
-// A model may revise its total estimate as new work becomes visible. A new
-// estimate does not reset the used count or relax individual action checks.
+// A plan's length is a forecast. Only observed changes renew the timeout.
+// A local input program is different: its own batch must be explicitly bounded.
 internal sealed class ActionBudget
 {
-    internal int? Limit { get; private set; }
+    internal int? Estimate { get; private set; }
     int checkpoint;
-    int lastProgress = -1;
-    int reminderAt = -1;
+    bool reviewed;
+    readonly HashSet<int> scenes = [];
+    int stagnant;
+
     internal void Observe(int used, bool changed, Action? renew)
     {
         if (!changed || used <= checkpoint) return;
         checkpoint = used;
         renew?.Invoke();
     }
-    // If a new observation justifies revising a depleted estimate, let the
-    // planner reconsider exactly once before another physical input.
-    internal bool NeedsRevision(int used, int actions, int? estimate)
+
+    internal bool TrackScene(int scene, int used, bool acting, Action? renew)
     {
-        if (actions <= 0 || checkpoint == 0 || checkpoint != used || reminderAt == used ||
-           Limit is not int max || used + (long)actions <= max || estimate >= used + (long)actions) return false;
-        reminderAt = used;
+        bool advanced = scenes.Add(scene);
+        if (advanced) stagnant = 0;
+        else if (acting && ++stagnant > 8)
+            throw new InvalidOperationException(UiLang.Pick("多轮观察没有新进展，已停止重复操作。",
+                "No new progress after repeated observations. Stopped repeating actions."));
+        Observe(used, advanced && scenes.Count > 1, renew);
+        return advanced;
+    }
+
+    internal void Forecast(int? estimate)
+    {
+        if (estimate is > 0) Estimate = Math.Max(Estimate ?? 0, estimate.Value);
+    }
+
+    // One optional completion check, never a second planning call per action
+    // when the original forecast is stale.
+    internal bool ReviewDue(int used)
+    {
+        if (reviewed || Estimate is not int total || used < total) return false;
+        reviewed = true;
         return true;
     }
-    internal void Reserve(int used, int actions, int? estimate)
-    {
-        if (actions == 0) return;
-        if (estimate is > 0 && (Limit == null || checkpoint > lastProgress))
-        {
-            Limit = estimate;
-            lastProgress = checkpoint;
-        }
-        if (Limit is int max && used + (long)actions > max)
-            throw new InvalidOperationException($"下一动作会超过模型给出的 {max} 步上限，未继续。");
-    }
-    internal object Context(int used) => new { used, stepBudget = Limit, verifiedThrough = checkpoint };
+
+    internal static int LocalBatch(int used, int actions, int? authorizedTotal) =>
+        authorizedTotal is int total && total > used ? Math.Min(actions, total - used) : 0;
+
+    internal object Context(int used) => new { used, estimatedTotal = Estimate, verifiedThrough = checkpoint,
+        nextStep = used + 1 };
 }

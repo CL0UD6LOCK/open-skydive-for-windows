@@ -666,7 +666,7 @@ internal sealed partial class Agent(IPlanner planner, Action<string> status, boo
         return button;
     }
 
-    static string Signature(Snapshot view) => string.Join("|", view.Items.Select(x => $"{x.Role}:{x.Name}:{x.Function}:{x.State}:{x.Link}:{x.Rect.Center}:{x.Focused}"));
+    static string Signature(Snapshot view) => string.Join("|", view.Items.Select(x => $"{x.Role}:{x.Name}:{x.Function}:{x.State}:{x.Link}:{x.Rect.Center}:{x.Focused}:{x.Selected}"));
     async Task<Snapshot> Observe(Target t, Browser? browser, bool media, Snapshot? last, bool expectChange, CancellationToken ct,
         bool afterSearch = false)
     {
@@ -844,6 +844,7 @@ internal sealed partial class Agent(IPlanner planner, Action<string> status, boo
         string? beforeGesture = null;
         List<Step> attemptedGestures = [];
         List<Step> recentStrokes = [];
+        StrokeContinuation? pendingStroke = null;
         string? previousAction = null;
         Interaction? pendingInteraction = null;
         var trials = new InputTrials();
@@ -859,6 +860,13 @@ internal sealed partial class Agent(IPlanner planner, Action<string> status, boo
         try
         {
             pointer.Begin(target);
+            if (target.Shell is { } shell)
+            {
+                if (browser != null || CloseWindow || stages != null || tabClose != null || Document != null || message != null)
+                    throw new InvalidPlanException();
+                await OperateShell(target, shell, goal, pointer, ct);
+                return;
+            }
             if (browser == null && !CloseWindow && stages == null && message == null && popups.BindExisting(target))
                 history.Add("任务开始时已在应用的模态窗口中，按当前可见状态继续。窗口消失后等待返回原窗口，原坐标失效。");
             if (Document is { } source)
@@ -963,10 +971,8 @@ internal sealed partial class Agent(IPlanner planner, Action<string> status, boo
             if (browser != null) history.Add("已打开用户指定的网站，浏览器在前台。");
             int incomplete = 0;
             string? pendingMark = null;
-        int preparations = 0;
-        int skippedSelections = 0;
-        int stagnant = 0;
-            var observed = new HashSet<int>();
+            int preparations = 0;
+            int skippedSelections = 0;
             followUntil = 0;
             for (int round = 0; ; round++)
             try
@@ -974,6 +980,8 @@ internal sealed partial class Agent(IPlanner planner, Action<string> status, boo
                 // A controls-only round, privacy failure or target change consumes
                 // the opportunity to attach feedback from the previous action.
                 var priorChanges = pendingChanges;
+                var stroke = pendingStroke;
+                pendingStroke = null;
                 pendingChanges = null;
                 if (webWork is { Submitted: true } submitted)
                 {
@@ -986,6 +994,8 @@ internal sealed partial class Agent(IPlanner planner, Action<string> status, boo
                 var view = prepared ?? await Observe(target, browser, media, last, expectChange && !needImage && lastPoint == null, ct,
                     expectChange && previousAction?.StartsWith("search:") == true);
                 prepared = null;
+                if (recentStrokes.Count > 0 && (last == null || last.Bounds != view.Bounds || last.Location != view.Location))
+                    recentStrokes.Clear();
                 ObserveMs += Environment.TickCount64 - observedAt;
                 // A registered launcher may have returned an existing host. Its
                 // verified search field is already usable. Avoid throwing away
@@ -1077,7 +1087,7 @@ internal sealed partial class Agent(IPlanner planner, Action<string> status, boo
                     plan.Actions is [{ Op: "key", Key: "esc" or "escape" } or { Op: "dismissMenu" }] &&
                     view.Items[0].Menu is { } sheet && MenuOf(target)==sheet.Handle && menuBacktracks < 3)
                 {
-                    budget.Reserve(Count,1,plan.StepBudget);
+                    budget.Forecast(plan.StepBudget);
                     target.Guard(ct);
                     if (!DismissMenu(target,sheet.Handle)) throw new ForegroundChangedException();
                     Count++;
@@ -1157,19 +1167,39 @@ internal sealed partial class Agent(IPlanner planner, Action<string> status, boo
                         beforeGesture = null;
                         attemptedGestures.Clear();
                     }
-                    status(UiLang.Pick($"第 {round + 1} 轮 · 模型正在识别画面", $"Round {round + 1} · Reading screen"));
                     var visualRecovery = browser == null && message == null && !view.InMenu && !view.InPopup &&
                         failed.LastOrDefault() is { Editable: false, Menu: null } missed && !IsSensitive(missed.Name);
-                    var planned = PlanNext(goal, target, view with { Baseline = baseline,
+                    var part = !unchanged && !visualRecovery && !locateComposer && baseline == null &&
+                        browser == null && message == null && Drawing && stroke != null && ReferenceEquals(lastPoint, stroke.Previous)
+                        ? stroke.Resume(target, view) : null;
+                    status(part != null ? UiLang.Pick("继续绘制下一笔", "Drawing the next stroke") :
+                        UiLang.Pick($"第 {round + 1} 轮 · 模型正在识别画面", $"Round {round + 1} · Reading screen"));
+                    var planned = part != null ? Task.FromResult(new Plan([part],false)) :
+                        PlanNext(goal, target, view with { Baseline = baseline,
                         VisualChanges = priorChanges?.Finish(target, view),
                         ReasoningRetries = Math.Max(RecoveryLevel(), unchanged ? Math.Max(1, attemptedGestures.Count) : 0),
                         Drawing = Drawing && preparations < 4, PendingMark = pendingMark,
-                        RecentStrokes = recentStrokes.Count==0 ? null : recentStrokes.Select(s=>s.Text).ToArray(),
+                        RecentStrokes = recentStrokes.Count==0 ? null : recentStrokes.Select(StrokeGeometry.Describe).ToArray(),
                         LastDrag = browser==null && lastPoint is {Op:"drag"} ? lastPoint : null }, history, ct, visualRecovery,
                         locateComposer ? message : null);
                     locateComposer = false;
                     var changed = await FrameWatch.Monitor(target, view, planned, ct);
                     plan = await planned;
+                    // Before spending another input on a potentially complete
+                    // result, ask a read-only observer. The proposed gesture
+                    // still has to pass all normal checks if work remains.
+                    if (part == null && !changed && !unchanged && planner is DeepSeek observer && browser == null &&
+                        message == null && Document == null && stages == null && !CloseWindow &&
+                        baseline == null && failed.Count == 0 && !view.InMenu && !view.InPopup &&
+                        !SensitiveTurnGoal(goal) && plan.Actions is [{ Op:"point" or "drag" or "click" }] &&
+                        lastPoint != null && (budget.ReviewDue(Count) || recentStrokes.Count > 0 && plan.Actions[0].Op == "point" && !plan.Actions[0].CanvasDab))
+                    {
+                        status(UiLang.Pick("正在核对目标是否已完成", "Checking the result"));
+                        ModelCalls++;
+                        var review = observer.ReviewVisiblePlan(goal, view, plan, ct);
+                        changed = await FrameWatch.Monitor(target, view, review, ct);
+                        plan = await review;
+                    }
                     if (unchanged && !plan.NeedVision && (plan.Actions is not [var alternate] || alternate == null ||
                         !CanvasAlternative(attemptedGestures, alternate)))
                         throw new InvalidOperationException(noEffect + hint);
@@ -1351,7 +1381,7 @@ internal sealed partial class Agent(IPlanner planner, Action<string> status, boo
                 {
                     repairing = true;
                     needImage = failed.Count > 0 || view.Image != null;
-                    history.Add(plan.Actions?.Any(a=>a?.Op=="stroke")==true ? "本笔未执行。仅一条 stroke，pathData 以 M x y 开头，后接不超过5段 L、Q 或 C，所有坐标均须在 0 至 1000 内且在可见画布上，不加 id 或其他字段。" :
+                    history.Add(plan.Actions?.Any(a=>a?.Op=="stroke")==true ? "本笔未执行。用一个 stroke，pathData 以 M x y 开头，每笔后接简短的 L、Q 或 C 路径，所有坐标均须在 0 至 1000 内且在可见画布上，不加 id 或其他字段。" :
                         message == null ? "上一轮动作或参数不受支持，整轮都未执行。请改用规定的控件、按键或请求看图，禁止重复已经完成的步骤。" :
                         "本轮未执行。填写 chat 和实际会话名 recipient。表情包要先切换到贴纸图片分类，不选普通 emoji。选择媒体时 chat=send 且 purpose=sticker 或 emoji。文本只需 compose 填写，后续会核对草稿并发送。");
                     status(UiLang.Pick("正在调整操作方式", "Adjusting approach"));
@@ -1366,23 +1396,16 @@ internal sealed partial class Agent(IPlanner planner, Action<string> status, boo
                     status(UiLang.Pick("正在寻找其他操作方式", "Looking for another way"));
                     continue;
                 }
-                var scene = HashCode.Combine(target.Handle, view.Location, Signature(view), SceneKey(view.LocalFrame));
-                bool advanced = observed.Add(scene);
-                if (advanced) stagnant = 0;
-                else if (++stagnant > 8 && plan.Actions is not [] && plan.Actions is not [{ Op: "wait" }])
-                    throw new InvalidOperationException("多轮观察没有新进展，已停止重复操作。");
-                budget.Observe(Count, advanced && observed.Count > 1, RenewTimeout);
-                var cost = plan.Actions is [{ Op: "wait" }] ? 0 : plan.Actions is [{ Op: "timed" }] ? 2 : plan.Actions.Length;
-                if (budget.NeedsRevision(Count, cost, plan.StepBudget))
-                {
-                    history.Add($"已执行 {Count} 步，当前动作尚未派发。若目标还没达到，请根据新进展修订 stepBudget 总上限。");
-                    needImage = view.Image != null;
-                    continue;
-                }
+                var scene = HashCode.Combine(target.Handle, view.Location, Signature(view), view.LocalFrame?.ContentKey());
+                bool acting = plan.Actions is not [] and not [{ Op: "wait" }];
+                bool advanced = budget.TrackScene(scene, Count, acting, RenewTimeout);
+#if DEVTOOLS
+                MotionTrace?.Invoke($"budget used={Count} current={budget.Estimate} estimate={plan.StepBudget} changed={advanced}");
+#endif
+                budget.Forecast(plan.StepBudget);
                 // Late modal recovery is restricted to observation. Never
                 // treat a partially delivered key or click as safe to repeat.
                 followUntil = 0;
-                budget.Reserve(Count, cost, plan.StepBudget);
                 // Replan only if nothing has been dispatched yet. An exception after
                 // a click or keystroke cannot safely imply that the action failed.
                 try
@@ -1401,6 +1424,9 @@ internal sealed partial class Agent(IPlanner planner, Action<string> status, boo
                     var state = await SetWindowState(target, window.Op, ct);
                     history.Add(state + "，请按最新布局继续剩余目标。");
                     if (plan.Finish) { Outcome = state; return; }
+                    last = null;
+                    lastPoint = null;
+                    needImage = autoVision && view.Image != null;
                     continue;
                 }
                 if (plan.Actions is [{ Op: "wait" }])
@@ -1519,7 +1545,8 @@ internal sealed partial class Agent(IPlanner planner, Action<string> status, boo
                         attemptedGestures.Add(action);
                         if (action.Points!=null)
                         {
-                            recentStrokes.Add(action);
+                            if (action.NextStroke != null) pendingStroke = new(target, view, action);
+                            recentStrokes.Add(action with { NextStroke = null });
                             if (recentStrokes.Count>24) recentStrokes.RemoveAt(0);
                         }
                         else recentStrokes.Clear();
@@ -1855,7 +1882,7 @@ internal sealed partial class Agent(IPlanner planner, Action<string> status, boo
                         beforeGesture = null;
                         attemptedGestures.Clear();
                     }
-                    recentStrokes.Clear();
+                    if (action.Purpose != "select" && !action.CanvasDab) recentStrokes.Clear();
                     lastPoint = action.Op == "point" ? action : null;
                     beforeDab = action.CanvasDab ? view.LocalFrame : null;
                     failed.Clear();

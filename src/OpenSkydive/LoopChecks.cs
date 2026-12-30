@@ -24,7 +24,9 @@ internal static partial class Acceptance
             var name = Attempts == 1 ? "练习内容" : "确认输入";
             var id = controls.Single(c => c.GetProperty("name").GetString() == name).GetProperty("id").GetInt32();
             var step = Attempts == 1 ? new Step("type", id, "ABC") : new Step("click", id);
-            var content = JsonSerializer.Serialize(new Plan([step], Attempts != 1));
+            // Underestimate on the first input. Even after transport retries,
+            // the second fresh observation should finish without replaying it.
+            var content = JsonSerializer.Serialize(new Plan([step], Attempts != 1, StepBudget:Attempts == 1 ? 1 : null));
             return new HttpResponseMessage(HttpStatusCode.OK)
             {
                 Content = JsonContent.Create(new { choices = new[] { new { message = new { content } } } })
@@ -44,7 +46,7 @@ internal static partial class Acceptance
                 System.Windows.Automation.AutomationElement.AutomationIdProperty, "Result"))?.Current.Name);
         if (main.Completed != 2 || handler.Attempts != 4 || result != "已确认 1 次 · ABC")
             throw new InvalidOperationException(main.LastNotice);
-        File.WriteAllText("transport-test.txt", "ok=True attempts=4 transient500=2 inputs=1 confirmations=1");
+        File.WriteAllText("transport-test.txt", "ok=True attempts=4 transient500=2 inputs=1 confirmations=1 estimate=1 steps=2");
     }
     static async Task Transfer(MainWindow main, Process child)
     {

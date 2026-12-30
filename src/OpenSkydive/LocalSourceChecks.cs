@@ -71,13 +71,39 @@ internal static partial class Acceptance
             "screen-relative page with off-center top and bottom margins");
         Check(DrawingSurface.Estimate(new FrameWatch.Sample(160,120,new byte[pixels.Length]))==null,
             "unbounded flat surface has no inferred edges");
+        var pair = new Step("stroke",Text:"parallel")
+            { PathData="M 300 400 L 300 600 M 600 400 L 600 600" };
+        var board = new Snapshot(screen.Bounds, active.Items, "observed")
+            { Drawing=true, LocalFrame=new FrameWatch.Sample(160,120,pixels) };
+        var group = DeepSeek.NormalizeGestures(new Plan([pair],true),board);
+        var firstLine = group.Actions.Single();
+        Check(!group.Finish && firstLine is { Op:"drag", X:300, EndX:300, NextStroke:{ X:600, EndX:600, NextStroke:null } } &&
+            StrokeGeometry.Group(pair,"M 300 400 L 300 600 M 600 400 Q 660")==null &&
+            StrokeGeometry.Group(pair,"M 300 400 L 300 600 M 600 400 L 600 1010")==null,
+            "separate paths never bridge pen lifts or accept partial invalid strokes");
+        var surface = new Target(3,4,"surface","canvas");
+        var pending = new StrokeContinuation(surface,board,firstLine);
+        var marked = (byte[])pixels.Clone();
+        Array.Clear(marked, (47*160+47)*3,3);
+        var afterLine = board with {LocalFrame=new FrameWatch.Sample(160,120,marked)};
+        Check(pending.Resume(surface,afterLine)==firstLine.NextStroke &&
+            pending.Resume(surface,board)==null &&
+            pending.Resume(surface,afterLine with {Items=offered.Items})==null &&
+            pending.Resume(surface,afterLine with {InPopup=true})==null &&
+            pending.Resume(surface,afterLine with {Bounds=new(10,10,810,610)})==null &&
+            pending.Resume(surface with {Handle=7},afterLine)==null,
+            "require visible ink, same tool, same canvas and same window before next stroke");
         var curve = new Step("stroke",Text:"outline") {PathData="M 300 400 Q 400 200 500 400 C 500 600 300 600 300 400 Z"};
         var traced=DeepSeek.NormalizeGestures(new Plan([curve],true),screen).Actions.Single();
         Check(traced.Op=="drag" && traced.Points is {Length:17} arc && arc[4] is [400,300] &&
               arc[12] is [400,550] && arc[0].SequenceEqual(arc[^1]),"sample curves with endpoints and closure");
         Check(new[]{"M 1 2 L 1001 500","M 1 2 Q 40 50 40","M 1 2 L -8 2","M 1 2 M 3 4","M 1 2 L 1 2",
-                    "M 1 2 L 10.5 20", "M 0 1"+string.Concat(Enumerable.Repeat(" Q 10 10 50 50",7))}
+                    "M 1 2 L 10.5 20", "M 0 1"+string.Concat(Enumerable.Repeat(" Q 10 10 50 50",17))}
               .All(s=>StrokeGeometry.Parse(s)==null),"invalid or oversized curves never dispatch");
+        var longPath = "M 100 400" + string.Concat(Enumerable.Range(1,10)
+            .Select(i => $" Q {75+i*50} 300 {100+i*50} 400")) + " Z";
+        Check(StrokeGeometry.Parse(longPath) is {Length:42} curvePoints &&
+            curvePoints[40] is [600,400] && curvePoints[41] is [100,400], "long curve keeps closure and endpoints");
         var loop=new Step("stroke",Text:"outline"){Points=[[300,300],[400,320],[400,430],[300,300]]};
         var line=DeepSeek.NormalizeGestures(new Plan([loop],true),screen);
         Check(!line.Finish && WindowImage.ValidStroke(line.Actions[0]),"close shapes in one stroke");

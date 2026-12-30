@@ -187,6 +187,6 @@ internal sealed partial class Agent
 {
     // ActiveTarget tracks the live keyboard/mouse destination. A transient
     // panel can disappear between the last dispatch and the next user turn.
-    internal Target? ContextTarget => popups.Root ??
+    internal Target? ContextTarget => shellContext ?? popups.Root ??
         (LastWorker?.ActiveTarget is { } leaf && leaf == ActiveTarget ? LastWorker.ContextTarget : ActiveTarget);
 }

@@ -19,6 +19,11 @@ public partial class MainWindow
     void RememberForeground(nint handle)
     {
         if (Busy || handle == 0 || handle == hwnd) return;
+        // Invisible input helpers can briefly own activation and even hold
+        // capture. They are not a new workspace. Retain the last visible
+        // identity, then recheck its HWND and PID before any input.
+        if (!Native.IsWindowVisible(handle) || Native.IsIconic(handle) || Native.IsCloaked(handle) ||
+            !Native.HasArea(handle)) return;
         var pid = Native.Pid(handle);
         if (pid == Environment.ProcessId || pid == 0) return;
         if (foregroundId == (handle, pid) && foregroundAnchor.Owners.Length == 0 && Native.GetWindow(handle, 4) == 0)
@@ -128,6 +133,8 @@ public partial class MainWindow
         DeepSeek model, CancellationToken ct)
     {
         var request = phase.TargetDecision;
+        if (request.App == "desktop" && phase.Op == "operate") return ShellDesktop.Resolve(null);
+        if (request.Inferred) return await ResolveInferred(request, phase.Text, ct);
         if (request.App is "current" or "last")
         {
             var pinned=flowState.Origins[(request.App, phase.Browser)];

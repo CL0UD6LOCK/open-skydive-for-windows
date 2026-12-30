@@ -63,6 +63,7 @@ internal static class Native
         return b == info.Screen;
     }
     internal static void ToggleFullScreen() => Send([K(0x7A, 0, 0), K(0x7A, 0, 2)]);
+    internal static void ShowDesktopShortcut() => Send([K(0x5B,0,1), K(0x44,0,0), K(0x44,0,2), K(0x5B,0,3)]);
     // Target only the verified blank-document setup panel. A global Esc
     // would cancel the entire task through our emergency hotkey.
     internal static bool CancelSetup(Target panel, CancellationToken ct)
@@ -163,6 +164,7 @@ internal static class Native
     public static int Pid(nint h) { GetWindowThreadProcessId(h, out var pid); return pid; }
     public static string Title(nint h) { var s = new StringBuilder(512); GetWindowText(h, s, s.Capacity); return s.ToString(); }
     public static Box Bounds(nint h) => GetWindowRect(h, out var b) ? b : throw new InvalidOperationException("目标窗口已关闭。");
+    internal static bool HasArea(nint h) => GetWindowRect(h, out var b) && b.Width > 0 && b.Height > 0;
     public static bool Hit(nint h, Pt p) => GetAncestor(WindowFromPoint(p), 2) == h;
     public static Pt Pointer() { GetCursorPos(out var p); return p; }
     public static bool Held(int vk) => GetAsyncKeyState(vk) < 0;
@@ -378,9 +380,10 @@ internal sealed class ForegroundWatch
 
 internal record Target(nint Handle, int Pid, string Process, string Title)
 {
+    internal ShellDesktop? Shell { get; init; }
     // Use the product name for display when the window title is the short
     // form of its host process. Identity checks always use the HWND and PID.
-    public string AppLabel => Title.Length is >= 2 and <= 40 && Process.StartsWith(Title, StringComparison.OrdinalIgnoreCase)
+    public string AppLabel => Shell != null || Title.Length is >= 2 and <= 40 && Process.StartsWith(Title, StringComparison.OrdinalIgnoreCase)
         ? Title : Process;
     public string Display => $"{Process}    ·    {Title}";
     internal bool IsForeground(nint foreground) => foreground == Handle && Native.Pid(Handle) == Pid && !Native.IsIconic(Handle);

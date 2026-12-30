@@ -253,7 +253,7 @@ internal sealed partial class Agent
                 if (strategy!=null) plan=strategy;
                 // If free-form proposals repeatedly hit a stale position, give
                 // the model a finite set of visible alternatives for this frame.
-                else if ((misses > 0 || feedback.avoid.Length > 0) && !(Count >= budget.Limit) && prior != null && axes != null &&
+                else if ((misses > 0 || feedback.avoid.Length > 0) && prior != null && axes != null &&
                    prior.SameGeometry(GridLayout.Fit(frame, prior.Rows, prior.Columns, prior.Area(frame))))
                 {
                     var options = (selection is { } pick
@@ -263,7 +263,7 @@ internal sealed partial class Agent
                         .Select((o, i) => new { index = i + 1, label = o.Cell.Text, tone = o.Tone }).ToArray();
                     int choice = options.Length == 0 ? 0 : await model.ChooseMark(goal, view, options, selection != null, ct);
                     if (choice > 0 && choice <= options.Length)
-                        plan = axes with { Targets = [options[choice - 1].label], StepBudget = budget.Limit, Evidence = "重新选择画面候选" };
+                        plan = axes with { Targets = [options[choice - 1].label], StepBudget = budget.Estimate, Evidence = "重新选择画面候选" };
                     else
                     {
                         ModelCalls++;
@@ -383,13 +383,15 @@ internal sealed partial class Agent
             bool roundChanged = clicks.Advanced && grid == null;
             bool fresh = seen.Add(key) || roundChanged;
             budget.Observe(Count, roundChanged || fresh && seen.Count > 1, RenewTimeout);
-            int reserve=series==null ? steps.Length : 1;
-            if (budget.NeedsRevision(Count, reserve, plan.StepBudget))
+            budget.Forecast(plan.StepBudget);
+            // A local program can run many inputs between model calls.
+            // Never inherit authority from another program or an old forecast.
+            int batch = series == null ? steps.Length : ActionBudget.LocalBatch(Count, series.Actions, plan.StepBudget);
+            if (series != null && batch == 0)
             {
-                events.Add($"已执行 {Count} 步，目标状态有新进展。若未完成且需继续，请重新估算包含已执行步骤的 stepBudget 总上限。此次还未点击。");
+                Retry($"已执行 {Count} 步。本批程序未启动。请根据剩余目标重估包含已执行步骤的总数，或逐次操作。");
                 continue;
             }
-            budget.Reserve(Count, reserve, plan.StepBudget);
             recent.Dispose();
             var observationDoc=plan.State is "choose" or "setup" || series?.Dynamic==true
                 ? await ObservationKey() : null;
@@ -400,7 +402,6 @@ internal sealed partial class Agent
                 // source and destination can cover the newly selected object.
                 foreach (var step in steps)
                     if (step.Op != "key") Avoid?.Invoke(WindowImage.PointFor(view.Bounds, step));
-                int batch = series == null ? steps.Length : Math.Min(series.Actions, budget.Limit!.Value - Count);
                 if (series?.Dynamic!=true) batch=Math.Min(64,batch);
                 long batchStart = Environment.TickCount64;
                 int before = Count;
@@ -430,11 +431,7 @@ internal sealed partial class Agent
                         (var sample,s)=next.Value;
                         view=view with { LocalFrame=sample };
                         if (leadIn && plan.Label is {Length:>0 and <=48}) s=await LabelAim.Resolve(view,s with { Label=plan.Label },ct);
-                        if (i>0)
-                        {
-                            budget.Observe(Count,true,RenewTimeout);
-                            budget.Reserve(Count,1,null);
-                        }
+                        if (i>0) budget.Observe(Count,true,RenewTimeout);
                     }
                     int state = SceneKey(view.LocalFrame!, grid?.Region);
                     bool roundPoint=plan.State is "choose" or "program";

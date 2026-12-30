@@ -28,6 +28,10 @@ internal static class WorkspaceApps
             if (aliases.Contains(name, StringComparer.OrdinalIgnoreCase)) return app;
         return name;
     }
+    // The AppsFolder label for a packaged editor can be localized even
+    // though the model uses its English display name or process name.
+    internal static IEnumerable<string> KnownNames(string name) =>
+        Names.TryGetValue(Canonical(name), out var aliases) ? aliases : [];
     // Only launch a user-named machine registration, with no arguments.
     internal static string? Installed(string name, string goal)
     {
