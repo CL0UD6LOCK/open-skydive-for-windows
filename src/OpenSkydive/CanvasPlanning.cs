@@ -51,11 +51,7 @@ internal sealed partial class DeepSeek
         object[] user=[new {type="text",text=input},
             new {type="image_url",image_url=new {url="data:image/jpeg;base64,"+view.Image}}];
         CanvasEdit edit;
-        // Spend a small reasoning budget on composition rather than making
-        // the model rediscover the layout separately for each component.
-        var effort=AdaptiveReasoning.Step(view);
-        if (!view.TimeCritical && history.Count==0 && effort==Thinking.Fast) effort=Thinking.Low;
-        try { (edit,_) = await Request<CanvasEdit>(CanvasPrompt,user,ct,effort); }
+        try { (edit,_) = await Request<CanvasEdit>(CanvasPrompt,user,ct,AdaptiveReasoning.Step(view)); }
         catch (JsonException) { return null; }
         if (edit.Complete && view.PendingMark == null && history.Count > 0 && !string.IsNullOrWhiteSpace(edit.Evidence))
             return new Plan([],true,Evidence:edit.Evidence);
