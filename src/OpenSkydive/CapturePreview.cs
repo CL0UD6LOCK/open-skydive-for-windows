@@ -13,7 +13,9 @@ public partial class MainWindow
     Button? captureCard;
     internal BitmapSource? LastCapture => captureCard?.Tag as BitmapSource;
 
-    void AddCaptureCard(BitmapSource pixels)
+    void AddCaptureCard(BitmapSource pixels) => ShowImageCard(pixels,UiLang.Pick("截图","Screenshot"));
+
+    void ShowImageCard(BitmapSource pixels,string kind)
     {
         captureAt = DateTime.UtcNow;
         if (captureCard != null) Messages.Children.Remove(captureCard);
@@ -24,7 +26,7 @@ public partial class MainWindow
         var label = new StackPanel { Margin = new Thickness(12, 0, 6, 0), VerticalAlignment = VerticalAlignment.Center };
         label.Children.Add(new TextBlock
         {
-            Text = UiLang.Pick($"截图  ·  {pixels.PixelWidth} × {pixels.PixelHeight}", $"Screenshot  ·  {pixels.PixelWidth} × {pixels.PixelHeight}"),
+            Text = $"{kind}  ·  {pixels.PixelWidth} × {pixels.PixelHeight}",
             FontWeight = FontWeights.SemiBold,
             Foreground = Foreground,
             FontSize = 13
@@ -46,19 +48,19 @@ public partial class MainWindow
             Background = new SolidColorBrush(Color.FromArgb(223, 255, 255, 255)),
             ToolTip = UiLang.Pick("查看或另存为 PNG", "View or save as PNG")
         };
-        System.Windows.Automation.AutomationProperties.SetName(captureCard, UiLang.Pick("查看截图", "View screenshot"));
-        captureCard.Click += (_, _) => { if (!Busy) ShowCapture(pixels); };
+        System.Windows.Automation.AutomationProperties.SetName(captureCard, UiLang.Pick("查看", "View ")+kind);
+        captureCard.Click += (_, _) => { if (!Busy) ShowCapture(pixels,kind); };
         Messages.Children.Add(captureCard);
         ThreadView.ScrollToEnd();
     }
 
-    void ShowCapture(BitmapSource pixels)
+    void ShowCapture(BitmapSource pixels,string kind)
     {
         var layout = new DockPanel();
         var viewer = new Window
         {
             Owner = this,
-            Title = UiLang.Pick($"截图  ·  {pixels.PixelWidth} × {pixels.PixelHeight}", $"Screenshot  ·  {pixels.PixelWidth} × {pixels.PixelHeight}"),
+            Title = $"{kind}  ·  {pixels.PixelWidth} × {pixels.PixelHeight}",
             Width = Math.Min(1080, SystemParameters.WorkArea.Width * .86),
             Height = Math.Min(760, SystemParameters.WorkArea.Height * .85),
             WindowStartupLocation = WindowStartupLocation.CenterScreen,
@@ -80,7 +82,7 @@ public partial class MainWindow
         {
             var picker = new Microsoft.Win32.SaveFileDialog
             {
-                FileName = UiLang.Pick($"截图-{DateTime.Now:yyyyMMdd-HHmmss}.png", $"Screenshot-{DateTime.Now:yyyyMMdd-HHmmss}.png"),
+                FileName = $"{kind}-{DateTime.Now:yyyyMMdd-HHmmss}.png",
                 Filter = UiLang.Pick("PNG 图片|*.png","PNG image|*.png"),
                 DefaultExt = ".png"
             };

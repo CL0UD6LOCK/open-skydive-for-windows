@@ -89,6 +89,8 @@ Foreground actions can send messages or edit files without another prompt. Some 
 
 In a workflow, “this page” refers to the window you started from. When you ask to save a screenshot in a new Word document, OpenSkydive captures the visible page and writes a DOCX to `%USERPROFILE%\Documents\OpenSkydive`.
 
+You can also ask it to draw on a blank canvas and send the result while another task keeps running. OpenSkydive checks the new strokes against the original canvas, shows a cropped preview, and prepares a temporary PNG for the named recipient. The receiving app must support pasting files.
+
 ## Updates and source
 
 **Auto-update** checks GitHub at launch and every six hours, verifies SHA-256 and installs on exit. Disable it in Settings.

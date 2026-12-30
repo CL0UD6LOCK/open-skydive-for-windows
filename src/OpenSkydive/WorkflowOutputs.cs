@@ -7,7 +7,7 @@ namespace OpenSkydive;
 
 // Paths come from an observed producer or the local document writer. External
 // writers must own their new file before Stop and release it before handoff.
-internal sealed class WorkflowOutput(string path, string kind, OutputStamp stamp, bool producerVerified, byte[]? documentDigest=null)
+internal sealed class WorkflowOutput(string path, string kind, OutputStamp stamp, bool producerVerified, byte[]? digest=null)
 {
     internal string Path => path;
     internal string Kind => kind;
@@ -16,13 +16,14 @@ internal sealed class WorkflowOutput(string path, string kind, OutputStamp stamp
     {
         // An editor may keep our saved document open for writing. Only our own
         // byte-verified output is eligible for this check, never a recording.
-        if (kind=="document" && documentDigest!=null)
+        if (digest!=null)
         {
-            if (OutputStamp.Read(Path, completed:false)==stamp)
+            bool closed = kind != "document";
+            if (OutputStamp.Read(Path, completed:closed)==stamp)
             {
-                using var file=new FileStream(Path,FileMode.Open,FileAccess.Read,FileShare.ReadWrite);
-                if (System.Security.Cryptography.SHA256.HashData(file).AsSpan().SequenceEqual(documentDigest) &&
-                    OutputStamp.Read(Path, completed:false)==stamp) return;
+                using var file=new FileStream(Path,FileMode.Open,FileAccess.Read,closed ? FileShare.Read : FileShare.ReadWrite);
+                if (System.Security.Cryptography.SHA256.HashData(file).AsSpan().SequenceEqual(digest) &&
+                    OutputStamp.Read(Path, completed:closed)==stamp) return;
             }
         }
         else if (OutputStamp.Read(Path, completed:true)==stamp) return;

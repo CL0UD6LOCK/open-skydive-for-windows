@@ -51,9 +51,11 @@ internal static partial class Acceptance
             var log = mode[2..]+".txt";
             try
             {
-                using var timeout = new CancellationTokenSource(95000);
+                using var timeout = new CancellationTokenSource(mode=="--workflow-drawing-live" ? 190000 : 95000);
                 var ct = timeout.Token;
-                if (mode is "--workflow-document-test" or "--workflow-document-cold")
+                if (mode=="--workflow-drawing-live")
+                    await WorkflowDrawingCheck(log,ct);
+                else if (mode is "--workflow-document-test" or "--workflow-document-cold")
                     await WorkflowDocumentCheck(log,ct,mode=="--workflow-document-cold");
                 else if (mode is "--workflow-pointer-test" or "--workflow-handoff-test")
                     await WorkflowPointerCheck(log,ct,mode=="--workflow-handoff-test");
@@ -62,6 +64,17 @@ internal static partial class Acceptance
                 else if (mode == "--workflow-live")
                 {
                     // Plan only with synthetic data. No real contacts, windows or pixels in the request.
+                    foreach (var (goal,recipient) in new[] {
+                        (WorkflowImageBindingChecks.Request,"文件传输助手"),
+                        ("在画图里画一张帆船简笔画，然后用消息台把它发给小蓝","小蓝"),
+                        ("Draw a green triangle in Paint, then send the picture to Alex via Messenger","Alex") })
+                    {
+                        var phases=WorkPhase.Bind(goal,(await Live().Decide(goal,ct)).Workflow);
+                        var delivery=phases.Single(p=>p.Op=="deliver");
+                        File.AppendAllText(log,$"image delivery: {string.Join(" / ",phases.Select(p=>p.Op))} from={delivery.From} to={delivery.Recipient}\n");
+                        if (delivery.Recipient!=recipient || delivery.Kind!="image" || !phases[delivery.From-1].ProducesDrawing)
+                            throw new Exception("Image routed to wrong output or recipient");
+                    }
                     foreach (var goal in new[] {
                         "打开obs，开始录屏然后完成当前浏览器页面的aim trainer，最后结束录屏，把视频文件发给微信里的文件传输助手",
                         "打开obs然后开始录屏，打开微信给测试联系人甲发一个当前的时间戳，然后关闭录屏",
@@ -75,16 +88,23 @@ internal static partial class Acceptance
                         File.AppendAllText(log, $"{watch.ElapsedMilliseconds}ms {route.Mode} {string.Join(" / ", route.Workflow?.Select(p => $"{p.Op}@{p.App}:{p.Text}") ?? [])}\n");
                         if (goal.Contains("表情包")) { if (route.Mode != "operate") throw new Exception("Single operation misrouted"); continue; }
                         var stages = WorkPhase.Bind(goal, route.Workflow);
+                        // An explicit open and subsequent reuse are equivalent to
+                        // entering the application in the operation itself. Check
+                        // the dependencies against the original phase indices.
+                        if (goal.Contains("画图")) { if (stages.Length != 2) throw new Exception("Dropped application"); continue; }
+                        var actions=stages.Where(p=>p.Op!="open").ToArray();
+                        int start=Array.FindIndex(stages,p=>p.Op=="start")+1;
                         if (goal.Contains("aim trainer"))
                         {
-                            if (stages is not [{ Op:"start" },{ Op:"operate", App:"current", Browser:true, TurnBased:true },
-                                { Op:"stop", Reuse:1 }, { Op:"deliver", Kind:"video", From:1, Recipient:"文件传输助手" }])
+                            if (actions is not [{ Op:"start" },{ Op:"operate", App:"current", Browser:true, TurnBased:true },
+                                { Op:"stop" }, { Op:"deliver", Kind:"video", Recipient:"文件传输助手" }] ||
+                                actions[2].Reuse!=start || actions[3].From!=start)
                                 throw new Exception("Incomplete dependencies " + JsonSerializer.Serialize(stages));
                             continue;
                         }
-                        if (goal.Contains("画图")) { if (stages.Length != 2) throw new Exception("Dropped application"); continue; }
-                        if (stages is not [{ Op:"start" },{ Op:"operate" },{ Op:"stop", Reuse:1 }]) throw new Exception("Missing phases");
-                        if (goal.Contains("时间戳") && DirectMessage.Parse(stages[1].Text) is not { To:"测试联系人甲", Content:"一个当前的时间戳" })
+                        if (actions is not [{ Op:"start" },{ Op:"operate" },{ Op:"stop" }] || actions[2].Reuse!=start)
+                            throw new Exception("Missing phases");
+                        if (goal.Contains("时间戳") && DirectMessage.Parse(actions[1].Text) is not { To:"测试联系人甲", Content:"一个当前的时间戳" })
                             throw new Exception("Contaminated message");
                     }
                     ControlRef ButtonStub(int id, string label) => new(id, "Button", label, default, null!, false, false);
@@ -112,6 +132,9 @@ internal static partial class Acceptance
                     CheckWorkflowGrounding();
                     CheckAppIdentity();
                     CheckInferred();
+                    WorkflowImageBindingChecks.Run();
+                    DrawingCaptureChecks.Run();
+                    File.AppendAllText(log,"drawing dependencies and canvas extraction passed\n");
                     AttachmentChecks();
                     CheckCaptureDocument();
                     await WorkflowOutputChecks(ct);

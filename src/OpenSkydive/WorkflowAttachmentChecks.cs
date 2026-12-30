@@ -11,6 +11,7 @@ internal static partial class Acceptance
 {
     internal static void AttachmentChecks()
     {
+        CheckInlineAttachment();
         const string file = @"C:\测试\sample.mp4";
         var data=TemporaryClipboard.FileDrop(file);
         var send=new ControlRef(1,"Button","发送",new(5,5,20,20),null!,false,false);
@@ -42,6 +43,41 @@ internal static partial class Acceptance
             (draft with {Single=false}).Submit(view,"Studio","sample.mp4",false)!=null ||
             (draft with {State="outgoing"}).Submit(view,"Studio","sample.mp4",false)!=null)
             throw new Exception("Attachment scope or duplicate submit regression");
+    }
+
+    static void CheckInlineAttachment()
+    {
+        // Single thumbnail at half scale. The planner may report its approximate
+        // bounds, never its identity. No network, desktop or clipboard involved.
+        const string name="art.png", recipient="Studio";
+        static FrameWatch.Sample Canvas(int w,int h,int x,int y,int scale,bool different=false)
+        {
+            var pixels=Enumerable.Repeat((byte)243,w*h*3).ToArray();
+            for (int i=0;i<60*scale;i++)
+            for (int j=0;j<40*scale;j++)
+            {
+                int dx=i/scale, dy=j/scale;
+                int pos=((j+y)*w+i+x)*3;
+                if (different ? dy==36-dx/2 || dy==9 : dy==dx/2+2 || dx==17 && dy>10 || dx==42 && dy>9)
+                    pixels.AsSpan(pos,3).Clear();
+            }
+            return new(w,h,pixels);
+        }
+        var source=Canvas(120,80,0,0,2);
+        var before=new Snapshot(new(0,0,200,160),[]) { LocalFrame=Canvas(200,160,4,13,1,true) };
+        var now=before with { LocalFrame=Canvas(200,160,100,80,1) };
+        var other=before with { LocalFrame=Canvas(200,160,100,80,1,true) };
+        var draft=new AttachmentView("draft",recipient,Single:true,Preview:[495,495,805,755]);
+        bool Verified(AttachmentView v, Snapshot from, Snapshot to,bool popup=false) =>
+            v.GroundImage(recipient,name,source,from,to,popup).Matches(recipient,name);
+        if (!Verified(draft,before,now) || !Verified(draft with {State="outgoing"},before,now) ||
+            !Verified(draft,before with {LocalFrame=null},now,true) || Verified(draft,now,now) ||
+            Verified(draft,before,before) || Verified(draft,before,other) || Verified(draft,before with {LocalFrame=null},now) ||
+            Verified(draft with {Single=false},before,now) || Verified(draft with {Name="other.png"},before,now) ||
+            Verified(draft with {Recipient="Other"},before,now) || Verified(draft with {Preview=null},before,now) ||
+            Verified(draft with {Preview=[0,0,1001,995]},before,now) ||
+            Verified(draft with {State="outgoing"},before,now,true))
+            throw new Exception("Inline image attachment evidence mismatch");
     }
 
     sealed class AttachmentFixture : IPlanner, IAttachmentReview

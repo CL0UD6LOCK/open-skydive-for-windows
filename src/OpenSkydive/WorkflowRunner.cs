@@ -28,7 +28,7 @@ internal sealed record WorkflowPause(string Goal, WorkPhase[] Phases, Target For
             Results.Length == 0 || Results.Length >= Phases.Length) throw new InvalidOperationException();
         ct.ThrowIfCancellationRequested();
         var part = Phases[Results.Length];
-        if (part.Op == "deliver") State.VerifiedFile(part);
+        if (part.Op == "deliver") State.CheckSource(part);
         var destination = await locate(part, ct);
         return this with { Foreground = destination, Entered = true, RetryLookup = false };
     }
@@ -44,7 +44,13 @@ internal sealed class WorkflowState
     internal Dictionary<(string App, bool Browser),Target> Origins { get; } = [];
     internal Dictionary<int,WorkflowOutputs> Writers { get; } = [];
     internal Dictionary<int,WorkflowOutput> Files { get; } = [];
+    // Keep generated pixels in memory across a pause. Only the actual
+    // attachment operation needs a file on disk.
+    internal Dictionary<int,BitmapSource> Images { get; } = [];
     internal string? DocumentFolder { get; init; }
+
+    internal WorkflowOutput? CheckSource(WorkPhase part) =>
+        part.Kind=="image" && Images.ContainsKey(part.From) ? null : VerifiedFile(part);
 
     internal WorkflowOutput VerifiedFile(WorkPhase part)
     {
@@ -96,6 +102,7 @@ internal sealed partial class Agent
     internal WorkflowState WorkflowState { get; init; } = new();
     internal Action<int>? PhaseChanged { get; init; }
     internal Action<BitmapSource>? PreviewCapture { get; init; }
+    internal Action<BitmapSource>? PreviewDrawing { get; init; }
     internal Action<nint>? ContinuousPhase { get; init; }
     internal string PendingActivity { get; private set; } = "";
 
@@ -134,7 +141,7 @@ internal sealed partial class Agent
     }
 
     async Task<string> OperatePhase(Target target, WorkPhase phase, PointerWindow pointer, CancellationToken ct,
-        WorkflowOutput? output=null, DesktopImage? image=null)
+        WorkflowOutput? output=null, DesktopImage? image=null, DrawingOutput? drawing=null)
     {
         // A fresh action loop prevents popup stacks, budgets, completion flags,
         // and stale item identifiers from following us across applications.
@@ -143,8 +150,9 @@ internal sealed partial class Agent
             Avoid = Avoid, Reveal = Reveal, SystemMouse = SystemMouse, SystemDragOnly = SystemDragOnly,
             Closures = Closures, RenewTimeout = RenewTimeout, VisualFirst = phase.Visual,
             TurnBased = phase.TurnBased, TrackMotion = phase.TrackMotion, Drawing = phase.Drawing,
-            NewDocument = image!=null || phase.NewDocument, Controls = Controls, ActiveTarget = target, SharedPointer = pointer,
-            Image = image
+            NewDocument = image!=null || phase.NewDocument && !phase.ProducesDrawing,
+            Controls = Controls, ActiveTarget = target, SharedPointer = pointer,
+            Image = image, DrawingResult = drawing
         };
         phaseWorker = LastWorker = child;
         try
@@ -279,7 +287,7 @@ internal sealed partial class Agent
                     // already have an identity and never trigger a folder scan.
                     if (!state.Files.ContainsKey(part.From) && state.Writers.TryGetValue(part.From,out var writer))
                         state.Files.Add(part.From,await writer.ResolveAsync(ct));
-                    output = state.VerifiedFile(part);
+                    output = state.CheckSource(part);
                 }
                 if (part.Op != "stop") target = await Enter(target, part);
                 pinned.Add(target!);
@@ -323,8 +331,27 @@ internal sealed partial class Agent
                         done.Add(UiLang.Pick("已打开 ", "Opened ") + target!.AppLabel);
                         Mark(done[^1]);
                         break;
+                    case "deliver":
+                    {
+                        using var copy = output!=null ? null : await Task.Run(() =>
+                            ImageCopy.Write(state.Images[part.From],ImageOrigin.Drawing,false,ct,null),ct);
+                        done.Add(await OperatePhase(target!,part,pointer,ct,output ?? copy!.Attachment!));
+                        pinned[index]=LastWorker?.ContextTarget ?? ActiveTarget!;
+                        if (!phases.Skip(index+1).Any(p=>p.From==part.From)) state.Images.Remove(part.From);
+                        break;
+                    }
                     default:
-                        done.Add(await OperatePhase(target!, part, pointer, ct, output));
+                        var drawing = part.ProducesDrawing && phases.Any(p=>p.From==index+1)
+                            ? new DrawingOutput(target!) : null;
+                        var summary = await OperatePhase(target!, part, pointer, ct, drawing:drawing);
+                        if (drawing!=null)
+                        {
+                            var result = drawing.Result ?? throw new InvalidOperationException(UiLang.Pick(
+                                "未看到本次绘制的成品，未发送。","No finished drawing was observed. Nothing sent."));
+                            state.Images.Add(index+1,result);
+                            PreviewDrawing?.Invoke(result);
+                        }
+                        done.Add(summary);
                         pinned[index] = LastWorker?.ContextTarget ?? ActiveTarget!;
                         break;
                 }

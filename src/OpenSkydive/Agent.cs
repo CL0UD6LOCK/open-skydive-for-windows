@@ -33,6 +33,8 @@ internal sealed partial class Agent(IPlanner planner, Action<string> status, boo
             c.Role is "Button" or "RadioButton" or "SplitButton" or "CheckBox" or "MenuItem" or "Hyperlink" or "Edit"));
     internal bool VisualFirst { get; set; }
     internal bool Drawing { get; set; }
+    // Only armed for a drawing referenced by a later workflow phase.
+    DrawingOutput? DrawingResult { get; init; }
     internal int VisualRounds { get; private set; }
     internal int ModelCalls { get; private set; }
     internal Action? RenewTimeout { get; init; }
@@ -543,6 +545,8 @@ internal sealed partial class Agent(IPlanner planner, Action<string> status, boo
                 : null;
             if (editor?.SearchField == true)
                 throw new ComposerFocusException(UiLang.Pick("落点在搜索框，未输入。", "The target is a search box. Nothing typed."));
+            var dab = DrawingResult != null && editor == null && IsCanvasDab(view,s,point);
+            if (dab) await DrawingResult!.Before(target,view,s,ct);
             await PointerWindow.DispatchOnce(target, commit =>
             {
                 if (FrameWatch.Changed(target, view, s, ct, settle: TurnBased && program==null, program:program))
@@ -558,6 +562,7 @@ internal sealed partial class Agent(IPlanner planner, Action<string> status, boo
                     WindowImage.PointerGesture(target,null,view,s,point,true,commit,Attempted,ct,button);
                 else WindowImage.Click(target, view.Bounds, point, ct, button, commit, Attempted, rapid: program!=null);
             }, TimeSpan.FromSeconds(5), ct);
+            if (dab) DrawingResult!.Committed(s);
         }
         else if (s.Op is "doubleClick" or "rightClick" or "scroll")
         {
@@ -1179,6 +1184,7 @@ internal sealed partial class Agent(IPlanner planner, Action<string> status, boo
                         VisualChanges = priorChanges?.Finish(target, view),
                         ReasoningRetries = Math.Max(RecoveryLevel(), unchanged ? Math.Max(1, attemptedGestures.Count) : 0),
                         Drawing = Drawing && preparations < 4, PendingMark = pendingMark,
+                        ExportDrawing = DrawingResult != null,
                         RecentStrokes = recentStrokes.Count==0 ? null : recentStrokes.Select(StrokeGeometry.Describe).ToArray(),
                         LastDrag = browser==null && lastPoint is {Op:"drag"} ? lastPoint : null }, history, ct, visualRecovery,
                         locateComposer ? message : null);
@@ -1938,6 +1944,16 @@ internal sealed partial class Agent(IPlanner planner, Action<string> status, boo
                 if (webWork?.Submitted == true) continue;
                 if (plan.Finish && !expectChange)
                 {
+                    if (DrawingResult is { HasMarks:true } && (view.Image == null || plan.Actions is not [] ||
+                        string.IsNullOrWhiteSpace(plan.Evidence)))
+                    {
+                        if (++incomplete>2) throw new InvalidOperationException(UiLang.Pick(
+                            "未能核对完成的画作，未发送。","Couldn't verify the finished drawing. Nothing sent."));
+                        history.Add("请重新观察本次画布，全部画好后用 finish 和 evidence 描述实际成品，不重画已完成的内容。");
+                        needImage = true;
+                        continue;
+                    }
+                    if (DrawingResult is { HasMarks:true }) await DrawingResult.Complete(target,view,ct);
                     if (webWork is { Written: true, Submitted: false })
                         Outcome = UiLang.Pick("已写入并核对正文。", "Editor text verified.");
                     if (view.Image != null && plan.Actions is [] && !string.IsNullOrWhiteSpace(plan.Evidence) &&
@@ -2035,8 +2051,11 @@ internal sealed partial class Agent(IPlanner planner, Action<string> status, boo
         if (await Read(() => FrameWatch.Changed(target, view, action, ct, settle: TurnBased, destination: dest), ct))
             throw new TargetUnavailableException("拖动起点或终点已变化，尚未按下。请按新画面重新定位。");
         popups.CheckParents(target);
+        var mark = DrawingResult != null && action.Mouse == "left";
+        if (mark) await DrawingResult!.Before(target,view,action,ct);
         Progress = UiLang.Pick(" 已尝试拖动，请核实当前画面。", " Drag attempted. Check the result.");
         await WindowImage.Drag(target, view.Bounds, start, end, action.Mouse == "middle", pointer, ct, SystemDrag,stroke);
+        if (mark) DrawingResult!.Committed(action);
         Count++;
         MadeProgress();
         Dispatched.Add(note);

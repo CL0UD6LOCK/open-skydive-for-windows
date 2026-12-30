@@ -7,7 +7,7 @@ using System.Windows.Media.Imaging;
 
 namespace OpenSkydive;
 
-internal enum ImageOrigin { Latest, Clipboard, Conversation, Saved }
+internal enum ImageOrigin { Latest, Clipboard, Conversation, Saved, Drawing }
 
 // A reference is resolved only for a local editing request. Never use the
 // agent's observation frames, clipboard history or a new desktop capture.
@@ -182,6 +182,7 @@ internal sealed class ImageCopy : IDisposable
     internal LocalDocument File { get; }
     internal ImageOrigin Origin { get; }
     internal FileHit? Original { get; private init; }
+    internal WorkflowOutput? Attachment { get; private init; }
     internal string Description => Origin switch
     {
         ImageOrigin.Clipboard => UiLang.Pick("正在打开剪贴板图片副本…","Opening a copy of the clipboard image…"),
@@ -199,17 +200,33 @@ internal sealed class ImageCopy : IDisposable
     internal static ImageCopy Write(BitmapSource source, ImageOrigin origin, bool only, CancellationToken ct, FileHit? original)
     {
         var path = Path.Combine(Path.GetTempPath(), $"SkyImage-{Guid.NewGuid():N}.png");
-        var output = new FileStream(path,FileMode.CreateNew,FileAccess.Write,FileShare.None);
+        bool drawing = origin == ImageOrigin.Drawing;
+        if (drawing && !OutputStamp.SafeDirectory(Path.GetDirectoryName(path) ?? ""))
+            throw new IOException(UiLang.Pick("无法准备本地图片附件。","Cannot prepare a local image attachment."));
+        var output = new FileStream(path,FileMode.CreateNew,FileAccess.ReadWrite,FileShare.None);
         try
         {
+            byte[]? digest = null;
             using (output)
             {
                 var encoder = new PngBitmapEncoder();
                 encoder.Frames.Add(BitmapFrame.Create(source));
                 encoder.Save(output);
+                if (drawing)
+                {
+                    output.Position=0;
+                    digest=System.Security.Cryptography.SHA256.HashData(output);
+                }
             }
             ct.ThrowIfCancellationRequested();
-            return new(path,origin,only) {Original=original};
+            WorkflowOutput? attachment=null;
+            if (drawing)
+            {
+                var stamp=OutputStamp.Read(path,true) ?? throw new IOException("Cannot verify the new PNG.");
+                attachment=new(path,"image",stamp,true,digest);
+                attachment.Verify();
+            }
+            return new(path,origin,only) {Original=original,Attachment=attachment};
         }
         catch { Remove(path); throw; }
     }

@@ -381,6 +381,7 @@ public partial class MainWindow : Window
             { Avoid = Avoid, Reveal = RevealPanel, SystemMouse = UseSystemMouse.IsChecked == true,
               SystemDragOnly = UseSystemDrag.IsChecked == true, Closures = resume?.Closures ?? closures,
               WorkflowState = flowState, PhaseChanged = i => ProgressPlan(i), PreviewCapture = AddCaptureCard,
+              PreviewDrawing = pixels => ShowImageCard(pixels,UiLang.Pick("画作","Drawing")),
               ContinuousPhase = handle => {
                   continuousTarget=handle;
                   if (handle==0 && HideDuringControl.IsChecked!=true)

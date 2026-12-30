@@ -68,6 +68,7 @@ internal record Snapshot(Box Bounds, List<ControlRef> Items, string? Image = nul
     internal Step? LastDrag { get; init; }
     internal string[]? RecentStrokes { get; init; }
     internal bool Drawing { get; init; }
+    internal bool ExportDrawing { get; init; }
     internal string? PendingMark { get; init; }
     internal bool CheckingSubmission { get; init; }
     internal VisualCounter? Baseline { get; init; }

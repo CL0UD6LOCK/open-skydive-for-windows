@@ -28,31 +28,46 @@ internal sealed partial class TemporaryClipboard
 
 internal static class WorkflowAttachment
 {
+    const string DrawingName = @"图像|图画|图片|绘画|画作|画布|插画|草图|简笔画|线稿|作品|(?:张|幅|这个|这|该|那|绘制的)[图画]|画好?的|刚画|\b(?:artwork|drawing|painting|picture|image|illustration|sketch|doodle|canvas)\b";
+    static string WithoutApp(string text, string? mention) => string.IsNullOrWhiteSpace(mention) ? text :
+        text.Replace(mention.Trim(),"",StringComparison.OrdinalIgnoreCase);
+    static bool LiteralMessage(string text) =>
+        DirectMessage.Parse(text)?.Content is ['“', .., '”'] or ['"', .., '"'] or ['「', .., '」'];
+
+    // A named output must travel through an attachment phase. Treating
+    // "send this image" as an ordinary chat task would send literal text.
+    internal static bool RefersToDrawing(string text, string? mention) =>
+        Regex.IsMatch(text,@"发给|发到|发送|传给|传到|分享|给.{1,64}发|\b(?:send|share)\b",RegexOptions.IgnoreCase) &&
+        Regex.IsMatch(WithoutApp(text,mention),DrawingName,RegexOptions.IgnoreCase) && !LiteralMessage(text);
+
     // The model names the destination, but only the user's own delivery
     // clause grants permission. Never use a name found merely on screen.
-    internal static bool Authorizes(string text, string recipient, string? appMention, bool document=false, bool adjacent=false)
+    internal static bool Authorizes(string text, string recipient, string? appMention, bool document=false, bool adjacent=false, bool drawing=false)
     {
         if (string.IsNullOrWhiteSpace(recipient)) return false;
         var clause=text.Replace(recipient,"",StringComparison.OrdinalIgnoreCase);
-        if (document)
+        if (document || drawing)
         {
-            // "Save, then send to X" can refer to the immediately preceding
-            // document. Do not infer that reference across an intervening task
-            // or when the clause explicitly names a different payload.
-            var payload=string.IsNullOrWhiteSpace(appMention) ? clause :
-                clause.Replace(appMention,"",StringComparison.OrdinalIgnoreCase);
-            if (Regex.IsMatch(payload,@"视频|录像|录屏|音频|录音|消息|图片|截图|照片|链接|其他|另一个|旧文件|\b(video|recording|audio|message|photo|image|link|another|other)\b",RegexOptions.IgnoreCase))
+            var payload=WithoutApp(clause,appMention);
+            if (Regex.IsMatch(payload,@"视频|录像|录屏|音频|录音|消息|截图|截屏|照片|链接|其他|另一个|旧文件|\b(video|recording|audio|message|photo|screenshot|link|another|other)\b",RegexOptions.IgnoreCase))
                 return false;
-            if (!Regex.IsMatch(payload,@"文档|word|docx|\bdocument\b",RegexOptions.IgnoreCase) &&
+            bool namesDocument=Regex.IsMatch(payload,@"文档|word|docx|\bdocument\b",RegexOptions.IgnoreCase);
+            bool namesDrawing=Regex.IsMatch(payload,DrawingName,RegexOptions.IgnoreCase);
+            if (document && namesDrawing || drawing && (namesDocument || LiteralMessage(text) ||
+                Regex.IsMatch(payload,@"之前|以前|另一|上次|旧[的图画]|原[图件]|本地|桌面上|磁盘|下载|图库|相册|[\\/]|\b(old|previous|original|existing|different|downloaded|desktop|disk)\b",RegexOptions.IgnoreCase)))
+                return false;
+            // An implicit "send it" is only grounded directly after its
+            // producer. Never substitute our output for another named item.
+            if (!namesDocument && !namesDrawing &&
                 (!adjacent || !Regex.IsMatch(payload,@"^(?:[\s，,。.;；！!]|保存后?|存好后?|再|然后|打开|接着|并|将|把|它|这个|该|文件|附件|通过|用|在|里|的|给|发送|发|分享|传给|到|[“”「」""]|\b(?:save|open|then|and|share|send|it|the|file|attachment|to|with|via|in|on|using)\b)+$",RegexOptions.IgnoreCase)))
                 return false;
         }
         if (recipient.Length>64 || recipient.Any(char.IsControl) ||
-            recipient!=recipient.Trim() || !document && !Regex.IsMatch(clause,
+            recipient!=recipient.Trim() || !document && !drawing && !Regex.IsMatch(clause,
                 @"视频|录像|录屏|文件|附件|录制|录音|音频|图片|截图|照片|成果|成品|把它|将它|\b(?:it|file|attachment|video|recording|clip|audio|screenshot|image|photo|output)\b", RegexOptions.IgnoreCase) ||
             Regex.IsMatch(recipient,
                 @"[、，,;；！？?]|^(?:他|她|他们|对方|所有人|群里|大家|我|them|her|him|anyone|all|everyone)$", RegexOptions.IgnoreCase) ||
-            Regex.IsMatch(text, @"别发|先别|不要|不用|禁止|不许|不发|取消|草稿|暂不|不必|怎么|如何|群发|仅|[？?]|\b(?:not|never|don't|avoid|draft|how|why|cancel|without)\b", RegexOptions.IgnoreCase))
+            Regex.IsMatch(text, @"别[发传把将给向]|先别|勿|不要|不用|禁止|不许|不发|取消|草稿|暂不|不必|不准|不可以|怎么|如何|群发|仅|[？?]|\b(?:not|never|don['’]t|avoid|draft|how|why|cancel|without)\b", RegexOptions.IgnoreCase))
             return false;
         var name = "[:：\\s]*[“「\"]?" + Regex.Escape(recipient) + "[”」\"]?";
         var app = string.IsNullOrWhiteSpace(appMention) ? "" :
@@ -70,11 +85,22 @@ internal static class WorkflowAttachment
 // A constrained observation, not an arbitrary action plan. No path, keyboard
 // command or file choice is ever taken from a model or the visible window.
 internal sealed record AttachmentView(string State, string? Recipient=null, string? Name=null,
-    int? Id=null, int? X=null, int? Y=null, string? Label=null, bool Single=false)
+    int? Id=null, int? X=null, int? Y=null, string? Label=null, bool Single=false, int[]? Preview=null)
 {
     internal bool To(string recipient) => recipient.Equals(Recipient?.Trim(), StringComparison.OrdinalIgnoreCase);
     internal bool Matches(string recipient, string name) =>
         Single && To(recipient) && name.Equals(Name, StringComparison.OrdinalIgnoreCase);
+    internal AttachmentView GroundImage(string recipient, string name, FrameWatch.Sample? source,
+        Snapshot before, Snapshot now, bool ownedPopup)
+    {
+        // A visible (possibly conflicting) name wins. Never replace it with a guess.
+        if (!string.IsNullOrWhiteSpace(Name) || !Single || !To(recipient) || source==null ||
+            State is not ("draft" or "outgoing") || now.LocalFrame==null ||
+            !AttachmentPreview.Matches(source, now.LocalFrame, Preview)) return this;
+        if (ownedPopup ? State!="draft" : before.Bounds!=now.Bounds || before.LocalFrame==null ||
+            AttachmentPreview.Matches(source, before.LocalFrame, Preview)) return this;
+        return this with { Name=name };
+    }
     internal Step? Submit(Snapshot view, string recipient, string name, bool attempted)
     {
         if (attempted || State!="draft" || !Matches(recipient,name)) return null;
@@ -106,8 +132,10 @@ internal sealed partial class DeepSeek : IAttachmentReview
             pasted=true 后只观察是否出现本次新增的一个文件附件。不能把路径文本当附件，不能误用旧消息。single 只有实际新增单个文件且没有其他内容时为 true。
             新附件在草稿区或确认框时用 draft，提供可见发送按钮编号或按钮原文与中心坐标。提交过后不得再提交。
             只有画面出现本次新增的己方文件消息、没有失败或待发送标志才用 outgoing。输入框变空、弹窗消失均不足以证明发送。无法确认或加载中用 wait。
+            imageFile=true 时，可能只显示图片缩略图。仅在能确定为本次新增的唯一图片草稿或己方消息时，按同样规则填 draft 或 outgoing。无文件名则 name=null，增加 "preview":[左,上,右,下]，填整张缩略图边界的全图千分比，不含外框、头像或其他内容。不能猜测文件名。发送按钮仍用单独的 x,y。
             """;
-        var data=JsonSerializer.Serialize(new { to, name, pasted=before!=null, submitted,
+        var imageFile=FileFinder.MatchesKind(name,"image");
+        var data=JsonSerializer.Serialize(new { to, name=imageFile ? null : name, imageFile, pasted=before!=null, submitted,
             changed=MessageEvidence.Changes(before?.LocalFrame,view.LocalFrame),
             before=before?.Items.Select(c=>c.Describe(before.Bounds)),
             current=view.Items.Select(c=>c.Describe(view.Bounds)) },Json);
@@ -128,6 +156,8 @@ internal sealed partial class Agent
             TabCloseRequest.BrowserWindow(target)) throw Unverified();
         file.Verify();
         var name=Path.GetFileName(file.Path);
+        var photo=file.Kind=="image" && autoVision;
+        var sample=photo ? await Task.Run(()=>AttachmentPreview.Load(file.Path),ct) : null;
         var request=new DirectMessage(recipient,"");
         Snapshot? baseline=null;
         bool submitted=false, searched=false;
@@ -166,7 +196,9 @@ internal sealed partial class Agent
             if (view.Loading || view.InMenu) continue;
             var selected=MessageEvidence.Selected(view,request);
             var editor=MessageEvidence.Editor(view);
-            bool local=baseline==null && selected!=null && editor!=null && MessageEvidence.NamedComposer(editor);
+            // For images a text-only UIA value can hide a non-text draft. Inspect the
+            // composer visually as well and retain this frame for receipt comparison.
+            bool local=!photo && baseline==null && selected!=null && editor!=null && MessageEvidence.NamedComposer(editor);
             AttachmentView check;
             // A freshly added, explicitly self-attributed file receipt can
             // be checked without asking vision to transcribe a filename.
@@ -189,6 +221,8 @@ internal sealed partial class Agent
             if (baseline!=null)
             {
                 if (MessageEvidence.ConflictingRecipient(view,request)) throw Unverified();
+                if (photo) check=check.GroundImage(recipient,name,sample,baseline,view,
+                    target!=initial && popups.Root==initial && popups.Recipient==recipient);
                 if (check.State=="outgoing" && target==initial && check.Matches(recipient,name) &&
                     (Signature(baseline)!=Signature(view) || MessageEvidence.Changes(baseline.LocalFrame,view.LocalFrame) is {Length:>0}))
                 {
@@ -256,7 +290,7 @@ internal sealed partial class Agent
                     await Read(()=>
                     {
                         if (selected!=null && !MessageEvidence.StillSelected(selected,request) ||
-                            editor!=null && DraftText(editor) is not "") throw Unverified();
+                            editor!=null && (DraftText(editor) is { } text ? text.Length>0 : !photo)) throw Unverified();
                         return Desktop.CheckKeyboard(target,editor,ct,focus);
                     },ct);
                     HoverInput.CheckTakeover();

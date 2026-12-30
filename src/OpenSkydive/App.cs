@@ -24,7 +24,7 @@ internal static class App
         if (args is ["--overlay-test"]) return Acceptance.OverlayTest(app);
         if (args is ["--launcher-test"]) return Acceptance.LauncherTest(false, "");
         if (args is ["--launcher-live", var clientName]) return Acceptance.LauncherTest(true, clientName);
-        if (args is ["--workflow-test" or "--workflow-live" or "--workflow-sandbox" or "--workflow-pointer-test" or "--workflow-handoff-test" or "--workflow-document-test" or "--workflow-document-cold"]) return Acceptance.WorkflowCheck(app, args[0]);
+        if (args is ["--workflow-test" or "--workflow-live" or "--workflow-sandbox" or "--workflow-pointer-test" or "--workflow-handoff-test" or "--workflow-document-test" or "--workflow-document-cold" or "--workflow-drawing-live"]) return Acceptance.WorkflowCheck(app, args[0]);
         if (args is ["--measure-window", var process]) return Acceptance.MeasureWindow(process);
         if (args is ["--measure-provider", var provider]) return Acceptance.MeasureWindow(provider, visibleOnly: true);
         if (args is ["--measure-pair", var source, var start]) return Acceptance.MeasureWindow(source, pairName: start);

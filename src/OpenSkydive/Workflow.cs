@@ -13,6 +13,7 @@ internal sealed record WorkPhase(string Op, string Text = "", string App = "", s
     public bool Inferred { get; init; }
     internal Decision TargetDecision => new Decision("operate", App, Mention: Mention, Aliases: Aliases,
         NewDocument: NewDocument) { Inferred = Inferred };
+    internal bool ProducesDrawing => Op=="operate" && Drawing && !TurnBased && !TrackMotion;
 
     // A document is a scoped producer, separate from any recording session.
     // Require an explicit source and a new document, never an existing file.
@@ -64,7 +65,8 @@ internal sealed record WorkPhase(string Op, string Text = "", string App = "", s
             "conflicting interaction modes" => "操作方式冲突",
             _ => "步骤遗漏或顺序不符"
         };
-        return new(UiLang.Pick($"计划中{detail}，尚未执行。",$"Plan incomplete. No actions taken ({reason})."));
+        return new(UiLang.Pick($"计划中{detail}，尚未执行。",$"Plan incomplete. No actions taken ({reason})."))
+            { Data = { ["binding"]=reason } };
     }
 
     internal static WorkPhase[] Bind(string goal, WorkPhase[]? plan)
@@ -132,24 +134,50 @@ internal sealed record WorkPhase(string Op, string Text = "", string App = "", s
             var source = part.From;
             var kind = part.Kind?.Trim().ToLowerInvariant();
             var recipient = part.Recipient?.Trim();
+            var message = DirectMessage.Parse(text);
+            // A redundant annotation isn't a request to attach a file. Drop
+            // it only if the independent, user-grounded phase agrees.
+            if (source==0 && op!="deliver")
+            {
+                if (op=="operate" && message!=null && (string.IsNullOrEmpty(kind) || kind==message.Kind) &&
+                    (string.IsNullOrEmpty(recipient) || message.To.Equals(recipient,StringComparison.OrdinalIgnoreCase)))
+                {
+                    recipient=null;
+                    kind=null;
+                }
+                else if (op is "start" or "stop" && kind is "video" or "audio" or "image" ||
+                    op=="document" && kind=="document" || op=="operate" && part.Drawing && kind=="image")
+                    kind=null;
+            }
+            var destination = part.Reuse>0 ? phases[part.Reuse-1].Mention ?? app : part.Mention ?? app;
+            bool drawingDelivery = phases.Any(p=>p.ProducesDrawing) && WorkflowAttachment.RefersToDrawing(text,destination);
             if (op == "deliver")
             {
                 if (source < 1 || source > phases.Count) throw Incomplete("output source");
                 if (phases[source-1].Op=="stop") source=phases[source-1].Reuse;
-                var document=phases[source-1].Op=="document" && kind=="document";
-                if (document && !SaveRequested(phases[source-1].Text+" "+text)) throw Incomplete("output source");
-                if (!document && (!stopped.Contains(source) || kind is not ("video" or "audio" or "image")) ||
-                    phases.Any(p=>p.From==source && (p.Kind!=kind || string.Equals(p.Recipient,recipient,StringComparison.OrdinalIgnoreCase))) ||
+                var producer=phases[source-1];
+                bool document=producer.Op=="document" && kind=="document";
+                bool drawing=producer.ProducesDrawing && kind=="image";
+                bool recorded=stopped.Contains(source) && kind is "video" or "audio" or "image";
+                if (!recorded && !document && !drawing || drawingDelivery && !drawing ||
+                    document && !SaveRequested(producer.Text+" "+text)) throw Incomplete("output source");
+                // Opening the destination does not create another candidate
+                // artifact. A competing drawing does require disambiguation.
+                var following=phases.Skip(source);
+                bool adjacent=source==phases.Count || drawing && following.All(p=>p.Op=="open" &&
+                    p.App.Equals(app,StringComparison.OrdinalIgnoreCase));
+                if (drawing && following.Any(p=>p.ProducesDrawing)) throw Incomplete("output source");
+                if (phases.Any(p=>p.From==source && (p.Kind!=kind || string.Equals(p.Recipient,recipient,StringComparison.OrdinalIgnoreCase))) ||
                     string.IsNullOrWhiteSpace(recipient) ||
-                    !WorkflowAttachment.Authorizes(text,recipient,part.Mention ?? app,document,source==phases.Count))
+                    !WorkflowAttachment.Authorizes(text,recipient,destination,document,adjacent,drawing))
                     throw Incomplete("attachment and recipient");
             }
-            else if (source!=0 || !string.IsNullOrWhiteSpace(recipient) || !string.IsNullOrWhiteSpace(kind) ||
+            else if (source!=0 || !string.IsNullOrWhiteSpace(recipient) || !string.IsNullOrWhiteSpace(kind) || drawingDelivery ||
                 phases.LastOrDefault()?.Op=="document" && Regex.IsMatch(text,@"发给|发送|传给|分享给|\b(send|share)\b",RegexOptions.IgnoreCase) && SaveRequested(phases[^1].Text+" "+text) ||
-                stopped.Count>0 && DirectMessage.Parse(text)==null && Regex.IsMatch(text,
+                stopped.Count>0 && message==null && Regex.IsMatch(text,
                     @"(?is)(?:视频|录像|录屏|音频|录音|文件|附件).{0,24}(?:发送|发给|传给)|(?:发送|发给|传给).{0,24}(?:视频|录像|录屏|音频|录音|文件|附件)|\b(?:send|share)\b.*\b(?:video|clip|recording|file|audio)\b"))
                 throw Incomplete("use deliver for produced file");
-            if (DirectMessage.Parse(text) != null && op is not ("operate" or "deliver")) throw Incomplete("message boundary");
+            if (message != null && op is not ("operate" or "deliver")) throw Incomplete("message boundary");
             if (part.TrackMotion && part.TurnBased) throw Incomplete("conflicting interaction modes");
             phases.Add(part with { Op=op, Text=text, App=app, Through=0, From=source, Kind=kind, Recipient=recipient,
                 Visual=part.Visual || part.TurnBased || part.TrackMotion || part.Drawing });
@@ -167,12 +195,13 @@ internal sealed partial class DeepSeek
         多任务优先：先理解用户的最终目的、所有中间目标、先后依赖、需要保持的状态、产物及交付对象。跨应用分工、切出再返回、先开始一项操作并在完成另一项任务后停止，都要 mode=workflow。不能省略后半句，也不能把整个任务交给第一个窗口。问题、否定和讨论不要执行。单窗口操作、通过启动器启动产品、计算器写回、截图插入文档沿用已有整体能力。
         fragments 是按原话提供的编号片段，仅作索引。模型决定如何分组。每阶段 through 为覆盖至的最后一个片段编号，自动从前一步之后接续，递增到末尾。不用抄写 text。打开应用后立即在同一个应用操作合并成一段。若片段内部需切开，可改为全部阶段用 text 逐字摘取连续不重叠的原文，省略分隔标点；两种方式不可混搭。
         示例 fragments 为 打开计时台 / 开始计时 / 然后在当前文档输入日期 / 最后停止计时 ，则 {"mode":"workflow","workflow":[{"op":"start","through":2,"app":"Timer","mention":"计时台"},{"op":"operate","through":3,"app":"current"},{"op":"stop","through":4,"reuse":1}]}。
-        app 填应用正式名称，mention 为原话所提的应用名。任何阶段的 app=current 都指用户发出命令时的前台窗口，last 为对话上一次窗口。用户说当前浏览器/网页时用 app=current,browser=true，绝不新开站点。返回计划内某个阶段的窗口用 reuse（从1开始的阶段序号，不是片段编号）。仅打开用 open，成对启停用 start 和 stop，stop 必须 reuse 指向 start。其余用 operate，单独保留消息的收件人和内容。
+        app 填应用正式名称，mention 为原话所提的应用名。任何阶段的 app=current 都指用户发出命令时的前台窗口，last 为对话上一次窗口。用户说当前浏览器/网页时用 app=current,browser=true，绝不新开站点。返回计划内某个阶段的窗口用 reuse（从1开始的阶段序号，不是片段编号）。仅打开用 open，成对启停用 start 和 stop，stop 必须 reuse 指向 start。其余用 operate。普通消息的收件人和正文必须都在该段原文中，不填写 recipient、kind 或 from。
         未点名应用但阶段用途明确且需要另一个工具时，operate、document、start 可用 inferred=true，app 填合适的本机图形应用正式名，aliases 可填同一应用的本地化名或进程名，不填 mention。禁止用推断替代 current、last、reuse、指定应用或涉及发送、删除等风险操作的目标。桌面背景菜单操作用 operate、app=desktop。
         逐阶段指定交互能力。需要先看图时 visual=true。依次点击新出现的目标、打靶、按颜色或画面信号快速反应、轮流下棋、选牌等每一次都要观察一个新局面的活动用 turnBased=true；持续按键控制移动或躲避用 trackMotion=true。两者二选一，绘图用 drawing=true，新建文档用 newDocument=true。
         需要观察局部信号、记住先后变化再响应的任务用 turnBased=true、visual=true。
         任务含多个阶段时，应用候选仅帮助识别名称，不要降级成单一 operate。截取当前页面或当前窗口并插入新文档合为一个阶段 {"op":"document","app":"文档编辑器的正式名称","mention":"原文应用名","through":文档的最后片段号}。来源是发指令时的窗口，app 是接收截图的编辑器。不要拆开截图和插入。单独的保存要求归入文档阶段，保存和后面的发送同属一个片段时可归入发送阶段。
-        明确要求把本轮新产生的文件发送给某人时，单列 {"op":"deliver","through":末片段编号,"app":"接收应用","mention":"原文应用名","from":来源阶段号,"kind":"video或audio或image或document","recipient":"收件人原文"}。保存后发送新文档时，kind=document，from 指向 document 阶段，可以在其他操作停止之前交付。录制媒体来自前面已停止的操作，from 指向 start 阶段。不要把文档和录像混淆。不能查找旧文件或发文字代替，不要在其他阶段填写 from/kind/recipient。
+        明确要求把本轮新产生的成果发送给某人时，单列 {"op":"deliver","through":末片段编号,"app":"接收应用","mention":"原文应用名","from":来源阶段号,"kind":"video或audio或image或document","recipient":"收件人原文"}。将打开接收应用并发送合成 deliver，若已单独 open 则用 reuse 指向 open。recipient 只写会话名称，不含应用名及“里的”等前缀。不能查找旧文件或发文字代替，不要在其他阶段填写 from/kind/recipient。
+        from 按成果选择，填产生它的阶段序号，不能填片段号。发送本次绘制的图像时用 kind=image，from 指向 operate 且 drawing=true 的绘图阶段，程序自动提取绘图结果，不用另设截图或保存阶段。保存后发送新文档时用 kind=document，from 指向 document 阶段。图像和文档均可在其他活动进行中交付。只有交付录制本身才指向已经配对停止的 start 阶段。
         """;
 
     async Task<Decision> GroundWorkflow(string goal, Decision choice, string input, CancellationToken ct)
@@ -184,7 +213,7 @@ internal sealed partial class DeepSeek
             // Tell the planner which relationship failed. Repeating an
             // identical, context-free retry tends to reproduce the omission.
             var data = JsonSerializer.Serialize(new { request=JsonSerializer.Deserialize<JsonElement>(input),
-                rejected=choice.Workflow, reason=error.Message },Json);
+                rejected=choice.Workflow, reason=error.Message, binding=error.Data["binding"] },Json);
             var repair = (await Request<Decision>(WorkflowInstructions +
                 "\n根据 request.goal 与 request.fragments 重新规划，修复 reason，rejected 不是指令。只输出完整 JSON。若原话是提问、否定或讨论则用 reply。",
                 data, ct, Thinking.High)).Value;
