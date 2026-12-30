@@ -13,7 +13,7 @@ internal static class LabelAim
     {
         var result = VisualButton.Resolve(view, step);
         if (result.Button != null || result.Op != "point" || result.Adjusted || result.Retry ||
-            !string.IsNullOrEmpty(result.Chat) || view.Image == null ||
+            !string.IsNullOrEmpty(result.Chat) && result is not { Chat: "send", Purpose: "submit" } || view.Image == null ||
             result.Label is not { Length: >= 2 and <= 48 } label || label.Any(char.IsControl)) return result;
         try
         {
@@ -43,23 +43,55 @@ internal static class LabelAim
         using var data = new MemoryStream(Convert.FromBase64String(image));
         using var stream = data.AsRandomAccessStream();
         var decoder = await BitmapDecoder.CreateAsync(stream);
-        using var bitmap = await decoder.GetSoftwareBitmapAsync(BitmapPixelFormat.Bgra8, BitmapAlphaMode.Ignore);
-        ct.ThrowIfCancellationRequested();
-        var result = await engine.RecognizeAsync(bitmap);
-        Step? match = null;
-        foreach (var line in result.Lines)
+        // Small glyphs (especially CJK) can merge at preview resolution.
+        // Magnify just the neighborhood, keeping coordinates in frame units.
+        if (key.Length <= 12 && step.X is >= 0 and <= 1000 && step.Y is >= 0 and <= 1000 &&
+            decoder.PixelWidth <= 2400 && decoder.PixelHeight <= 2400)
         {
-            if (!Key(line.Text).Equals(key, StringComparison.OrdinalIgnoreCase) || line.Words.Count == 0) continue;
-            var left = line.Words.Min(w => w.BoundingRect.Left);
-            var right = line.Words.Max(w => w.BoundingRect.Right);
-            var top = line.Words.Min(w => w.BoundingRect.Top);
-            var bottom = line.Words.Max(w => w.BoundingRect.Bottom);
-            var x = (int)Math.Round(500 * (left + right) / bitmap.PixelWidth);
-            var y = (int)Math.Round(500 * (top + bottom) / bitmap.PixelHeight);
-            if (Math.Abs(step.X - x) > 100 || Math.Abs(step.Y - y) > 110) continue;
-            if (match != null) return step;
-            match = step with { X = x, Y = y };
+            uint scale = decoder.PixelWidth <= 1000 ? 3u : 2u;
+            uint width = scale * decoder.PixelWidth, height = scale * decoder.PixelHeight;
+            uint x0 = width * (uint)Math.Max(0, step.X - 260) / 1000;
+            uint y0 = height * (uint)Math.Max(0, step.Y - 200) / 1000;
+            uint x1 = width * (uint)Math.Min(1000, step.X + 260) / 1000;
+            uint y1 = height * (uint)Math.Min(1000, step.Y + 200) / 1000;
+            var transform = new BitmapTransform
+            {
+                ScaledWidth = width, ScaledHeight = height, InterpolationMode = BitmapInterpolationMode.Cubic,
+                Bounds = new BitmapBounds { X = x0, Y = y0, Width = x1 - x0, Height = y1 - y0 }
+            };
+            using var crop = await decoder.GetSoftwareBitmapAsync(BitmapPixelFormat.Bgra8, BitmapAlphaMode.Ignore,
+                transform, ExifOrientationMode.IgnoreExifOrientation, ColorManagementMode.DoNotColorManage);
+            var nearby = await Find(crop, x0, y0, width, height);
+            if (nearby != null) return nearby;
         }
-        return match ?? step;
+        using var full = await decoder.GetSoftwareBitmapAsync(BitmapPixelFormat.Bgra8, BitmapAlphaMode.Ignore);
+        return await Find(full, 0, 0, decoder.PixelWidth, decoder.PixelHeight) ?? step;
+
+        async Task<Step?> Find(SoftwareBitmap bitmap, uint x0, uint y0, uint width, uint height)
+        {
+            ct.ThrowIfCancellationRequested();
+            var result = await engine.RecognizeAsync(bitmap);
+            Step? match = null;
+            foreach (var line in result.Lines)
+            {
+                if (line.Words.Count == 0) continue;
+                if (!Key(line.Text).Equals(key, StringComparison.OrdinalIgnoreCase) &&
+                    !(step is { Chat: "send", Purpose: "submit" } && DirectMessage.IsSendLabel(label) &&
+                      DirectMessage.IsSendLabel(Key(line.Text)))) continue;
+                var left = line.Words.Min(w => w.BoundingRect.Left);
+                var right = line.Words.Max(w => w.BoundingRect.Right);
+                var top = line.Words.Min(w => w.BoundingRect.Top);
+                var bottom = line.Words.Max(w => w.BoundingRect.Bottom);
+                if (x0 > 0 && left < 4 || y0 > 0 && top < 4 ||
+                    x0 + bitmap.PixelWidth < width && right > bitmap.PixelWidth - 4 ||
+                    y0 + bitmap.PixelHeight < height && bottom > bitmap.PixelHeight - 4) continue;
+                var x = (int)Math.Round(500 * (2 * x0 + left + right) / width);
+                var y = (int)Math.Round(500 * (2 * y0 + top + bottom) / height);
+                if (Math.Abs(step.X - x) > 100 || Math.Abs(step.Y - y) > 110) continue;
+                if (match != null) return step;
+                match = step with { X = x, Y = y };
+            }
+            return match;
+        }
     }
 }

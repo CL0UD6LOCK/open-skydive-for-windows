@@ -13,7 +13,7 @@ internal sealed record DirectMessage(string To, string Content)
         Regex.IsMatch(Content, @"表情|\bemojis?\b|\bemoticons?\b", RegexOptions.IgnoreCase) ? "emoji" : "text";
 
     internal static bool IsSubmitFollowup(string goal) => Regex.IsMatch(goal.Trim(),
-        @"^(?:(?:请|帮我|直接|现在)?(?:点击?|按下?)?(?:发送|发出去|发出)(?:按钮)?[啊呀吧呢]?|(?:please )?(?:(?:click|press) )?send(?: it)?(?: now)?)[!！。.]*$",
+        @"^(?:(?:请|帮我|直接|现在|继续)?(?:点击?|按下?)?(?:发送|发出去|发出)(?:按钮)?[啊呀吧呢]?|(?:please )?(?:(?:click|press) )?send(?: it)?(?: now)?)[!！。.]*$",
         RegexOptions.IgnoreCase | RegexOptions.CultureInvariant);
 
     internal string Body(string proposed, DateTimeOffset now)
@@ -66,7 +66,7 @@ internal sealed record DirectMessage(string To, string Content)
 
     internal bool Matches(Step step) => To.Equals(step.Recipient?.Trim(), StringComparison.OrdinalIgnoreCase);
     internal static bool IsSendLabel(string? label) => label != null &&
-        Regex.IsMatch(label.Trim(), @"^(发送|发出|send)(\s*[(（].{1,18}[)）])?$", RegexOptions.IgnoreCase);
+        Regex.IsMatch(label.Trim(), @"^&?(?:发[送出]|傳送|發送|发送消息|send(?:\s*message)?)(\s*[(（].{1,18}[)）])?$", RegexOptions.IgnoreCase);
 
     internal bool Allows(Step step, string label)
     {

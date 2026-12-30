@@ -123,10 +123,10 @@ internal sealed partial class Agent(IPlanner planner, Action<string> status, boo
     }
     static async Task<T> Read<T>(Func<T> task, CancellationToken ct) => await Task.Run(task, ct).WaitAsync(TimeSpan.FromSeconds(5), ct);
     internal static async Task SendText(Target target, ControlRef? item, string text, CancellationToken ct,
-        Action<int>? sent = null, EditorSession? editor = null)
+        Action<int>? sent = null, EditorSession? editor = null, System.Windows.Automation.AutomationElement? initialFocus = null)
     {
         string value = Normalize(text);
-        System.Windows.Automation.AutomationElement? verified = null;
+        var verified = initialFocus;
         for (int i = 0; i < value.Length;)
         {
             if (editor != null) await editor.Ensure(value, i);
@@ -153,8 +153,6 @@ internal sealed partial class Agent(IPlanner planner, Action<string> status, boo
         bool field = c.Role is "Edit" or "ComboBox" || checkPage != null;
         var before = field ? (await InspectEditor(t, c, checkPage, ct)).Value
             : await Read(() => Desktop.ReadText(c), ct);
-        if (s.Chat == "compose" && !string.IsNullOrEmpty(before?.TrimEnd('\r', '\n', '\u200b')))
-            throw new InvalidOperationException(UiLang.Pick("消息输入区已有草稿，未混入新内容。", "The composer already has a draft. No text added."));
         bool replaceBody = !replaceQuery && s.Purpose == "replace";
         bool paste = checkPage != null && !replaceQuery &&
             (c.KeyboardOnly || replaceBody || s.Purpose == "insert" || s.Text.IndexOfAny(['\n', '\t']) >= 0);
@@ -392,7 +390,7 @@ internal sealed partial class Agent(IPlanner planner, Action<string> status, boo
             throw new TargetUnavailableException("目标按钮上方存在其他控件，未点击。");
         if (s is { Chat: "send", Purpose: "submit" } && !string.IsNullOrWhiteSpace(button) && !DirectMessage.IsSendLabel(button))
             throw new TargetUnavailableException(UiLang.Pick("落点不在发送按钮上，未点击。", "Not over the Send button. No click."));
-        if (BodyClick(s) && !string.IsNullOrWhiteSpace(button))
+        if ((BodyClick(s) || PrepareMedia(s)) && !string.IsNullOrWhiteSpace(button))
             throw new TargetUnavailableException(UiLang.Pick("输入区落点是按钮，正在重新定位。", "The composer target is a button. Relocating."));
         if (s is { Op: "point", Chat: "send", Purpose: not "submit" } && DirectMessage.Parse(goal) is { } picker &&
             !picker.CanPick(s, s.Button?.Name ?? button ?? label))
@@ -422,11 +420,23 @@ internal sealed partial class Agent(IPlanner planner, Action<string> status, boo
         void Attempted() => Progress = $" 已开始执行「{msg}」，结果未核实，请勿重复。";
         if (s.Op == "point")
         {
+            // A painted target can still expose a native editor. Some UI
+            // frameworks ignore posted mouse clicks when moving text focus.
+            var editor = BodyClick(s) || PrepareMedia(s)
+                ? view.Items.Where(i => i.Editable && i.Rect.Contains(point)).OrderBy(i => (long)i.Rect.Width * i.Rect.Height).FirstOrDefault()
+                : null;
+            if (editor?.SearchField == true)
+                throw new ComposerFocusException(UiLang.Pick("落点在搜索框，未输入。", "The target is a search box. Nothing typed."));
             await PointerWindow.DispatchOnce(target, commit =>
             {
                 if (FrameWatch.Changed(target, view, s, ct, settle: TurnBased))
                     throw new TargetUnavailableException("落点附近画面已变化，未执行点击。");
                 s.Button?.Recheck();
+                if (editor != null && editor.Role == "Edit")
+                {
+                    Desktop.ActAt(target, editor, point, commit, ct);
+                    return;
+                }
                 WindowImage.Click(target, view.Bounds, point, ct, button, commit, Attempted);
             }, TimeSpan.FromSeconds(5), ct);
         }
@@ -443,7 +453,13 @@ internal sealed partial class Agent(IPlanner planner, Action<string> status, boo
             if (hasFocus) await Read(() => { browser?.Check(target, view, control); return Desktop.CheckKeyboard(target, control, ct); }, ct);
             else await pointer.Click(target, control, ct, point, Attempted,
                 () => browser?.Check(target, view, control), () => status(UiLang.Pick("控件移动了，正在重新定位…", "Relocating a control…")));
-            if (s.Op == "type")
+            if (s.Op == "type" && s.Chat == "compose")
+            {
+                if (DirectMessage.Parse(goal) is not { Kind: "text" } request || !request.Matches(s) || control.SearchField || search)
+                    throw new InvalidPlanException();
+                await Compose(target, request, view, control, null, s.Text, browser, ct);
+            }
+            else if (s.Op == "type")
             {
                 var writtenField = await Write(target, control, s, id, replaceQuery, ct,
                     browser == null ? null : () => browser.Check(target, view, control), pointer);
@@ -538,12 +554,13 @@ internal sealed partial class Agent(IPlanner planner, Action<string> status, boo
         return current;
     }
 
-    async Task<Snapshot> WithImage(Target t, Browser? browser, Snapshot controls, bool media, CancellationToken ct, bool detail = false)
+    async Task<Snapshot> WithImage(Target t, Browser? browser, Snapshot controls, bool media, CancellationToken ct,
+        bool detail = false, bool extendCheck = true)
     {
         if (!autoVision) throw new InvalidOperationException("仅凭控件无法定位目标。设置中已关闭自动视觉，未发送截图。");
         status(UiLang.Pick($"自动看图 · {t.AppLabel} · 仅目标窗口", $"Vision · {t.AppLabel} · Target window only"));
         // Browser observations still require a fresh origin and document check.
-        var snapshot = browser == null ? await Controls.WithImage(t, controls, ct, detail, status) :
+        var snapshot = browser == null ? await Controls.WithImage(t, controls, ct, detail, status, extendCheck) :
             await Read(() => browser.Inspect(t, ct, true, media), ct);
         t.Guard(ct);
         if (controls.Location != snapshot.Location) throw new InvalidOperationException("看图前页面已切换，未发送截图。");
@@ -591,11 +608,15 @@ internal sealed partial class Agent(IPlanner planner, Action<string> status, boo
     {
         HashSet<nint> expansionAttempts = [];
         nint deferredImage = 0;
+        int imageTimeouts = 0;
+        bool tryNewControls = false;
         List<string> history = [];
         if (opened != null)
             history.Add($"已定位并激活目标应用「{opened.Name}」，来源「{opened.Source}」，对应当前进程 {target.Process}。可用控件已出现时直接继续，仅有明确加载迹象时等待，不要重复打开或切回启动器。");
         var message = DirectMessage.Parse(goal);
         Snapshot? conversation = null;
+        int composerMisses = 0;
+        bool preparedMedia = false;
         bool detail = false;
         var pointer = new PointerWindow { Avoid = Avoid };
         var first = target;
@@ -603,6 +624,7 @@ internal sealed partial class Agent(IPlanner planner, Action<string> status, boo
         Snapshot? last = null;
         bool expectChange = false;
         bool needImage = autoVision && browser == null && VisualFirst;
+        bool initialObservation = true;
         List<ControlRef> failed = [];
         Step? lastPoint = null;
         PointAttempts? attempts = null;
@@ -768,19 +790,24 @@ internal sealed partial class Agent(IPlanner planner, Action<string> status, boo
                     if (last?.InMenu != true) history.Add("已展开菜单，请在当前菜单中查找符合原目标的命令。");
                 }
                 var inMenu = view.InMenu;
-                var controlsOnly = inMenu || deferredImage == target.Handle;
-                if (controlsOnly)
-                {
-                    view = view.WithoutFailed(failed) with { ControlsOnly = true };
-                    if (view.Items.Count == 0) throw new InvalidOperationException(inMenu
-                        ? UiLang.Pick("菜单中没有可用选项。", "No available menu items.")
-                        : UiLang.Pick("窗口隐私检查超时，未发送截图。", "Window privacy check timed out. No screenshot was sent."));
-                }
+                var recoveringImage = deferredImage == target.Handle;
+                if (inMenu || recoveringImage) view = view.WithoutFailed(failed);
+                if (inMenu && view.Items.Count == 0)
+                    throw new InvalidOperationException(UiLang.Pick("菜单中没有可用选项。", "No available menu items."));
+                // A timed-out observation dispatched nothing. Give new controls
+                // one turn, then allow a fresh check even if the tree is empty.
+                var visibleControls = view.Items.Any(c => c.Legacy != null);
+                var controlsOnly = inMenu || recoveringImage && tryNewControls && view.Items.Count > 0;
+                tryNewControls = false;
+                if (controlsOnly) view = view with { ControlsOnly = true };
+                else if (recoveringImage) needImage = true;
+                else if (visibleControls && initialObservation) needImage = false;
+                initialObservation = false;
                 Plan plan;
                 bool focusedInput = Count > 0 && view.Items.Any(i => i.Editable && i.Focused);
                 if (calculation is { Tail.Length: 0 } && result != null && !DidWrite && !view.InMenu && BodyOf(view) is { } body)
                     plan = new Plan([new Step("type", body.Id, result, Append: calculation.Append)], true);
-                else if (!controlsOnly && (needImage || view.Items.Count == 0 || Controls.UsesImages(target) && !focusedInput ||
+                else if (!controlsOnly && (needImage || view.Items.Count == 0 || Controls.UsesImages(target) && !focusedInput && !visibleControls ||
                     autoVision && browser != null && webWork?.NeedsBody == true &&
                         view.Items.Any(i => i.Focused && i.State == "Expanded") ||
                     autoVision && browser == null && view.Items.All(i => !i.Editable &&
@@ -803,22 +830,30 @@ internal sealed partial class Agent(IPlanner planner, Action<string> status, boo
                 if (plan.NeedVision || plan.Actions is [{ Op: "point" or "drag" } or { Op: "scroll" or "rightClick", Id: 0 }] || plan.Actions is [var hotkey] && Keypad(hotkey) ||
                     (autoVision && !controlsOnly && waitCount >= 2 && plan.Actions is [{ Op: "wait" }]))
                 {
-                    if (controlsOnly) throw new InvalidOperationException("截图检查超时，仅靠控件暂时无法定位。");
+                    if (inMenu) throw new InvalidOperationException("未能确定菜单命令，已保留菜单。");
                     if (plan.NeedVision && plan.Actions is { Length: > 0 })
                         throw new InvalidOperationException("看图请求不能同时执行操作。");
                     var captureAt = Environment.TickCount64;
-                    try { last = await WithImage(target, browser, view, media, ct, detail); }
+                    try { last = await WithImage(target, browser, view, media, ct, detail, extendCheck: !recoveringImage); }
                     catch (ImageCheckTimeout) when (browser == null)
                     {
                         CaptureMs += Environment.TickCount64 - captureAt;
+                        if (deferredImage != target.Handle) imageTimeouts = 0;
+                        if (++imageTimeouts > 2)
+                            throw new InvalidOperationException(UiLang.Pick("多次检查仍无法确认窗口隐私状态，未发送截图。", "Could not verify the window after retries. No screenshot was sent."));
                         deferredImage = target.Handle;
+                        tryNewControls = imageTimeouts == 1;
                         Controls.Reconsider(target);
                         status(UiLang.Pick("未发送截图，正在重新读取控件和输入焦点", "No screenshot sent. Rechecking controls and focus."));
                         history.Add("本轮截图保护检查超时，未发送画面或执行动作。改用新控件和焦点继续，不重复已执行的操作。");
+                        // Discard the frame, not the record of prior input.
                         last = null;
                         detail = false;
+                        await Task.Delay(100 * imageTimeouts, ct);
                         continue;
                     }
+                    deferredImage = 0;
+                    imageTimeouts = 0;
                     CaptureMs += Environment.TickCount64 - captureAt;
                     if (last.Loading)
                     {
@@ -970,7 +1005,10 @@ internal sealed partial class Agent(IPlanner planner, Action<string> status, boo
                             throw new InvalidPlanException();
                         if (step.Chat != "navigate" && !message.Matches(step))
                             throw new InvalidOperationException($"当前会话与收件人「{message.To}」不一致或无法核实，未发送。");
-                        plan = plan with { Actions = [PrepareMessage(message, step, view)], Finish = false };
+                        if (preparedMedia && PrepareMedia(step)) throw new InvalidPlanException();
+                        var next = PrepareMessage(message, step, view);
+                        if (!preparedMedia) next = await PreparePicker(message, next, view, ct);
+                        plan = plan with { Actions = [next], Finish = false };
                     }
                 }
                 catch (InvalidPlanException) when (!repairing)
@@ -1185,6 +1223,9 @@ internal sealed partial class Agent(IPlanner planner, Action<string> status, boo
                     }
                     try
                     {
+                        if (message != null && action.Chat is "compose" or "send" &&
+                            !view.InPopup && MessageEvidence.ConflictingRecipient(view, message))
+                            throw new ComposerFocusException(UiLang.Pick("列表中选中的会话与收件人不符。", "A different conversation is selected."));
                         bool verifyPoint = allowReaim && PointAttempts.Eligible(action);
                         if (verifyPoint || inspect || action.Op is "scroll" or "rightClick") plan = plan with { Finish = false };
                         var follow = (!plan.Finish || popups.InPopup) && browser == null &&
@@ -1244,17 +1285,35 @@ internal sealed partial class Agent(IPlanner planner, Action<string> status, boo
                         var nextWindow = follow ? await popups.AfterClick(target, ct, recipient) : null;
                         if (message != null)
                         {
-                            if (action.Chat == "navigate") conversation = null;
+                            if (action.Chat == "navigate") { conversation = null; preparedMedia = false; }
                             else if (!view.InPopup) conversation ??= view;
+                            if (PrepareMedia(action) || BodyClick(action))
+                            {
+                                Switching = false;
+                                if (nextWindow != null) throw new InvalidOperationException("输入区所在窗口已改变，未输入。");
+                                var box = action.Op == "click" ? view.Get(action.Id) : null;
+                                await Compose(target, message, view, box, box == null ? WindowImage.PointFor(view.Bounds, action) : null,
+                                    BodyClick(action) ? action.Expected : null, browser, ct);
+                                if (writesStarted != priorWrites)
+                                {
+                                    Count++;
+                                    Dispatched.Add(BodyClick(action) ? UiLang.Pick("已输入消息正文", "Entered message body")
+                                        : UiLang.Pick("已清理目标会话草稿", "Cleared the target conversation draft"));
+                                }
+                                if (PrepareMedia(action))
+                                {
+                                    preparedMedia = true;
+                                    conversation = null;
+                                    history.Add("已核实目标消息输入区为空，继续选择本次所需的媒体内容，禁止重复 prepare。");
+                                    needImage = view.Image != null;
+                                    expectChange = false;
+                                    break;
+                                }
+                            }
                             if (action.Chat == "send" || action.Chat == "compose" && action.Op == "type" || BodyClick(action))
                             {
                                 if (nextWindow != null) target = ActiveTarget = nextWindow;
                                 Switching = false;
-                                if (BodyClick(action))
-                                {
-                                    if (nextWindow != null) throw new InvalidOperationException("输入区所在窗口已改变，未输入。");
-                                    await WritePaintedMessage(target, action.Expected!, ct);
-                                }
                                 await VerifyMessage(goal, message, target, browser, pointer, conversation ?? view,
                                     action.Op == "type" ? action.Text : BodyClick(action) ? action.Expected : null, ct);
                                 return;
@@ -1276,6 +1335,18 @@ internal sealed partial class Agent(IPlanner planner, Action<string> status, boo
                             if (plan.Finish && action.Op == "point") Outcome = UiLang.Pick("已派发画面点击，弹窗已切换，操作结果尚未核实。", "Clicked. Dialog changed. Result unverified.");
                             break;
                         }
+                    }
+                    catch (ComposerFocusException ex) when (message != null && writesStarted == priorWrites && ++composerMisses <= 2)
+                    {
+                        Progress = "";
+                        history.Add(ex.Message + " 没有输入或发送。按新画面重新找会话的消息正文区，避开搜索框和无关编辑区。");
+                        status(UiLang.Pick("正在重新定位消息输入区", "Locating the message composer again"));
+                        last = null;
+                        lastPoint = null;
+                        attempts = null;
+                        expectChange = false;
+                        needImage = autoVision;
+                        break;
                     }
                     catch (Exception ex) when (Count == priorCount && Closures.Used == alreadyClosed && writesStarted == priorWrites &&
                         (ex is TargetUnavailableException || action.Op is ("search" or "type") &&

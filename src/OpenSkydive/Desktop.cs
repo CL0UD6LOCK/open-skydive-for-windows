@@ -13,7 +13,8 @@ internal record ControlRef(int Id, string Role, string Name, Box Rect, UI Elemen
     internal string? HostedLabel { get; init; }
     internal string? Owner { get; init; }
     internal MenuSurface? Menu { get; init; }
-    internal bool CanActivate => !Editable && (Role is "ListItem" or "TreeItem" or "DataItem") &&
+    internal LegacyTarget? Legacy { get; init; }
+    internal bool CanActivate => Legacy == null && !Editable && (Role is "ListItem" or "TreeItem" or "DataItem") &&
         State is not ("On" or "Off" or "Indeterminate") && !string.IsNullOrWhiteSpace(Name) && !Agent.IsSensitive(Name);
     internal string? ProviderId { get; init; }
     internal bool SearchField { get; init; }
@@ -47,6 +48,7 @@ internal record Snapshot(Box Bounds, List<ControlRef> Items, string? Image = nul
     internal bool ControlsOnly { get; init; }
     internal bool Loading { get; init; }
     internal ClickFeedback? Feedback { get; init; }
+    internal string? ReviewHint { get; init; }
     internal InteractionResult? Interaction { get; init; }
     internal string? PopupRecipient { get; init; }
     internal IReadOnlyList<VisualButton> Buttons { get; init; } = [];
@@ -77,7 +79,7 @@ internal static partial class Desktop
         ControlType.CheckBox,ControlType.ComboBox,ControlType.ListItem,ControlType.RadioButton,ControlType.Hyperlink,
         ControlType.MenuItem,ControlType.TabItem,ControlType.TreeItem,ControlType.SplitButton,ControlType.DataItem,ControlType.HeaderItem,ControlType.Custom,ControlType.ProgressBar];
     internal static Box ToBox(Rect r) => new((int)Math.Ceiling(r.Left), (int)Math.Ceiling(r.Top), (int)Math.Floor(r.Right), (int)Math.Floor(r.Bottom));
-    static string Short(string? s)
+    internal static string Short(string? s)
     {
         if (string.IsNullOrWhiteSpace(s)) return "";
         var v = s.Trim().Replace('\n', ' ').Replace('\r', ' ');
@@ -158,27 +160,37 @@ internal static partial class Desktop
             throw new InvalidOperationException("检测到密码框，未发送截图。");
     }
 
-    static bool IsSearch(string metadata) => System.Text.RegularExpressions.Regex.IsMatch(metadata,
+    internal static bool IsSearch(string metadata) => System.Text.RegularExpressions.Regex.IsMatch(metadata,
         @"(?i)(?:^|[^a-z])search(?:box|input|field|text(?:box)?)?(?:$|[^a-z])|搜索|检索|搜尋");
 
     // Some providers expose the focused editor quickly even when the window's
     // descendants are too expensive to enumerate. Never export its text.
-    internal static ControlRef? FocusedEditor(Target t, CancellationToken ct)
+    internal static ControlRef? FocusedEditor(Target t, CancellationToken ct, bool composer = false)
     {
         t.Guard(ct);
         var e = UI.FocusedElement;
         if (e == null) return null;
         var c = e.Current;
-        if (c.ControlType != ControlType.Edit || c.IsPassword || !c.IsEnabled || c.IsOffscreen ||
+        if (c.ControlType != ControlType.Edit && !(composer && c.ControlType == ControlType.Document) ||
+            c.IsPassword || !c.IsEnabled || c.IsOffscreen ||
             !c.HasKeyboardFocus || c.BoundingRectangle.IsEmpty ||
-            e.GetCurrentPropertyValue(ValuePattern.IsReadOnlyProperty, true) is not false ||
+            !Writable(e, composer) ||
             !Related(e, UI.FromHandle(t.Handle))) return null;
         var rect = ToBox(c.BoundingRectangle);
         if (rect.Width < 4 || rect.Height < 4 || !Bounds(t.Handle).Contains(rect.Center)) return null;
         t.Guard(ct);
         var search = IsSearch($"{c.ClassName} {c.AutomationId} {c.HelpText} {c.Name}");
-        return new ControlRef(1, "Edit", search ? "搜索框" : "当前已聚焦的输入框", rect, e, true, true)
+        return new ControlRef(1, c.ControlType == ControlType.Edit ? "Edit" : "Document",
+            search ? "搜索框" : "当前已聚焦的输入框", rect, e, true, true)
             { SearchField = search };
+
+        static bool Writable(UI element, bool allowRichText)
+        {
+            if (element.GetCurrentPropertyValue(ValuePattern.IsReadOnlyProperty, true) is bool readOnly)
+                return !readOnly;
+            return allowRichText && element.TryGetCurrentPattern(TextPattern.Pattern, out var p) &&
+                ((TextPattern)p).DocumentRange.GetAttributeValue(TextPattern.IsReadOnlyAttribute) is false;
+        }
     }
 
     internal static Snapshot Scan(Target t, CancellationToken ct, bool vision, bool browser, UI? page = null)
@@ -321,6 +333,7 @@ internal static partial class Desktop
     }
     static Box CurrentBox(ControlRef item)
     {
+        if (item.Legacy != null) return item.Legacy.Rect;
         var current = item.Element.Current;
         if (current.IsPassword) throw new InvalidOperationException("密码框不可操作。");
         if (!current.IsEnabled || current.IsOffscreen || current.BoundingRectangle.IsEmpty)
@@ -369,6 +382,7 @@ internal static partial class Desktop
         }
         covered = !Hit(t.Handle, p);
         if (covered) return false;
+        if (item.Legacy != null) return LegacyCheck.Matches(item.Legacy, p);
         var under = UI.FromPoint(new Point(p.X, p.Y));
         if (under == null || under.Current.IsPassword) return false;
         if (Related(under, item.Element)) return true;
@@ -419,6 +433,15 @@ internal static partial class Desktop
                 {
                     t.Guard(ct);
                     if (Matches(t, item, p, out var covered, out _)) return p;
+                    // Some renderers start an asynchronous hit-test and
+                    // initially return the containing surface. Re-read at
+                    // exactly this point before looking for another one.
+                    if (!covered && item.Legacy != null && p == clip.Center)
+                    {
+                        if (ct.WaitHandle.WaitOne(70)) ct.ThrowIfCancellationRequested();
+                        t.Guard(ct);
+                        if (Matches(t, item, p, out covered, out _)) return p;
+                    }
                     blocked &= covered;
                 }
                 if (blocked && item.Menu == null && CurrentBox(item) == rect && Bounds(t.Handle) == frame)
@@ -463,6 +486,11 @@ internal static partial class Desktop
     public static void ActAt(Target t, ControlRef item, Pt point, Action commit, CancellationToken ct)
     {
         var invokeOnly = CheckPoint(t, item, point, ct);
+        if (item.Legacy != null)
+        {
+            WindowImage.Click(t, Bounds(t.Handle), point, ct, commit: commit, legacy: item.Legacy);
+            return;
+        }
         var e = item.Element;
         if (item.Owner != null && (OwnerOf(e, ct) != item.Owner || Short(e.Current.Name) != item.Name))
             throw new TargetUnavailableException("命令所属项目已变化，未点按。");

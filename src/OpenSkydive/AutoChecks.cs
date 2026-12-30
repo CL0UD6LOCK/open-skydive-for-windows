@@ -14,7 +14,8 @@ internal static partial class Acceptance
     // Read-only foreground timing. No screenshots or network calls. Output
     // only durations, counts and the provider choice, never window contents.
     sealed class StopBeforeAction : Exception;
-    internal static int MeasureWindow(string process, string? buttonName = null, string? controlName = null, string? pairName = null)
+    internal static int MeasureWindow(string process, string? buttonName = null, string? controlName = null, string? pairName = null,
+        bool visibleOnly = false)
     {
         var output = "window-times.txt";
         File.WriteAllText(output, "");
@@ -34,6 +35,24 @@ internal static partial class Acceptance
             var view = reader.Observe(t, pairName == null, Log, ct).GetAwaiter().GetResult();
             var observe = watch.ElapsedMilliseconds;
             Log($"observeMs={observe} legacy={reader.UsesLegacy(t)} controls={view.Items.Count}");
+            if (visibleOnly)
+            {
+                int verified = 0, searches = 0;
+                // Verify the actual target without sending even a hover.
+                foreach (var item in view.Items.Where(i => i.Legacy != null).OrderByDescending(i => i.SearchField).Take(10))
+                {
+                    try
+                    {
+                        var point = ControlReader.Locate(t, item, ct).GetAwaiter().GetResult();
+                        Desktop.CheckPointerTarget(t, item, point, ct);
+                        verified++;
+                        if (item.SearchField) searches++;
+                    }
+                    catch (TargetUnavailableException) { }
+                }
+                Log($"verified={verified} search={searches} actions=0 elapsedMs={watch.ElapsedMilliseconds}");
+                return verified > 0 ? 0 : 1;
+            }
             if (pairName != null)
             {
                 var button = view.Items.Single(c => c.Name == pairName && PairedControl.CanStart(c));
@@ -108,6 +127,8 @@ internal static partial class Acceptance
             }
             catch (InvalidOperationException) { }
             LegacyCheck.CheckState(0);
+            if (!LegacyCheck.Usable(0) || new[] { 1, 0x8000, 0x10000, 0x20000004 }.Any(LegacyCheck.Usable))
+                throw new Exception("Unusable native control exposed");
             try { LegacyCheck.CheckState(0x20000004); throw new InvalidOperationException("未识别受保护状态"); }
             catch (InvalidOperationException ex) when (ex.Message.Contains("检测到密码框")) { }
             var canvas = new DrawingVisual();
@@ -306,7 +327,7 @@ internal static partial class Acceptance
         }
         finally { password.Close(); }
         await CheckPopups(ct);
-        File.WriteAllText("auto-test.txt", "ok=True windowMatch=True activated=True controlsFirst=True visualRounds=1 resumedControls=True noReplay=True optOut=True passwordBlocked=True ownedPopup=True lateOwner=True existingBlocked=True siblingBlocked=True timeoutFallback=True delayedScan=True delayedPasswordBlocked=True lateClickBlocked=True inFlightNotRetried=True");
+        File.WriteAllText("auto-test.txt", "ok=True windowMatch=True activated=True controlsFirst=True visualRounds=1 resumedControls=True noReplay=True optOut=True passwordBlocked=True ownedPopup=True lateOwner=True existingBlocked=True siblingBlocked=True timeoutFallback=True delayedScan=True delayedPasswordBlocked=True privacyRetry=True privacyFallbackVision=True privacyRetryBlocked=True boundedPrivacyRetry=True lateClickBlocked=True inFlightNotRetried=True");
     }
 
     sealed class ObservationComplete : Exception;
@@ -320,6 +341,25 @@ internal static partial class Acceptance
             Calls++;
             if (Calls == 2) throw new ObservationComplete();
             return Task.FromResult(new Plan([new Step("wait")], false));
+        }
+    }
+
+    sealed class PrivacyProbe(bool wait) : IPlanner
+    {
+        public int ControlCalls, ImageCalls;
+        public Task<Plan> Next(string goal, Target target, Snapshot view, List<string> history, CancellationToken ct)
+        {
+            if (view.Image != null)
+            {
+                ImageCalls++;
+                if (view.Image.Length == 0 || view.LocalFrame == null || view.ControlsOnly)
+                    throw new Exception("Missing verified frame");
+                throw new ObservationComplete();
+            }
+            if (++ControlCalls > 1 || view.Items.Count == 0)
+                throw new Exception("Empty or repeated controls-only fallback");
+            if (wait) return Task.FromResult(new Plan([new Step("wait")], false));
+            return Task.FromResult(new Plan([], false, NeedVision: true));
         }
     }
 
@@ -367,6 +407,72 @@ internal static partial class Acceptance
             }
             catch (InvalidOperationException ex) when (protectedField && ex.Message.Contains("检测到密码框")) { }
             if (checks != 1 || waits != 1) throw new Exception("Repeated or abandoned a slow privacy check");
+        }
+
+        // A timed-out check must neither authorize a frame nor permanently
+        // lock a window into controls-only mode. Exercise the whole agent loop.
+        async Task RetryPrivacy(int failures, bool controls = false, bool password = false, bool wait = false)
+        {
+            int checks = 0;
+            var review = new PrivacyProbe(wait);
+            var agent = new Agent(review, _ => { }, true)
+            {
+                VisualFirst = true,
+                Controls = new ControlReader
+                {
+                    Inspect = (t, token) => controls && Volatile.Read(ref checks) > 0
+                        ? Desktop.Inspect(t, token) : new Snapshot(Bounds(t.Handle), []),
+                    CheckPrivacy = (_, token) =>
+                    {
+                        token.ThrowIfCancellationRequested();
+                        if (Interlocked.Increment(ref checks) <= failures) throw new TimeoutException();
+                        if (password) LegacyCheck.CheckState(0x20000000);
+                    }
+                }
+            };
+            bool permanent = failures == int.MaxValue;
+            int frames = password || permanent ? 0 : 1;
+            try { await agent.Run(target, "检查画面", ct); throw new Exception("Privacy probe did not stop"); }
+            catch (ObservationComplete) when (frames == 1) { }
+            catch (InvalidOperationException ex) when (password && ex.Message.Contains("检测到密码框")) { }
+            catch (InvalidOperationException) when (permanent && checks is >= 2 and <= 3) { }
+            if ((!permanent && checks != failures + 1) || review.ControlCalls != (controls ? 1 : 0) ||
+                review.ImageCalls != frames || agent.VisualRounds != frames || agent.Count != 0)
+                throw new Exception($"Privacy retry checks={checks}, controls={review.ControlCalls}, frames={review.ImageCalls}, actions={agent.Count}");
+        }
+        await RetryPrivacy(1);
+        await RetryPrivacy(2);
+        await RetryPrivacy(1, controls: true);
+        await RetryPrivacy(1, controls: true, wait: true);
+        await RetryPrivacy(1, password: true);
+        await RetryPrivacy(int.MaxValue);
+
+        // Native providers can return success long after their caller gave
+        // up. A second run must not overlap them or inherit that success.
+        using (var release = new ManualResetEventSlim())
+        {
+            int count = 0;
+            var isolated = new ControlReader
+            {
+                PrivacyBudget = TimeSpan.FromMilliseconds(150),
+                CheckPrivacy = (_, _) =>
+                {
+                    if (Interlocked.Increment(ref count) == 1) release.Wait(ct);
+                    else LegacyCheck.CheckState(0x20000000);
+                }
+            };
+            try
+            {
+                for (int i = 0; i < 2; i++)
+                {
+                    try { await isolated.Verify(target, ct); throw new Exception("Used expired privacy result"); }
+                    catch (ImageCheckTimeout) { }
+                }
+                if (count != 1) throw new Exception("Concurrent privacy scans");
+            }
+            finally { release.Set(); }
+            try { await isolated.Verify(target, ct); throw new Exception("Stale authorization"); }
+            catch (InvalidOperationException ex) when (ex.Message.Contains("检测到密码框") && count == 2) { }
         }
 
         var off = new Agent(probe, _ => { })

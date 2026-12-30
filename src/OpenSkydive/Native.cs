@@ -208,6 +208,14 @@ internal static class Native
             Send([K(17, 0, 0), K(vk, 0, ext), K(vk, 0, ext | 2), K(17, 0, 2)]);
         else Send([K(vk, 0, ext), K(vk, 0, ext | 2)]);
     }
+    // Scoped to a verified outgoing draft. Do not expose Ctrl+Enter to
+    // the general keyboard action list.
+    internal static void SubmitDraft(string key)
+    {
+        if (key == "enter") Key("enter");
+        else if (key == "ctrl+enter") Send([K(17,0,0), K(13,0,0), K(13,0,2), K(17,0,2)]);
+        else throw new ArgumentOutOfRangeException(nameof(key));
+    }
     [DllImport("user32.dll")] static extern int GetSystemMetrics(int index);
     internal static void MouseInput(uint flags, Pt point = default)
     {

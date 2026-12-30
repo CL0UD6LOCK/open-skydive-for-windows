@@ -11,6 +11,7 @@ internal sealed class ControlReader
     readonly Dictionary<(nint Handle, int Pid), Task> slow = [];
     readonly HashSet<(nint Handle, int Pid)> legacy = [];
     readonly HashSet<(nint Handle, int Pid)> classified = [];
+    readonly SemaphoreSlim privacyScan = new(1, 1);
     internal Func<Target, CancellationToken, Snapshot> Inspect { get; init; } =
         (target, token) => Desktop.Inspect(target, token);
     internal TimeSpan Budget { get; init; } = TimeSpan.FromMilliseconds(1200);
@@ -35,7 +36,9 @@ internal sealed class ControlReader
             Task<Snapshot?>? scan = null;
             try
             {
-                var classify = autoVision && classified.Add(key);
+                // Reading native controls is available even when the user
+                // has disabled sending screenshots.
+                var classify = classified.Add(key);
                 var budget = autoVision && target.Process.ToLowerInvariant() is not ("msedge" or "chrome" or "firefox" or "brave")
                     ? Budget : TimeSpan.FromSeconds(3);
                 scan = Task.Run(() =>
@@ -43,7 +46,7 @@ internal sealed class ControlReader
                 var result = await scan.WaitAsync(budget, ct);
                 if (result != null) return result;
                 legacy.Add(key);
-                status(UiLang.Pick("检测到自绘面板，直接检查窗口画面", "Custom UI detected. Checking screen."));
+                status(UiLang.Pick("正在读取嵌入界面的可见控件", "Reading visible controls in the embedded view."));
             }
             catch (TimeoutException)
             {
@@ -55,20 +58,52 @@ internal sealed class ControlReader
             }
         }
         target.Guard(ct);
+        Snapshot? focused = null;
         try
         {
-            var focused = await Task.Run(() => Desktop.ActiveMenu(target, ct) ??
+            focused = await Task.Run(() => Desktop.ActiveMenu(target, ct) ??
                     new Snapshot(Bounds(target.Handle), Desktop.FocusedEditor(target, ct) is { } field ? [field] : []), ct)
                 .WaitAsync(TimeSpan.FromMilliseconds(200), ct);
             target.Guard(ct);
-            return focused;
+            if (focused.InMenu || !UsesLegacy(target)) return focused;
         }
         catch (Exception ex) when (ex is TimeoutException or System.Windows.Automation.ElementNotAvailableException)
         {
             // Only a positively identified editor can be used for typing.
         }
         target.Guard(ct);
-        return new Snapshot(Bounds(target.Handle), []);
+        if (UsesLegacy(target))
+        {
+            using var pass = CancellationTokenSource.CreateLinkedTokenSource(ct);
+            var token = pass.Token;
+            var bounds = Bounds(target.Handle);
+            try
+            {
+                var items = await Task.Run(() => LegacyCheck.ReadVisible(target, token, 1500), token)
+                    .WaitAsync(TimeSpan.FromMilliseconds(1700), ct);
+                target.Guard(ct);
+                if (Bounds(target.Handle) == bounds && items.Count > 0)
+                {
+                    // Keep search results visible while the editor retains
+                    // focus. Only the UIA editor can receive text.
+                    if (focused?.Bounds == bounds && focused.Items.FirstOrDefault() is { } field)
+                    {
+                        items.RemoveAll(c => c.Role == "Input" && c.Rect.Contains(field.Rect.Center));
+                        items.Insert(0, field);
+                        for (var i = 0; i < items.Count; i++) items[i] = items[i] with { Id = i + 1 };
+                    }
+                    return new Snapshot(bounds, items);
+                }
+            }
+            catch (Exception ex) when (ex is TimeoutException or System.Runtime.InteropServices.COMException or
+                System.Windows.Automation.ElementNotAvailableException)
+            {
+                pass.Cancel();
+                target.Guard(ct);
+            }
+        }
+        var current = Bounds(target.Handle);
+        return focused?.Bounds == current ? focused : new Snapshot(current, []);
     }
 
     internal static async Task<Pt> Locate(Target target, ControlRef item, CancellationToken ct)
@@ -93,16 +128,26 @@ internal sealed class ControlReader
     {
         using var pending = CancellationTokenSource.CreateLinkedTokenSource(ct);
         var token = pending.Token;
+        var projected = false;
         try
         {
-            var scan = Task.Run(() =>
+            var scan = Task.Run(async () =>
             {
-                // A launcher can replace a loading panel with a new provider
-                // while retaining its top-level window. Recheck each frame.
-                if (LegacyCheck.Candidate(target, token, wrappersOnly: false))
-                    return LegacyCheck.Verify(target, token, buttons);
-                CheckPrivacy(target, token);
-                return 0;
+                // A native call can outlive cancellation. Serialize across
+                // retries but never share a previous frame's permissions.
+                await privacyScan.WaitAsync(token).ConfigureAwait(false);
+                try
+                {
+                    if (LegacyCheck.Candidate(target, token, wrappersOnly: false))
+                    {
+                        Volatile.Write(ref projected, true);
+                        return LegacyCheck.Verify(target, token, buttons);
+                    }
+                    CheckPrivacy(target, token);
+                    token.ThrowIfCancellationRequested();
+                    return 0;
+                }
+                finally { privacyScan.Release(); }
             }, token);
             int nodes;
             try { nodes = await scan.WaitAsync(PrivacyBudget, ct); }
@@ -115,12 +160,15 @@ internal sealed class ControlReader
                 nodes = await scan.WaitAsync(TimeSpan.FromSeconds(6), ct);
             }
             if (nodes == 0) legacy.Remove((target.Handle, target.Pid));
+            else if (slow.ContainsKey((target.Handle, target.Pid))) legacy.Add((target.Handle, target.Pid));
             return nodes;
         }
         catch (TimeoutException)
         {
             pending.Cancel();
             target.Guard(ct);
+            if (Volatile.Read(ref projected) && slow.ContainsKey((target.Handle, target.Pid)))
+                legacy.Add((target.Handle, target.Pid));
             throw new ImageCheckTimeout();
         }
         catch (System.Runtime.InteropServices.COMException)
@@ -130,10 +178,11 @@ internal sealed class ControlReader
     }
 
     internal async Task<Snapshot> WithImage(Target target, Snapshot view, CancellationToken ct, bool detail = false,
-        Action<string>? status = null)
+        Action<string>? status = null, bool extendCheck = true)
     {
         List<VisualButton> buttons = [];
-        await Verify(target, ct, buttons, view.Items.Count == 0 || UsesLegacy(target)
+        // A retry needs every protection flag but no optional button metadata.
+        await Verify(target, ct, extendCheck ? buttons : null, extendCheck && (view.Items.Count == 0 || UsesLegacy(target))
             ? () => status?.Invoke(UiLang.Pick("正在检查窗口中的嵌套界面…", "Checking embedded window content…"))
             : null);
         target.Guard(ct);
@@ -142,7 +191,7 @@ internal sealed class ControlReader
             var snapshot = await Task.Run(() => WindowImage.Capture(target, view, ct, detail), ct)
                 .WaitAsync(TimeSpan.FromSeconds(4), ct);
             // A host and its embedded document may expose the very same button.
-            return snapshot with { Buttons = buttons.DistinctBy(b => (b.Rect, b.Name)).ToArray() };
+            return snapshot with { ControlsOnly = false, Buttons = buttons.DistinctBy(b => (b.Rect, b.Name)).ToArray() };
         }
         catch (TimeoutException)
         {

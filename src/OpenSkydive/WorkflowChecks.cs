@@ -130,7 +130,7 @@ internal static partial class Acceptance
         var choices = new StackPanel { Children = { start, other } };
         var left = new Window { Title="采样器", Width=285, Height=205, Content=choices, Left=90, Top=115 };
         var list = new ListBox { Height=60, Items = { "小蓝" }, SelectedIndex=0 };
-        var editor = new TextBox { Height=48 };
+        var editor = new TextBox { Height=48, Text="🙂" };
         System.Windows.Automation.AutomationProperties.SetName(editor, "消息输入框");
         var submit = new Button { Content="发送", Height=42 };
         var conversation = new StackPanel();

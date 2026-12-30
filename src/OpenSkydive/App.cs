@@ -12,6 +12,7 @@ internal static class App
 #if DEVTOOLS
         if (args is ["--workflow-test" or "--workflow-live" or "--workflow-sandbox"]) return Acceptance.WorkflowCheck(app, args[0]);
         if (args is ["--measure-window", var process]) return Acceptance.MeasureWindow(process);
+        if (args is ["--measure-provider", var provider]) return Acceptance.MeasureWindow(provider, visibleOnly: true);
         if (args is ["--measure-pair", var source, var start]) return Acceptance.MeasureWindow(source, pairName: start);
         if (args is ["--check-running-product", var product, var expected])
         {
@@ -56,6 +57,7 @@ internal static class App
         if (args is ["--capability-test"]) return Acceptance.Capabilities(app);
         if (args is ["--routing-test"]) return Acceptance.RoutingTest();
         if (args is ["--message-test"]) return Acceptance.MessageTest(app);
+        if (args is ["--message-review-live"]) return Acceptance.ReviewSyntheticMessage();
         if (args is ["--aim-test"]) return Acceptance.AimTest(app);
         if (args is ["--system-drag-test"]) return Acceptance.AimTest(app, true);
         if (args is ["--patience-test"]) return Acceptance.PatienceTest(app);

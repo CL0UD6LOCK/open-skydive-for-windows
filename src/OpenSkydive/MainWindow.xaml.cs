@@ -625,7 +625,7 @@ public partial class MainWindow : Window
             if (!editing && !cts.IsCancellationRequested)
                 RememberTurn(goal, $"任务未完成，已派发 {agent.Count} 步。不要重放上次操作。");
             var details = UiLang.English && ex.Message != reason ? "\n" + ex.Message : "";
-            Inform(reason + progress + agent.Progress + details, true, summary);
+            Inform(reason + progress + agent.Progress + details, true, agent.DeliveryHint ?? summary);
         }
         finally
         {

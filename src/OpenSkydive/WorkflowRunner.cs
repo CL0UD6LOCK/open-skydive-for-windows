@@ -213,6 +213,8 @@ internal sealed partial class Agent
                 cleanup.Add(UiLang.Pick("尚未核实停止状态，请检查 ", "Stop not verified. Check ") + pinned[key - 1].AppLabel);
             }
             var reason = ex is JsonException ? UiLang.Pick("无法读取模型回复。", "Invalid model response.") : UiLang.Diagnostic(ex.Message);
+            if (sessions.Count == 0 && LastWorker?.DeliveryHint is { } hint)
+                DeliveryHint = hint;
             throw new InvalidOperationException(UiLang.Pick($"第 {index + 1}/{phases.Length} 阶段未完成。", $"Phase {index + 1}/{phases.Length} incomplete. ") +
                 reason + " " + string.Join(" ", cleanup), ex);
         }

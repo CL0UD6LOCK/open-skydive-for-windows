@@ -327,9 +327,10 @@ internal static partial class WindowImage
         }
     }
 
-    internal static void Click(Target t, Box bounds, Pt p, CancellationToken ct, string? expectedButton = null, Action? commit = null, Action? attempted = null)
+    internal static void Click(Target t, Box bounds, Pt p, CancellationToken ct, string? expectedButton = null,
+        Action? commit = null, Action? attempted = null, LegacyTarget? legacy = null)
     {
-        var label = Desktop.CheckPixel(t, p, ct);
+        var label = legacy == null ? Desktop.CheckPixel(t, p, ct) : legacy.Name;
         if (expectedButton != null && label != expectedButton)
             throw new TargetUnavailableException("落点控件已改变，未执行点击。");
         ClientPoint(t.Handle, p);
@@ -339,15 +340,18 @@ internal static partial class WindowImage
         t.Guard(ct);
         if (GetAncestor(h, 2) != t.Handle || Bounds(t.Handle) != bounds || h != WindowFromPoint(p))
             throw new InvalidOperationException("窗口或落点已改变。");
-        commit?.Invoke();
+        if (legacy == null) commit?.Invoke();
         if (!PostMessageW(h, 0x200, 0, packed))
             throw new InvalidOperationException("目标拒绝鼠标移动消息。");
         // Let the target process its hover state before posting the button pair.
         if (ct.WaitHandle.WaitOne(70)) ct.ThrowIfCancellationRequested();
+        if (legacy != null && !LegacyCheck.Matches(legacy, p)) throw new MovedPointException();
         t.Guard(ct);
         if (WindowFromPoint(p) != h || GetAncestor(h, 2) != t.Handle || Bounds(t.Handle) != bounds)
             throw new InvalidOperationException("落点发生变化，已停止。");
         CheckMouseSource(h);
+        // Late native hit tests must still lose the dispatch gate on timeout.
+        if (legacy != null) commit?.Invoke();
         if (!PostMessageW(h, 0x201, 1, packed))
             throw new InvalidOperationException("目标拒绝鼠标按下消息，未点击。");
         attempted?.Invoke();

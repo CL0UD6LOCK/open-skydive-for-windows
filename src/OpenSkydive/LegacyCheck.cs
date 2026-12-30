@@ -8,7 +8,7 @@ namespace OpenSkydive;
 // Win32 can project an entire MSAA client through one virtual UIA pane.
 // Read the native protected state directly instead of requesting every UIA
 // property across that bridge. A partial walk must never authorize an image.
-internal static class LegacyCheck
+internal static partial class LegacyCheck
 {
     const uint Client = 0xfffffffc; // OBJID_CLIENT
     const int Protected = 0x20000000; // STATE_SYSTEM_PROTECTED
@@ -21,7 +21,8 @@ internal static class LegacyCheck
 
     // A renderer may sit behind several real HWNDs. Only cross plain Win32
     // wrappers. Keep every sibling and unknown provider on the UIA check.
-    static bool Explore(UI root, CancellationToken ct, bool wrappersOnly, Action<nint>? checkClient = null, int depth = 0)
+    static bool Explore(UI root, CancellationToken ct, bool wrappersOnly, Action<nint>? checkClient = null, int depth = 0,
+        List<nint>? surfaces = null)
     {
         ct.ThrowIfCancellationRequested();
         var info = root.Current;
@@ -37,22 +38,32 @@ internal static class LegacyCheck
              info.ControlType == ControlType.Document && virtuals[0].Current.ControlType == ControlType.Custom);
         // An embedded pane in a regular app must not suppress its other
         // usable controls. Only take the visual shortcut on a wrapper chain.
-        if (wrappersOnly && !projected && children.Length != 1) return false;
+        if (wrappersOnly && !projected && children.Length == 0) return false;
         if (!projected && (virtuals.Length > 0 || children.Length > 8))
         {
             if (checkClient != null) Desktop.CheckPasswordFields(root);
             return false;
         }
         if (checkClient != null && (info.IsPassword || virtuals.Any(e => e.Current.IsPassword))) CheckState(Protected);
+        if (projected && surfaces != null)
+        {
+            if (!info.IsPassword && !virtuals[0].Current.IsPassword) surfaces.Add(info.NativeWindowHandle);
+            return true;
+        }
         if (projected) checkClient?.Invoke(info.NativeWindowHandle);
         bool found = projected;
         foreach (var child in children)
         {
             if (child.Current.NativeWindowHandle == 0) continue;
-            if (found && checkClient == null) break;
+            if (found && checkClient == null && surfaces == null && (!wrappersOnly || projected)) break;
             var type = child.Current.ControlType;
             if (type == ControlType.Pane || type == ControlType.Document)
-                found |= Explore(child, ct, wrappersOnly, checkClient, depth + 1);
+            {
+                var branch = Explore(child, ct, wrappersOnly, checkClient, depth + 1, surfaces);
+                if (wrappersOnly && !branch) return false;
+                found |= branch;
+            }
+            else if (wrappersOnly) return false;
             else if (checkClient != null) Desktop.CheckPasswordFields(child);
         }
         return found;
