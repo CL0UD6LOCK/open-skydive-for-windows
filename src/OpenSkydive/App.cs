@@ -8,7 +8,8 @@ internal static class App
     static int Main(string[] args)
     {
         var app = new Application();
-        UiLang.Initialize(args.Length != 0);
+        string? localModel=args is ["--ollama",var id] ? id : null;
+        UiLang.Initialize(args.Length != 0 && localModel==null);
 #if DEVTOOLS
         if (args is ["--execution-test" or "--execution-live"]) return Acceptance.WorkflowCheck(app,args[0]);
         if (args is ["--attachment-focus-live",var pid,var recipient,var sample] && int.TryParse(pid,out var chatPid))
@@ -40,7 +41,8 @@ internal static class App
         if (args is ["--measure-button", var appName, var label]) return Acceptance.MeasureWindow(appName, label);
         if (args is ["--dropdown-test"]) return Acceptance.DropdownTest(app);
         if (args is ["--providers-test"]) return Acceptance.CheckSettingsWindow();
-        if (args is ["--vision-live"]) return Task.Run(Acceptance.CheckVision).GetAwaiter().GetResult();
+        if (args is ["--ollama-live",var model]) return Task.Run(()=>Acceptance.CheckVision(model)).GetAwaiter().GetResult();
+        if (args is ["--vision-live"]) return Task.Run(()=>Acceptance.CheckVision()).GetAwaiter().GetResult();
         if (args is ["--update-live"]) return Task.Run(Acceptance.VerifyPublicUpdate).GetAwaiter().GetResult();
         if (args is ["--delivery-test" or "--api-live"]) return Task.Run(()=>Acceptance.VerifyDelivery(args[0]=="--api-live")).GetAwaiter().GetResult();
         if (args is ["--turn-test"]) return Acceptance.Run(app, args[0]);
@@ -115,7 +117,9 @@ internal static class App
             }
             return 0;
         }
-        return app.Run(new MainWindow());
+        var panel=new MainWindow();
+        if (localModel!=null) panel.UseLocalModel(localModel);
+        return app.Run(panel);
     }
 #if DEVTOOLS
     internal static Process OpenPractice(string mode = "--practice")

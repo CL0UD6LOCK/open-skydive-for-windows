@@ -35,6 +35,14 @@ public partial class MainWindow
         }
     }
 
+    // A session override never writes api.dat or reuses the saved provider key.
+    internal void UseLocalModel(string name)
+    {
+        stored=false;
+        SetProfile(new ApiSettings { Service=ServiceKind.Compatible,
+            BaseUrl=ApiSettings.LocalServers[0], Model=name });
+    }
+
     ApiSettings CurrentApi() => new()
     {
         Service = profile.Service,

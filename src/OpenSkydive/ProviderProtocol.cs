@@ -22,12 +22,18 @@ internal static class ProviderProtocol
     {
         var part=JsonSerializer.SerializeToElement(item);
         if (part.GetProperty("type").GetString()=="text") return item;
+        var image=Image(part);
+        return new { type="image",source=new { type="base64",media_type=image.MediaType,data=image.Data } };
+    }
+
+    internal static (string MediaType,string Data) Image(JsonElement part)
+    {
         if (part.GetProperty("type").GetString()!="image_url") throw new JsonException();
         var url=part.GetProperty("image_url").GetProperty("url").GetString() ?? "";
         int split=url.IndexOf(";base64,",StringComparison.Ordinal);
         if (split<6 || url[..split] is not ("data:image/jpeg" or "data:image/png" or "data:image/webp"))
             throw new JsonException();
-        return new { type="image",source=new { type="base64",media_type=url[5..split],data=url[(split+8)..] } };
+        return (url[5..split],url[(split+8)..]);
     }
 
     internal static Dictionary<string,object> Body(ApiSettings api, string system, object user, int limit, bool minimal)
@@ -51,6 +57,16 @@ internal static class ProviderProtocol
             body[api.Service==ServiceKind.OpenAI?"max_completion_tokens":"max_tokens"]=limit;
         }
         return body;
+    }
+
+    // Only expose known categories. A server error can echo user data.
+    internal static bool ContextExceeded(string response)
+    {
+        var text=response.ToLowerInvariant();
+        return text.Contains("context_length_exceeded") || text.Contains("context window") ||
+            text.Contains("context length") || text.Contains("context size") ||
+            text.Contains("prompt is too long") || text.Contains("too many input tokens") ||
+            text.Contains("上下文长度") || text.Contains("上下文超限");
     }
 
     internal static string ReadClaude(JsonElement root)

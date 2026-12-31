@@ -117,23 +117,31 @@ internal static partial class Acceptance
         catch(Exception e){ File.WriteAllText(path,e.GetType().Name+" "+e.Message+" "+e.StackTrace);return 1; }
     }
 
-    internal static async Task<int> CheckVision()
+    internal static async Task<int> CheckVision(string? localModel=null)
     {
-        const string path="vision-live.txt";
+        string path=localModel==null ? "vision-live.txt" : "ollama-live.txt";
         try
         {
-            var api=File.Exists(ApiSettings.FilePath) ? ApiSettings.Load(ApiSettings.FilePath) : ApiSettings.Detect();
+            var api=localModel!=null ? new ApiSettings { Service=ServiceKind.Compatible,
+                Model=localModel,BaseUrl=ApiSettings.LocalServers[0] } :
+                File.Exists(ApiSettings.FilePath) ? ApiSettings.Load(ApiSettings.FilePath) : ApiSettings.Detect();
             using var timeout=new CancellationTokenSource(70000);
             var client=new DeepSeek(api.Key){Api=api};
-            await client.TestVision(timeout.Token);
+            if (localModel!=null) await client.TestConnection(timeout.Token);
+            bool missed=false;
+            try { await client.TestVision(timeout.Token); }
+            catch(InvalidOperationException) when(localModel!=null) {missed=true;}
             // Independent frame, no control descriptions or coordinates.
             // Use the production action planner but never dispatch input.
             var sample=DeepSeek.VisionSample();
             var view=new Snapshot(new(0,0,sample.Width,sample.Height),[],sample.Image);
             var plan=await client.Next("Click the center of the red tile once.",
                 new Target(0,0,"Palette","Palette"),view,[],timeout.Token);
+            if(localModel!=null) File.AppendAllText("test-palette.txt",$"red={sample.Order.IndexOf('R')} (zero based) plan={JsonSerializer.Serialize(plan.Actions)}\n");
+            if(missed) throw new Exception("Vision test failed");
             if (plan.Actions is not [{ Op:"point", X:>=0 and <1000, Y:>=0 and <1000 } point] ||
-                point.X*sample.Order.Length/1000!=sample.Order.IndexOf('R'))
+                point.X*sample.Order.Length/1000!=sample.Order.IndexOf('R') ||
+                point.X*sample.Order.Length%1000 is <40 or >960)
                 throw new Exception("Vision read the colors but did not locate the requested tile.");
             File.WriteAllText(path,$"PASS service={api.Service} randomized JPEG, correct order and JSON, planner point in target");
             return 0;

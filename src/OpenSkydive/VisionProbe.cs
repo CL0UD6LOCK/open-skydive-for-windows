@@ -39,7 +39,8 @@ internal sealed partial class DeepSeek
         ];
         var answer=(await Request<ProbeAnswer>(
             """Report the order as JSON {"order":"..."} with exactly six letters, no punctuation. R red, G green, B blue, Y yellow, K black, W white. Do not describe the image.""",input,ct)).Value;
-        if (!string.Equals(answer.Order?.Trim(),sample.Order,StringComparison.OrdinalIgnoreCase))
+        string order=string.Concat((answer.Order ?? "").Where(c=>!char.IsWhiteSpace(c)));
+        if (!string.Equals(order,sample.Order,StringComparison.OrdinalIgnoreCase))
             throw new InvalidOperationException(UiLang.Pick("模型未正确读出测试图，请核对模型和视觉支持。","Incorrect image result. Check model ID and vision support."));
     }
 }
