@@ -190,7 +190,11 @@ public partial class MainWindow : Window
     }
     void DragPanel(object sender, MouseButtonEventArgs e)
     {
-        if (e.LeftButton != MouseButtonState.Pressed || !IsDragPoint(e.GetPosition(this))) return;
+        // Popup input can tunnel through its owner. Hit-testing the panel at
+        // that screen point sees the background beneath the item instead.
+        if (e.LeftButton != MouseButtonState.Pressed || e.OriginalSource is not DependencyObject origin ||
+            PresentationSource.FromDependencyObject(origin) != PresentationSource.FromVisual(this) ||
+            !IsDragPoint(e.GetPosition(this))) return;
         e.Handled = true;
         PauseForEdit();
         DragMove();
@@ -222,6 +226,7 @@ public partial class MainWindow : Window
         }
         if (e.Key == Key.Escape)
         {
+            if (Service.IsDropDownOpen || ModelName.IsDropDownOpen || LanguageChoice.IsDropDownOpen) return;
             e.Handled = true;
             if (Busy || revisions.Count != 0 || pausedWorkflow != null) Stop();
             else if (speaker != null) StopSpeech();

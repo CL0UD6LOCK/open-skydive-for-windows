@@ -4,6 +4,9 @@ using System.Net;
 using System.Net.Http;
 using System.Net.Http.Json;
 using System.Text.Json;
+using System.Windows;
+using System.Windows.Controls;
+using System.Windows.Interop;
 using System.Windows.Media;
 using System.Windows.Media.Imaging;
 
@@ -11,6 +14,84 @@ namespace OpenSkydive;
 
 internal static partial class Acceptance
 {
+    // Exercise routed mouse input in the actual WPF popup. Assigning SelectedItem
+    // directly bypasses the floating window's drag and hit-test logic.
+    internal static int DropdownTest(Application app)
+    {
+        const string path="dropdown-test.txt";
+        app.ShutdownMode=ShutdownMode.OnExplicitShutdown;
+        app.Startup+=async (_,_)=>{
+            var panel=new MainWindow {WindowStartupLocation=WindowStartupLocation.Manual,
+                Left=SystemParameters.WorkArea.Left+(SystemParameters.WorkArea.Width-416)/2,Top=SystemParameters.WorkArea.Top+40};
+            var original=Native.Pointer();
+            Native.Pt? last=null;
+            int result=1;
+            async Task Click(FrameworkElement element,bool arrow=false)
+            {
+                var source=(HwndSource)PresentationSource.FromVisual(element);
+                var p=element.PointToScreen(new Point(arrow ? element.ActualWidth-10 : element.ActualWidth/2,element.ActualHeight/2));
+                var point=new Native.Pt((int)p.X,(int)p.Y);
+                bool Safe()=>source!=null && !source.IsDisposed && Native.Pid(source.Handle)==Environment.ProcessId &&
+                    Native.Hit(source.Handle,point) && !Native.Held(1) && !Native.Held(2) && !Native.ModifierHeld();
+                if(!Safe()) throw new Exception($"Test control obscured {element.Name} {point}");
+                Native.MouseInput(1,point);
+                last=point;
+                await Task.Delay(85);
+                if(!Safe() || Native.Pointer()!=point) throw new Exception("Pointer or window moved");
+                Native.MouseClick(false);
+                await Task.Delay(210);
+            }
+            try
+            {
+                panel.Settings.Visibility=Visibility.Visible;
+                var service=panel.Service;
+                ComboBoxItem Item(ServiceKind kind)=>service.Items.Cast<ComboBoxItem>().Single(i=>Equals(i.Tag,kind));
+                service.SelectedItem=Item(ServiceKind.DeepSeek);
+                panel.Show();
+                Native.ShowWindowAsync(new WindowInteropHelper(panel).Handle,5);
+                panel.Activate();
+                await Task.Delay(1200);
+                var sequence=new[]{ServiceKind.QwenIntl,ServiceKind.Qwen,ServiceKind.QwenIntl}
+                    .Concat(ModelProvider.All.Select(p=>p.Kind).Where(k=>k!=ServiceKind.KimiIntl))
+                    .Append(ServiceKind.KimiIntl);
+                foreach(var kind in sequence)
+                {
+                    await Click(service);
+                    if(!service.IsDropDownOpen) throw new Exception("Dropdown failed to open");
+                    var item=Item(kind);
+                    item.BringIntoView();
+                    await Task.Delay(130);
+                    await Click(item);
+                    var active=panel.FixtureModel().Api;
+                    File.AppendAllText(path,$"requested={kind} selected={active.Service} open={service.IsDropDownOpen}\n");
+                    if(service.IsDropDownOpen || service.SelectedItem!=item || active.Service!=kind ||
+                        active.BaseUrl!=ApiSettings.Defaults(kind).BaseUrl.TrimEnd('/'))
+                        throw new Exception("Popup selection failed");
+                }
+                await Click(panel.ModelName,arrow:true);
+                if(!panel.ModelName.IsDropDownOpen) throw new Exception("Model dropdown failed to open");
+                await Click((ComboBoxItem)panel.ModelName.ItemContainerGenerator.ContainerFromIndex(1));
+                if(panel.ModelName.IsDropDownOpen || panel.FixtureModel().Api.Model!=panel.ModelName.Items[1].ToString())
+                    throw new Exception("Model selection failed");
+                await Click(service);
+                if(!service.IsDropDownOpen || !panel.IsActive) throw new Exception("Dropdown lost focus");
+                Native.TestEscape();
+                await Task.Delay(200);
+                if(service.IsDropDownOpen || !panel.Settings.IsVisible) throw new Exception("Esc closed settings");
+                File.AppendAllText(path,"PASS model and provider popup clicks, Esc closes dropdown only\n");
+                result=0;
+            }
+            catch(Exception e){File.AppendAllText(path,e.Message+" "+e.StackTrace);}
+            finally
+            {
+                if(last==Native.Pointer()) Native.MouseInput(1,original);
+                panel.Close();
+                app.Shutdown(result);
+            }
+        };
+        return app.Run();
+    }
+
     internal static int CheckSettingsWindow()
     {
         const string path="providers-test.txt";
