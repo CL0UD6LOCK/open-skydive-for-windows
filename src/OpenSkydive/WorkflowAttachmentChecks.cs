@@ -27,7 +27,7 @@ internal static partial class Acceptance
                 pointer.Begin(target);
                 var agent=new Agent(Live(),s=>{
                     if (s.Contains("正在重新定位")) File.AppendAllText(log,"refresh\n");
-                },true) { AttachmentFocusOnly=true };
+                },true) { AttachmentFocusOnly=true,MotionTrace=s=>File.AppendAllText(log,s+"\n") };
                 var result=await agent.SendAttachment(target,WorkflowOutput.TestFile(sample,kind:"image"),recipient,pointer,timer.Token);
                 if (result!="focus-only" || agent.DeliveryVerified) throw new Exception("Unexpected result");
                 File.AppendAllText(log,$"PASS focus-only actions={agent.Count} calls={agent.ModelCalls} frames={agent.VisualRounds}\n");

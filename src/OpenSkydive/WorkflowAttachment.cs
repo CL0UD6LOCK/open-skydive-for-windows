@@ -314,10 +314,19 @@ internal sealed partial class Agent
                 var start=Environment.TickCount64;
                 ModelCalls++;
                 try { check=await Inspect(view); }
-                catch (JsonException) { continue; }
+                catch (JsonException)
+                {
+#if DEVTOOLS
+                    if(AttachmentFocusOnly) MotionTrace?.Invoke("invalid-json");
+#endif
+                    continue;
+                }
                 finally { ModelMs+=Environment.TickCount64-start; }
             }
             target.Guard(ct);
+#if DEVTOOLS
+            if(AttachmentFocusOnly) MotionTrace?.Invoke($"r={round} state={check.State} to={check.To(recipient)} selected={selected!=null} editor={editor!=null} id={check.Id} xy={check.X.HasValue} rows={view.Items.Count(c=>recipient.Equals(c.Name,StringComparison.OrdinalIgnoreCase))} count={Count}");
+#endif
             if (check.State=="blocked" && baseline==null) throw Unverified();
             if (baseline!=null)
             {
