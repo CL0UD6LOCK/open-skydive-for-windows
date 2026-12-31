@@ -13,6 +13,7 @@ internal sealed class OpenFillException() : TargetUnavailableException(UiLang.Pi
 // before the first mark. Both frames must come from the same window.
 internal static class DrawingCapture
 {
+    internal sealed class Incomplete(string message) : InvalidOperationException(message);
     static InvalidOperationException Unverified() => new(UiLang.Pick(
         "未能从空白画布核实本次绘图，未发送窗口截图。",
         "Could not isolate the new drawing on a blank canvas. No window screenshot was sent."));
@@ -154,7 +155,7 @@ internal static class DrawingCapture
             // For a shape tool the endpoints only describe its bounding
             // box (an ellipse needn't leave ink at either corner).
             if ((marks[k].Points!=null || trace.Length==1) && trace.Count(ChangedNear)*2<trace.Length)
-                throw Unverified();
+                throw new Incomplete($"第 {k+1} 笔附近未见预期内容。核对当前成品，只补缺失部分，不重复已生效的操作。");
             if (marks[k].Points==null) Cover(trace[0],trace[^1]); // shape bounds or a single dab
             else
             {
@@ -234,7 +235,8 @@ internal static class DrawingCapture
         }
         // A pointer preview or a single stray dot isn't a completed drag.
         if (count<Math.Max(3,span/4) || leftmost>pad+radius || topmost>pad+radius ||
-            rightmost<width-1-pad-radius || bottommost<height-1-pad-radius) throw Unverified();
+            rightmost<width-1-pad-radius || bottommost<height-1-pad-radius)
+            throw new Incomplete($"成品范围与操作不符，核对缺失或未生效的部分，勿重复已有内容。预期边界像素 [{l},{t},{r},{b}]，实际 [{region.X+leftmost},{region.Y+topmost},{region.X+rightmost},{region.Y+bottommost}]。");
         int cw=width-2*trim, ch=height-2*trim;
         if (trim!=0)
             for (int row=0;row<ch;row++)

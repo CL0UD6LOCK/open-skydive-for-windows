@@ -38,6 +38,7 @@ internal sealed record Plan(Step[] Actions, bool Finish, string? Problem = null,
     VisualCounter? Counter = null, int? StepBudget = null, string? Evidence = null, string? Detail = null)
 {
     internal string? Preparing { get; init; }
+    public MoveIntent? Move { get; init; }
     public bool Rethink { get; init; }
 }
 internal sealed record Turn(string User, string Assistant);
@@ -325,17 +326,18 @@ internal sealed partial class DeepSeek(string key, List<Turn>? chat = null, Acti
     {
         if (snapshot.CheckingSubmission) return await ReadResult(goal, snapshot, history, ct);
         var message = DirectMessage.Parse(goal);
-        if (snapshot.Drawing && snapshot.Image!=null && message==null && !visualRecovery &&
+        if (snapshot.Execution is not {Replans:>=2} && snapshot.Drawing && snapshot.Image!=null && message==null && !visualRecovery &&
             !snapshot.InMenu && !snapshot.InPopup && snapshot.Page==null && snapshot.ActiveFile==null &&
             snapshot.Items.Any(x=>x.ToolGroup!=null && x.Selected.HasValue) &&
             await CanvasNext(goal,target,snapshot,history,ct) is { } edit) return edit;
         var timed = message == null && snapshot.Page == null && TimedControl.Seconds(goal) is int seconds
             ? new { seconds, ids = snapshot.Items.Where(c => TimedControl.StopLabel(c) != null).Select(c => c.Id) } : null;
         var visualChanges = snapshot.Image != null && message == null ? snapshot.VisualChanges : null;
-        var input = JsonSerializer.Serialize(new { goal, activeFile = snapshot.ActiveFile, captions = snapshot.Captions, objectives, baseline = snapshot.Baseline, interaction = snapshot.Interaction, clickFeedback = snapshot.Feedback, visualChanges, message, timed, revisions, imageAttached = snapshot.Image != null, viewport = snapshot.Image != null ? new { width=snapshot.Bounds.Width, height=snapshot.Bounds.Height } : null, app = snapshot.Application ?? target.AppLabel, process = target.Process, inPopup = snapshot.InPopup, popupRecipient = snapshot.PopupRecipient, page = snapshot.Page, controls = snapshot.Items.Select(i => i.Describe(snapshot.Bounds)), history, conversation = chat?.TakeLast(4), localTime = DateTimeOffset.Now, model = Model }, Json);
+        var input = JsonSerializer.Serialize(new { goal, execution=snapshot.Execution, activeFile = snapshot.ActiveFile, captions = snapshot.Captions, objectives, baseline = snapshot.Baseline, interaction = snapshot.Interaction, clickFeedback = snapshot.Feedback, visualChanges, message, timed, revisions, imageAttached = snapshot.Image != null, viewport = snapshot.Image != null ? new { width=snapshot.Bounds.Width, height=snapshot.Bounds.Height } : null, app = snapshot.Application ?? target.AppLabel, process = target.Process, inPopup = snapshot.InPopup, popupRecipient = snapshot.PopupRecipient, page = snapshot.Page, controls = snapshot.Items.Select(i => i.Describe(snapshot.Bounds)), history, conversation = chat?.TakeLast(4), localTime = DateTimeOffset.Now, model = Model }, Json);
         object user = snapshot.Image == null ? input : new object[] {
             new {type="text",text=input},new {type="image_url",image_url=new {url="data:image/jpeg;base64,"+snapshot.Image}} };
         var prompt = message != null ? Messaging : Instructions + "\n" + (snapshot.Image == null ? ControlsOnly : Visual);
+        if (snapshot.Execution!=null) prompt+=ExecutionLoop.Instructions;
         if (visualChanges != null)
             prompt += "\nvisualChanges 仅概述上次动作或等待后相对原图的像素变化。peakPermille、currentPermille 为变化面积的峰值和当前值（千分比）。regions 为部分粗略区域（全图千分比，左上右下），firstSample、lastSample 是首次、末次观察到变化的序号，末次小于 samples 表示当前变化已消退。请结合新图核实结果或等待。不得凭变化认定成功、重放动作或按区域坐标点击。";
         if (message == null && snapshot.Budget != null)

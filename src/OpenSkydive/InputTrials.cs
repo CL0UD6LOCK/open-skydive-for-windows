@@ -7,7 +7,6 @@ internal sealed class InputTrials
     readonly Dictionary<string, int> attempts = [];
     (nint Window, Uri? Location, string Signature, FrameWatch.Sample? Frame)? baseline;
     string? pending;
-    int refusals;
 
     static string? Method(Step step, Snapshot view)
     {
@@ -23,7 +22,6 @@ internal sealed class InputTrials
         attempts.Clear();
         baseline = null;
         pending = null;
-        refusals = 0;
     }
 
     internal void Sent(Target target, Snapshot view, string signature, Step step)
@@ -57,10 +55,6 @@ internal sealed class InputTrials
         }
         var method = Method(step, view);
         if (method == null) return false;
-        if (attempts.Values.Sum() >= 4 || refusals >= 2)
-            throw new InvalidOperationException("已尝试导航，但仍未观察到变化，已停止重复操作。");
-        if (attempts.GetValueOrDefault(method) < (step.Op == "scroll" ? 2 : 1)) return false;
-        refusals++;
-        return true;
+        return attempts.Values.Sum()>=4 || attempts.GetValueOrDefault(method)>=(step.Op=="scroll" ? 2 : 1);
     }
 }

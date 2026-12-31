@@ -53,7 +53,9 @@ internal static partial class Acceptance
             {
                 using var timeout = new CancellationTokenSource(mode=="--workflow-drawing-live" ? 190000 : 95000);
                 var ct = timeout.Token;
-                if (mode=="--workflow-drawing-live")
+                if (mode is "--execution-test" or "--execution-live")
+                    await CheckExecution(log,mode=="--execution-live",ct);
+                else if (mode=="--workflow-drawing-live")
                     await WorkflowDrawingCheck(log,ct);
                 else if (mode is "--workflow-document-test" or "--workflow-document-cold")
                     await WorkflowDocumentCheck(log,ct,mode=="--workflow-document-cold");

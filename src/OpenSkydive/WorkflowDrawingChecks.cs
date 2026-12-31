@@ -111,6 +111,7 @@ internal static partial class Acceptance
             var first=Test(sampler);
             await FocusTest(first,ct);
             var agent=new Agent(model,Log,true) {
+                MotionTrace=Log,
                 SystemDragOnly=TogglePreference.Drag.Enabled,
                 PreviewDrawing=image=>{
                     events.Add("image");

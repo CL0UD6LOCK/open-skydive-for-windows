@@ -6,7 +6,7 @@ namespace OpenSkydive;
 // Observe the actual editor, not a re-rendering of the model's intended paths.
 // A resize before the first mark is fine. Once ink is down, all observations
 // must refer to the same surface and coordinate system.
-internal sealed class DrawingOutput(Target editor)
+internal sealed class DrawingOutput(Target editor) : IResultCheck
 {
     BitmapSource? before;
     Box bounds;
@@ -66,14 +66,25 @@ internal sealed class DrawingOutput(Target editor)
         marks.Add(action with { NextStroke=null });
     }
 
-    internal async Task Complete(Target target, Snapshot view, CancellationToken ct)
+    public async Task<string?> Unmet(Target target, Snapshot view, CancellationToken ct)
     {
-        if (before == null || !HasMarks) throw Changed();
+        if (!HasMarks) return "未观察到可交付的内容。请用允许的工作区工具完成目标。";
+        if (view.Image==null) return "需要查看最新画面核实成品。";
+        if (before==null) throw Changed();
         var mouse = Pointer();
-        Result = await Task.Run(() => DrawingCapture.Extract(before,ReadFrame(target,view,ct),marks,
-            mouse == Pointer() ? new Pt(mouse.X-bounds.Left,mouse.Y-bounds.Top) : null,observed),ct)
-            .WaitAsync(TimeSpan.FromSeconds(5),ct);
+        try
+        {
+            Result = await Task.Run(() => DrawingCapture.Extract(before,ReadFrame(target,view,ct),marks,
+                mouse == Pointer() ? new Pt(mouse.X-bounds.Left,mouse.Y-bounds.Top) : null,observed),ct)
+                .WaitAsync(TimeSpan.FromSeconds(5),ct);
+        }
+        catch (DrawingCapture.Incomplete ex)
+        {
+            editor.Guard(ct);
+            return ex.Message;
+        }
         editor.Guard(ct);
         before = null;
+        return null;
     }
 }

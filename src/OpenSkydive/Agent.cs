@@ -35,6 +35,7 @@ internal sealed partial class Agent(IPlanner planner, Action<string> status, boo
     internal bool Drawing { get; set; }
     // Only armed for a drawing referenced by a later workflow phase.
     DrawingOutput? DrawingResult { get; init; }
+    internal IResultCheck? ResultCheck { get; init; }
     internal int VisualRounds { get; private set; }
     internal int ModelCalls { get; private set; }
     internal Action? RenewTimeout { get; init; }
@@ -55,6 +56,25 @@ internal sealed partial class Agent(IPlanner planner, Action<string> status, boo
         {
             var context = view with { Budget = budget.Context(Count), Application = app, ActiveFile = Document?.Name,
                 TimeCritical = view.TimeCritical || TrackMotion || TurnBased };
+            if (context.Execution is {ReviewDue:true} state && planner is IOutcomeReviewer reviewer &&
+                !context.TimeCritical && !context.CheckingSubmission && context.Baseline==null &&
+                !context.InMenu && !context.InPopup && !CloseWindow && locateComposer==null &&
+                DirectMessage.Parse(goal)==null && !SensitiveTurnGoal(goal))
+            {
+                status(UiLang.Pick("正在重新核对已完成的部分", "Reassessing visible results"));
+                try
+                {
+                    var finding=await reviewer.Reassess(goal,context with {Execution=null},ct);
+                    target.Guard(ct);
+                    if (finding.Complete && !string.IsNullOrWhiteSpace(finding.Evidence) &&
+                        state.Recent.Any(a=>a.Result=="dispatched") && state.Obstacle!="UnverifiedResult")
+                        return new Plan([],true,Evidence:finding.Evidence);
+                    var note=$"可见：{finding.Evidence}。待核实：{finding.Missing}";
+                    context=context with { Execution=state with {Reassessment=note[..Math.Min(note.Length,300)]} };
+                }
+                catch (System.Text.Json.JsonException) { /* The normal planner still gets the observation. */ }
+                ModelCalls++;
+            }
             // A failed hit test can have several aliases in the accessibility tree.
             // Hide IDs from this one proposal only. Dispatch still uses the full
             // snapshot and the regular focus, ownership and pixel checks.
@@ -800,6 +820,9 @@ internal sealed partial class Agent(IPlanner planner, Action<string> status, boo
         int imageTimeouts = 0;
         bool tryNewControls = false;
         List<string> history = [];
+        var execution=new ExecutionLoop();
+        MoveIntent? proposed=null;
+        bool verifyAfterInput=false;
         boundApplication = opened == null ? null : (target.Handle, target.Pid, opened.Name);
         if (opened != null)
             history.Add($"已定位并激活目标应用「{opened.Name}」，来源「{opened.Source}」，对应当前进程 {target.Process}。可用控件已出现时直接继续，仅有明确加载迹象时等待，不要重复打开或切回启动器。");
@@ -843,7 +866,7 @@ internal sealed partial class Agent(IPlanner planner, Action<string> status, boo
         int stalls = 0;
         int RecoveryLevel()
         {
-            var retries = Math.Max(stalls, Math.Max(failed.Count, messageRepairs));
+            var retries = Math.Max(execution.Replans,Math.Max(stalls, Math.Max(failed.Count, messageRepairs)));
             if (missingAtStep == Count) retries = Math.Max(retries, missingRetries);
             if (composerMissAt == Count) retries = Math.Max(retries, composerMisses);
             return repairing ? Math.Max(1, retries) : retries;
@@ -990,6 +1013,8 @@ internal sealed partial class Agent(IPlanner planner, Action<string> status, boo
             for (int round = 0; ; round++)
             try
             {
+                proposed=null;
+                verifyAfterInput=false;
                 // A controls-only round, privacy failure or target change consumes
                 // the opportunity to attach feedback from the previous action.
                 var priorChanges = pendingChanges;
@@ -1069,6 +1094,7 @@ internal sealed partial class Agent(IPlanner planner, Action<string> status, boo
                 }
                 else if (visibleControls && initialObservation && !VisualFirst) needImage = false;
                 initialObservation = false;
+                execution.SelectObservation(autoVision && !controlsOnly && message==null,ref needImage,ref detail);
                 Plan plan;
                 if (locateComposer && !controlsOnly && !view.InPopup && !view.InMenu && message != null)
                 {
@@ -1092,7 +1118,8 @@ internal sealed partial class Agent(IPlanner planner, Action<string> status, boo
                 else
                 {
                     status(UiLang.Pick($"第 {round + 1} 轮 · 模型规划下一步", $"Round {round + 1} · Planning next action"));
-                    plan = await PlanNext(goal, target, view with { ReasoningRetries = RecoveryLevel() }, history, ct);
+                    plan = await PlanNext(goal, target, view with { ReasoningRetries = RecoveryLevel(),
+                        Execution=execution.Observe(target,view) }, history, ct);
                 }
                 needImage = false;
                 target.Guard(ct);
@@ -1103,6 +1130,7 @@ internal sealed partial class Agent(IPlanner planner, Action<string> status, boo
                     budget.Forecast(plan.StepBudget);
                     target.Guard(ct);
                     if (!DismissMenu(target,sheet.Handle)) throw new ForegroundChangedException();
+                    execution.Dispatched(target,view,plan,plan.Actions[0]);
                     Count++;
                     menuBacktracks++;
                     Dispatched.Add(UiLang.Pick("收起菜单","Dismiss menu"));
@@ -1193,7 +1221,7 @@ internal sealed partial class Agent(IPlanner planner, Action<string> status, boo
                     status(part != null ? UiLang.Pick("继续绘制下一笔", "Drawing the next stroke") :
                         UiLang.Pick($"第 {round + 1} 轮 · 模型正在识别画面", $"Round {round + 1} · Reading screen"));
                     var planned = part != null ? Task.FromResult(new Plan([part],false)) :
-                        PlanNext(goal, target, view with { Baseline = baseline,
+                        PlanNext(goal, target, view with { Baseline = baseline, Execution=execution.Observe(target,view),
                         VisualChanges = priorChanges?.Finish(target, view),
                         ReasoningRetries = Math.Max(RecoveryLevel(), unchanged ? Math.Max(1, attemptedGestures.Count) : 0),
                         Drawing = Drawing && preparations < 4, PendingMark = pendingMark,
@@ -1204,6 +1232,7 @@ internal sealed partial class Agent(IPlanner planner, Action<string> status, boo
                     locateComposer = false;
                     var changed = await FrameWatch.Monitor(target, view, planned, ct);
                     plan = await planned;
+                    proposed=plan.Move;
                     if (part==null && !changed && Drawing && browser==null && message==null &&
                         !view.InMenu && !view.InPopup && view.Image!=null &&
                         plan.Actions is [{NextStroke:not null} group])
@@ -1226,9 +1255,10 @@ internal sealed partial class Agent(IPlanner planner, Action<string> status, boo
                         changed = await FrameWatch.Monitor(target, view, review, ct);
                         plan = await review;
                     }
-                    if (unchanged && !plan.NeedVision && (plan.Actions is not [var alternate] || alternate == null ||
+                    if (unchanged && !plan.NeedVision && !(plan.Finish && plan.Actions is [] && !string.IsNullOrWhiteSpace(plan.Evidence)) &&
+                        (plan.Actions is not [var alternate] || alternate == null ||
                         !CanvasAlternative(attemptedGestures, alternate)))
-                        throw new InvalidOperationException(noEffect + hint);
+                        throw new ObserveAgain(Obstacle.NoEffect,noEffect + hint);
                     if (plan.NeedVision)
                     {
                         if (detail || plan.Actions is { Length: > 0 })
@@ -1242,10 +1272,7 @@ internal sealed partial class Agent(IPlanner planner, Action<string> status, boo
                         plan.Actions is [{ Op: "point" or "drag" or "wait" or "scroll" or "rightClick" or "hover" }] || plan.Actions is []))
                     {
                         await WaitForUi(target, browser, view, ct);
-                        history.Add("窗口画面发生变化，本轮动作未执行，请重新判断。");
-                        needImage = true;
-                        round--;
-                        continue;
+                        throw new ObserveAgain(Obstacle.ChangedSurface,"规划期间画面已变化，已丢弃本轮坐标，请依据新画面调整。");
                     }
                     // A new frame can show a fresh target after a completed action.
                     // Test the original stop condition before dispatching more keys.
@@ -1275,6 +1302,9 @@ internal sealed partial class Agent(IPlanner planner, Action<string> status, boo
                 else last = view;
                 target.Guard(ct);
                 if (plan.Actions == null) throw new InvalidPlanException();
+                proposed=plan.Move;
+                if (message==null && baseline==null)
+                    ExecutionLoop.CheckProposal(plan,execution.Verifying);
                 if (baseline != null)
                 {
                     if (view.Image == null || target != first)
@@ -1344,7 +1374,7 @@ internal sealed partial class Agent(IPlanner planner, Action<string> status, boo
                     }
                     if (plan.Actions is [] && plan.Finish && string.IsNullOrWhiteSpace(plan.Problem) &&
                         (failed.Count != 0 || Count == 0 && browser == null && result == null))
-                        throw new InvalidOperationException("尚未完成目标操作，请检查当前界面。");
+                        throw new ObserveAgain(Obstacle.InsufficientEvidence,"尚未执行目标动作。核对当前界面和目标，选择有效入口或说明缺少的条件。");
                     if (message != null) plan = NormalizeMessagePlan(goal, message, plan, view);
                     Validate(plan, view, history, message: message);
                     if (newBody != null || result != null) CheckWriteDestination(plan, target, view);
@@ -1369,6 +1399,8 @@ internal sealed partial class Agent(IPlanner planner, Action<string> status, boo
                 }
                 catch (MissingControlException ex)
                 {
+                    if (message==null)
+                        throw new ObserveAgain(Obstacle.MissingControl,$"本轮控件 id={ex.Id} 已失效，整批未执行。只用新编号，或选择其他入口。");
                     // A new observation may renumber every item. Never substitute a
                     // guessed ID, replay the batch, or clear prior dispatch evidence.
                     if (missingAtStep != Count) { missingAtStep = Count; missingRetries = 0; }
@@ -1403,13 +1435,15 @@ internal sealed partial class Agent(IPlanner planner, Action<string> status, boo
                     status(UiLang.Pick("正在重新定位会话和输入框", "Locating the conversation and message box"));
                     continue;
                 }
+                catch (InvalidPlanException) when (message==null)
+                {
+                    throw new ObserveAgain(Obstacle.InvalidAction,"动作或参数不可用，本轮未派发。根据最新界面换用允许的动作，一次只提出一步。");
+                }
                 catch (InvalidPlanException) when (!repairing)
                 {
                     repairing = true;
                     needImage = failed.Count > 0 || view.Image != null;
-                    history.Add(plan.Actions?.Any(a=>a?.Op=="stroke")==true ? "本笔未执行。用一个 stroke，pathData 以 M x y 开头，每笔后接简短的 L、Q 或 C 路径，所有坐标均须在 0 至 1000 内且在可见画布上，不加 id 或其他字段。" :
-                        message == null ? "上一轮动作或参数不受支持，整轮都未执行。请改用规定的控件、按键或请求看图，禁止重复已经完成的步骤。" :
-                        "本轮未执行。填写 chat 和实际会话名 recipient。表情包要先切换到贴纸图片分类，不选普通 emoji。选择媒体时 chat=send 且 purpose=sticker 或 emoji。文本只需 compose 填写，后续会核对草稿并发送。");
+                    history.Add("本轮未执行。填写 chat 和实际会话名 recipient。表情包要先切换到贴纸图片分类，不选普通 emoji。选择媒体时 chat=send 且 purpose=sticker 或 emoji。文本只需 compose 填写，后续会核对草稿并发送。");
                     status(UiLang.Pick("正在调整操作方式", "Adjusting approach"));
                     continue;
                 }
@@ -1417,13 +1451,14 @@ internal sealed partial class Agent(IPlanner planner, Action<string> status, boo
                 repairing = detail = false;
                 if (plan.Actions is [var nextInput] && trials.Blocked(nextInput, view))
                 {
-                    history.Add("该位置和输入方式已尝试但没有确认效果，本轮未重做。请换滚动区域、焦点明确的键盘操作或其他入口。");
-                    needImage = autoVision && !controlsOnly;
-                    status(UiLang.Pick("正在寻找其他操作方式", "Looking for another way"));
-                    continue;
+                    throw new ObserveAgain(Obstacle.NoEffect,"同一位置的导航未见效果。换区域、菜单、滚轮或键盘等其他方法。",nextInput.Op);
                 }
                 var scene = HashCode.Combine(target.Handle, view.Location, Signature(view), view.LocalFrame?.ContentKey());
                 bool acting = plan.Actions is not [] and not [{ Op: "wait" }];
+                if (message==null && baseline==null && !TrackMotion && !TurnBased &&
+                    plan.Actions is [var gesture] && execution.Cyclic(target,view,gesture))
+                    throw new ObserveAgain(Obstacle.RepeatedInput,
+                        "相同目标区域和工具状态下已两次执行此手势，本次跳过。请重新核对整体目标，换方法处理仍缺少的部分。",gesture.Op);
                 bool advanced = budget.TrackScene(scene, Count, acting, RenewTimeout);
 #if DEVTOOLS
                 MotionTrace?.Invoke($"budget used={Count} current={budget.Estimate} estimate={plan.StepBudget} changed={advanced}");
@@ -1448,6 +1483,7 @@ internal sealed partial class Agent(IPlanner planner, Action<string> status, boo
                 {
                     if (popups.InPopup) throw new InvalidOperationException("弹窗仍在前台，未调整主窗口。");
                     var state = await SetWindowState(target, window.Op, ct);
+                    execution.Dispatched(target,view,plan,window);
                     history.Add(state + "，请按最新布局继续剩余目标。");
                     if (plan.Finish) { Outcome = state; return; }
                     last = null;
@@ -1474,6 +1510,7 @@ internal sealed partial class Agent(IPlanner planner, Action<string> status, boo
                         if (next.Handle == target.Handle) throw new InvalidOperationException("目标已经在前台，未重复切换。");
                         if (!target.Active && !next.Active) throw new InvalidOperationException("切换期间前台已改变，已停止。");
                         await SwitchTo(target, next, ct);
+                        execution.Dispatched(target,view,plan,change);
                         target = next;
                         browser = target.Handle == first.Handle ? firstBrowser : null;
                     }
@@ -1494,6 +1531,11 @@ internal sealed partial class Agent(IPlanner planner, Action<string> status, boo
                 }
                 if (view.Page != null && plan.Actions.Any(s => s.Op == "key" && s.Key.ToLowerInvariant() is "ctrl+l" or "ctrl+s"))
                     throw new InvalidOperationException("网页任务不能操作地址栏或保存网页。");
+                // A model's predicted finish is not proof. Get a fresh
+                // observation before accepting completion of a UI gesture.
+                verifyAfterInput=message==null && baseline==null && (planner is IOutcomeReviewer || plan.Move!=null) &&
+                    ExecutionLoop.NeedsObservation(plan);
+                if (verifyAfterInput) plan=plan with {Finish=false};
                 foreach (var raw in plan.Actions)
                 {
                     var action = await LabelAim.Resolve(view, raw, ct);
@@ -1509,19 +1551,14 @@ internal sealed partial class Agent(IPlanner planner, Action<string> status, boo
                     if (choice!=null && (view.Image!=null || VisualFirst) &&
                         ToolSelection.AlreadyActive(view,action,choice))
                     {
-                        if (++skippedSelections>3)
-                            throw new InvalidOperationException(UiLang.Pick("工具已选中，未能定位应用位置。","Tool selected, but no target was located."));
-                        history.Add($"工具「{choice.Name}」已经选中，跳过重复选择。工作区未点击。请直接用当前工具操作内容区，按工具实际用法选 point、drag 或 stroke。已完成则核对内容并 finish。");
-                        expectChange = true;
-                        needImage = autoVision;
-                        break;
+                        throw new ObserveAgain(Obstacle.AlreadySelected,"此工具已选中。直接在目标区域应用它或改用其他工具，勿重复选择。",action.Op);
                     }
                     var inspect = browser == null && message == null && item != null &&
                         (action.Op == "doubleClick" || action.Purpose is "on" or "off" or "open" or "play" ||
                          item.CanActivate && allowReaim || item.State is "On" or "Off");
                     if (action.Op == "doubleClick" && item != null &&
                         activated.Contains((target.Handle, item.Role, item.Name, item.Owner, item.Rect)))
-                        throw new InvalidOperationException("已经双击该项目，未重复打开。");
+                        throw new ObserveAgain(Obstacle.RepeatedInput,"该项目已双击。检查结果或等待，不要重复打开。",action.Op);
                     if (inspect && action.Purpose == null && choice!=null && ToolSelection.IsChoice(view,choice))
                         action = action with { Purpose = "select" };
                     if (inspect && action.Purpose == null && item!.State is "On" or "Off")
@@ -1551,22 +1588,17 @@ internal sealed partial class Agent(IPlanner planner, Action<string> status, boo
                         if (lastPoint is { Op: "drag" } && SameTurnGesture(action, lastPoint) ||
                             action.Points!=null && recentStrokes.Any(s=>SameTurnGesture(action,s)))
                         {
-                            if (++stalls>2) throw new InvalidOperationException("已在此处拖动，未重复执行。");
-                            history.Add(action.Points!=null
+                            throw new ObserveAgain(Obstacle.RepeatedInput,action.Points!=null
                                 ? $"重复笔画已跳过：{StrokeGeometry.Describe(action)}。不要再从这里起笔，只画缺失的其他部位。细线看不清时换更粗且颜色有反差的画笔。若各个部分都已出现，立即返回 complete 和 evidence。"
-                                : "重复拖动未执行。根据当前画面检查工具是否已选中，二维形状应拖出有宽度和高度的外接框，避免重复刚才的端点。");
-                            needImage=expectChange=true;
-                            break;
+                                : "重复拖动未执行。检查工具、起点和目标，改用其他方法。",action.Op);
                         }
                         try { await DispatchDrag(target, view, action, history, pointer, ct, browser); }
-                        catch (TargetUnavailableException ex) when (Progress.Length == 0 && ++stalls <= 2)
+                        catch (TargetUnavailableException ex) when (Progress.Length == 0)
                         {
-                            history.Add("尚未按下鼠标，按新画面重新定位所有点。" + ex.Message +
-                                (Drawing ? "只提出画布内的笔画，text 只描述当前要画的线条或形状。" : ""));
-                            needImage = expectChange = true;
-                            break;
+                            throw new ObserveAgain(Obstacle.UnavailableTarget,"尚未按下鼠标。"+ex.Message,action.Op);
                         }
                         finally { Reveal?.Invoke(); }
+                        execution.Dispatched(target,view,plan,action,verifyAfterInput);
                         previousAction = null;
                         pendingInteraction = null;
                         failed.Clear();
@@ -1632,11 +1664,7 @@ internal sealed partial class Agent(IPlanner planner, Action<string> status, boo
                         action.Op == "click" && fingerprint == previousAction)
                     {
                         await WaitForUi(target, browser, view, ct);
-                        history.Add("本轮未重复点击。核对最新界面，目标已响应就继续下一步，仍在加载就 wait。也可寻找等效入口或快捷键。");
-                        needImage = autoVision && !controlsOnly;
-                        expectChange = true;
-                        round--;
-                        break;
+                        throw new ObserveAgain(Obstacle.RepeatedInput,"未重复点击。先核对结果，仍在加载可等待。若未生效，请寻找其他入口。",action.Op);
                     }
                     if (repeatPoint && attempts != null)
                     {
@@ -1651,17 +1679,8 @@ internal sealed partial class Agent(IPlanner planner, Action<string> status, boo
                         action = attempts.Adjust(view, action);
                         status(UiLang.Pick($"目标未响应，正在尝试第 {view.Feedback!.Tried.Length + 1} 个落点", $"No response. Trying position {view.Feedback!.Tried.Length + 1}"));
                     }
-                    else if (Drawing && browser==null && message==null &&
-                        lastPoint is { CanvasDab:true } && action.CanvasDab && SamePoint(action,lastPoint) && ++stalls<=3)
-                    {
-                        // A repeated proposal is a planning miss. Keep the
-                        // last point armed and never replay the rejected dab.
-                        history.Add($"跳过重复落笔 ({action.X},{action.Y})。核对真实画面；若形状重叠，找出真正缺少的部分，改用另一处或其他工具。完成则返回 evidence。");
-                        needImage=expectChange=true;
-                        break;
-                    }
                     else if (action.Retry || lastPoint != null && SamePoint(action, lastPoint))
-                        throw new InvalidOperationException("已点过这个位置，未重复点击。请检查应用是否已有响应。");
+                        throw new ObserveAgain(Obstacle.RepeatedInput,"已尝试该位置。核对效果，继续缺少的部分，勿再次点击。",action.Op);
                     if ((action.Op is "search" or "click" || MenuKey(action)) && fingerprint == previousAction)
                         throw new InvalidOperationException("界面未变化，已拦截重复点按或提交。");
                     if (browser != null) await Read(() => { browser.Check(target, view, null); return true; }, ct);
@@ -1701,6 +1720,7 @@ internal sealed partial class Agent(IPlanner planner, Action<string> status, boo
                         if (webWork != null && browser != null && WebWork.IsSubmission(action, view))
                             webWork.BeforeSubmit = await Read(() => browser.VisibleLabels(target, view, ct), ct);
                         var button = await Dispatch(target, goal, browser, view, action, history, pointer, attempts, ct);
+                        execution.Dispatched(target,view,plan,action,verifyAfterInput);
                         skippedSelections = 0;
                         if (plan.Preparing!=null)
                         {
@@ -1857,13 +1877,7 @@ internal sealed partial class Agent(IPlanner planner, Action<string> status, boo
                         Progress = "";
                         if (ex is OpenFillException)
                         {
-                            pendingMark=null;
-                            preparations=0;
-                            history.Add("填色未执行。实测落点与画布外侧连通，不能再点。换工具补齐轮廓，或用要求的颜色直接画出主体和细节。");
-                            last=null;
-                            needImage=true;
-                            expectChange=false;
-                            break;
+                            throw new ObserveAgain(Obstacle.UnavailableTarget,"填色未执行。实测落点与画布外侧连通，不能再点。换工具补齐轮廓，或用要求的颜色直接画出主体和细节。",action.Op);
                         }
                         if (ex is QueryMismatchException)
                         {
@@ -1986,21 +2000,12 @@ internal sealed partial class Agent(IPlanner planner, Action<string> status, boo
                 if (webWork?.Submitted == true) continue;
                 if (plan.Finish && !expectChange)
                 {
-                    if (DrawingResult is { HasMarks:true } && (view.Image == null || plan.Actions is not [] ||
-                        string.IsNullOrWhiteSpace(plan.Evidence)))
-                    {
-                        if (++incomplete>2) throw new InvalidOperationException(UiLang.Pick(
-                            "未能核对完成的画作，未发送。","Couldn't verify the finished drawing. Nothing sent."));
-                        history.Add("请重新观察本次画布，全部画好后用 finish 和 evidence 描述实际成品，不重画已完成的内容。");
-                        needImage = true;
-                        continue;
-                    }
-                    if (DrawingResult is { HasMarks:true }) await DrawingResult.Complete(target,view,ct);
+                    if (ResultCheck!=null) await execution.Verify(ResultCheck,target,view,plan,ct);
                     if (webWork is { Written: true, Submitted: false })
                         Outcome = UiLang.Pick("已写入并核对正文。", "Editor text verified.");
-                    if (view.Image != null && plan.Actions is [] && !string.IsNullOrWhiteSpace(plan.Evidence) &&
-                        (Document != null ? Document.InTitle(Title(first.Handle)) : lastPoint is { Op: "drag" } || Drawing && lastPoint is { Op:"point",Purpose:"apply" }))
-                        Outcome = UiLang.Pick("画面核对 · ", "Visual check · ") + plan.Evidence[..Math.Min(180, plan.Evidence.Length)];
+                    if (plan.Actions is [] && !string.IsNullOrWhiteSpace(plan.Evidence) && message==null && webWork==null &&
+                        (Document==null || Document.InTitle(Title(first.Handle))))
+                        Outcome = UiLang.Pick("模型观察 · ", "Model observation · ") + plan.Evidence[..Math.Min(180, plan.Evidence.Length)];
                     else if (lastPoint is { Op: "drag" }) Outcome = UiLang.Pick("已拖动，请检查画面效果。", "Dragged. Check the visual result.");
                     else if (lastPoint != null) Outcome = UiLang.Pick("已派发画面点击，应用是否接受该操作尚未核实。", "Clicked. App response unverified.");
                     if (browser != null && media) Outcome = view.Page?.Playing == true ? UiLang.Pick("检测到播放进度正在前进。", "Playback is advancing.") : UiLang.Pick("已操作网页，未能确认播放进度。", "Page interaction complete. Playback unverified.");
@@ -2011,6 +2016,30 @@ internal sealed partial class Agent(IPlanner planner, Action<string> status, boo
                 // A window handoff already waited for stable bounds and focus.
                 if (browser != null && last != null) await Task.Delay(expectChange ? 520 : 200, ct);
                 else if (last != null && !expectChange) await Task.Delay(90, ct);
+            }
+            catch (ObserveAgain retry) when (Progress.Length==0 && !ct.IsCancellationRequested)
+            {
+                if (!execution.TryReplan(retry.Reason,retry.Operation,proposed))
+                    throw new InvalidOperationException(UiLang.Pick(
+                        "多次重新观察后仍未解决。" + retry.Message,
+                        $"Could not make progress after changing approach ({retry.Reason})."));
+                target.Guard(ct);
+                Controls.Reconsider(target);
+                // Invalidate proposals and cached coordinates, never the
+                // no-replay guards, pending effects or workflow checkpoint.
+                prepared=null;
+                pendingStroke=null;
+                pendingMark=null;
+                preparations=0;
+                expectChange=false;
+                needImage=autoVision && (retry.Reason!=Obstacle.MissingControl || execution.Replans>1);
+                detail=needImage && execution.Replans>1;
+                history.Add(retry.Message);
+#if DEVTOOLS
+                MotionTrace?.Invoke($"replan {retry.Reason} {retry.Message}");
+#endif
+                status(UiLang.Pick("正在重新观察，调整操作方式…","Checking the result and adjusting the approach…"));
+                await Task.Delay(70*execution.Replans,ct);
             }
             catch (ForegroundChangedException) when (followUntil > Environment.TickCount64 &&
                 popups.PendingOwnedDialog(GetForegroundWindow(), target))
@@ -2045,7 +2074,10 @@ internal sealed partial class Agent(IPlanner planner, Action<string> status, boo
     internal static bool CanvasAlternative(List<Step> tried, Step next)
     {
         if (next.Op == "wait") return true;
-        if (tried.Count >= 3 || next.Text == null || IsSensitive(next.Text) || IsSensitive(next.Label ?? "")) return false;
+        if (tried.Count >= 3 || IsSensitive(next.Text ?? "") || IsSensitive(next.Label ?? "")) return false;
+        if (next.Op is "hover" or "click" && next.Id>0 && string.IsNullOrEmpty(next.Chat))
+            return !tried.Any(s=>s.Op==next.Op && s.Id==next.Id);
+        if (next.Text==null) return false;
         if (Keypad(next)) return !tried.Any(s => string.Equals(s.Key, next.Key, StringComparison.OrdinalIgnoreCase));
         return next.Op switch
         {

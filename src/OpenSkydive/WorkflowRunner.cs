@@ -152,7 +152,10 @@ internal sealed partial class Agent
             TurnBased = phase.TurnBased, TrackMotion = phase.TrackMotion, Drawing = phase.Drawing,
             NewDocument = image!=null || phase.NewDocument && !phase.ProducesDrawing,
             Controls = Controls, ActiveTarget = target, SharedPointer = pointer,
-            Image = image, DrawingResult = drawing
+            Image = image, DrawingResult = drawing, ResultCheck=drawing,
+#if DEVTOOLS
+            MotionTrace=MotionTrace,
+#endif
         };
         phaseWorker = LastWorker = child;
         try
