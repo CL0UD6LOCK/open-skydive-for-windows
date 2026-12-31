@@ -6,8 +6,6 @@ using System.Text.Json;
 
 namespace OpenSkydive;
 
-internal enum ServiceKind { DeepSeek, OpenAI, Compatible }
-
 internal sealed class ApiSettings
 {
     public ServiceKind Service { get; init; }
@@ -17,42 +15,35 @@ internal sealed class ApiSettings
     internal const string DeepUrl = "https://api.deepseek.com";
     internal const string OpenUrl = "https://api.openai.com/v1";
     internal static readonly string[] LocalServers = ["http://127.0.0.1:11434/v1", "http://127.0.0.1:1234/v1"];
-    internal string Display => Service switch
-    {
-        ServiceKind.DeepSeek => "DeepSeek",
-        ServiceKind.OpenAI => "OpenAI",
-        _ => UiLang.Pick("兼容服务", "Compatible")
-    };
-    internal static ApiSettings Defaults(ServiceKind kind, Func<string, string?>? get = null)
+    internal ModelProvider Provider => ModelProvider.Get(Service);
+    internal string Display => Provider.Display;
+    internal static ApiSettings Defaults(ServiceKind kind, Func<string,string?>? get=null)
     {
         get ??= Environment.GetEnvironmentVariable;
-        string Value(string name, string fallback = "") =>
-            string.IsNullOrWhiteSpace(get(name)) ? fallback : get(name)!.Trim();
-        return kind switch
-        {
-            ServiceKind.DeepSeek => new() { Service = kind, BaseUrl = DeepUrl, Model = Value("DEEPSEEK_MODEL", "deepseek-flash"), Key = Value("DEEPSEEK_API_KEY") },
-            ServiceKind.OpenAI => new() { Service = kind, BaseUrl = OpenUrl, Model = Value("OPENAI_MODEL", "gpt-4.1-mini"), Key = Value("OPENAI_API_KEY") },
-            _ => new()
-            {
-                Service = kind,
-                BaseUrl = Value("OPENSKYDIVE_BASE_URL", LocalServers[0]),
-                Model = Value("OPENSKYDIVE_MODEL"),
-                Key = Value("OPENSKYDIVE_BASE_URL").Length > 0 ? Value("OPENSKYDIVE_API_KEY") : ""
-            }
-        };
+        var provider=ModelProvider.Get(kind);
+        string Read(string key) => get(key)?.Trim() ?? "";
+        bool custom=kind==ServiceKind.Compatible;
+        var url=custom ? Read("OPENSKYDIVE_BASE_URL") : provider.Url;
+        var model=Read(provider.ModelVariable);
+        var key=Read(provider.KeyVariable);
+        if (kind==ServiceKind.Gemini && key.Length==0) key=Read("GOOGLE_API_KEY");
+        return new() {Service=kind, BaseUrl=url.Length>0 ? url : LocalServers[0],
+            Model=model.Length>0 ? model : provider.Models.FirstOrDefault() ?? "",
+            Key=custom && url.Length==0 ? "" : key};
     }
-    internal static ApiSettings Detect(Func<string, string?>? get = null)
+    internal static ApiSettings Detect(Func<string,string?>? get=null)
     {
         get ??= Environment.GetEnvironmentVariable;
-        if (!string.IsNullOrWhiteSpace(get("OPENSKYDIVE_BASE_URL"))) return Defaults(ServiceKind.Compatible, get);
-        if (!string.IsNullOrWhiteSpace(get("DEEPSEEK_API_KEY"))) return Defaults(ServiceKind.DeepSeek, get);
-        if (!string.IsNullOrWhiteSpace(get("OPENAI_API_KEY"))) return Defaults(ServiceKind.OpenAI, get);
-        return Defaults(ServiceKind.DeepSeek, get);
+        if(!string.IsNullOrWhiteSpace(get("OPENSKYDIVE_BASE_URL"))) return Defaults(ServiceKind.Compatible,get);
+        foreach(var p in ModelProvider.All)
+            if (p.Kind!=ServiceKind.Compatible && !string.IsNullOrWhiteSpace(get(p.KeyVariable)))
+                return Defaults(p.Kind,get);
+        return Defaults(ServiceKind.DeepSeek,get);
     }
     internal Uri Endpoint(string action)
     {
         if (!Enum.IsDefined(Service) || string.IsNullOrWhiteSpace(BaseUrl) ||
-            Service == ServiceKind.DeepSeek && BaseUrl != DeepUrl || Service == ServiceKind.OpenAI && BaseUrl != OpenUrl ||
+            Service != ServiceKind.Compatible && BaseUrl != Provider.Url ||
             !Uri.TryCreate(BaseUrl.TrimEnd('/') + "/" + action, UriKind.Absolute, out var uri) ||
             uri.UserInfo.Length != 0 || uri.Query.Length != 0 || uri.Fragment.Length != 0 ||
             uri.Scheme != "https" && !(uri.Scheme == "http" && uri.IsLoopback && !uri.IsUnc))
@@ -61,7 +52,9 @@ internal sealed class ApiSettings
     }
     internal void Validate()
     {
-        var endpoint = Endpoint("chat/completions");
+        var endpoint = Endpoint(Provider.Route);
+        if (Service==ServiceKind.Ark && string.IsNullOrWhiteSpace(Model))
+            throw new InvalidOperationException(UiLang.Pick("请填写方舟模型 ID 或推理接入点 ID。","Enter your Ark model or endpoint ID."));
         if (string.IsNullOrWhiteSpace(Model) || Model.Length > 200 || Model.Any(char.IsControl))
             throw new InvalidOperationException(UiLang.Pick("请填写模型 ID，或点击“查找本机模型”。", "Enter a model ID or select Find local models."));
         if (string.IsNullOrWhiteSpace(Key) && !endpoint.IsLoopback)
@@ -70,7 +63,7 @@ internal sealed class ApiSettings
     }
     internal static void StripKeys(ProcessStartInfo start)
     {
-        foreach (var name in new[] { "DEEPSEEK_API_KEY", "OPENAI_API_KEY", "OPENSKYDIVE_API_KEY" })
+        foreach (var name in ModelProvider.All.Select(p=>p.KeyVariable).Append("GOOGLE_API_KEY"))
             start.Environment.Remove(name);
     }
 

@@ -80,6 +80,8 @@ internal static class UiLang
         ("UiUrlHelp", "Base URL，通常以 /v1 结尾", "Base URL, usually ending in /v1"),
         ("UiModelId", "模型 ID", "Model ID"),
         ("UiTest", "测试连接", "Test connection"),
+        ("UiVisionTest", "测试视觉", "Test vision"),
+        ("UiVisionTestHelp", "只发送随机色块图，不截屏，可能计费。", "Sends a synthetic color chart, never a screenshot. May incur charges."),
         ("UiTestHelp", "发送一条简短的 JSON 测试请求，可能计费", "Send a small JSON test request. Your provider may charge for it."),
         ("UiSaveProfile", "保存到本机", "Save locally"),
         ("UiSaveHelp", "将当前配置和密钥用 Windows 用户账户加密保存", "Encrypt the profile and key with your Windows account"),

@@ -38,6 +38,8 @@ internal static class App
         }
         if (args is ["--measure-control", var appProcess, var match]) return Acceptance.MeasureWindow(appProcess, controlName: match);
         if (args is ["--measure-button", var appName, var label]) return Acceptance.MeasureWindow(appName, label);
+        if (args is ["--providers-test"]) return Acceptance.CheckSettingsWindow();
+        if (args is ["--vision-live"]) return Task.Run(Acceptance.CheckVision).GetAwaiter().GetResult();
         if (args is ["--update-live"]) return Task.Run(Acceptance.VerifyPublicUpdate).GetAwaiter().GetResult();
         if (args is ["--delivery-test" or "--api-live"]) return Task.Run(()=>Acceptance.VerifyDelivery(args[0]=="--api-live")).GetAwaiter().GetResult();
         if (args is ["--turn-test"]) return Acceptance.Run(app, args[0]);

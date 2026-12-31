@@ -537,7 +537,7 @@ internal sealed partial class DeepSeek(string key, List<Turn>? chat = null, Acti
         Thinking effort = Thinking.Fast) where T : class
     {
         Api.Validate();
-        using var req = new HttpRequestMessage(HttpMethod.Post, Api.Endpoint("chat/completions"));
+        using var req = new HttpRequestMessage(HttpMethod.Post, Api.Endpoint(Api.Provider.Route));
         var original = user;
         var systemPrompt = instructions;
         if (Preferences.Length > 0)
@@ -546,21 +546,12 @@ internal sealed partial class DeepSeek(string key, List<Turn>? chat = null, Acti
             string notes=JsonSerializer.Serialize(new { preferences=Preferences },Json)+"\n";
             user=user is object[] blocks ? new object[]{new {type="text",text=notes}}.Concat(blocks).ToArray() : notes+user;
         }
-        if (Api.Key.Length > 0) req.Headers.Authorization = new AuthenticationHeaderValue("Bearer", Api.Key);
+        ProviderProtocol.Authenticate(req,Api);
         int limit = typeof(T) == typeof(TableSpec) ? 6000 : 2200;
         // Reasoning and the final JSON share the provider's completion limit.
         if (effort != Thinking.Fast)
             limit = Math.Max(limit, effort switch { Thinking.Low => 4096, Thinking.High => 8192, _ => 12288 });
-        var body = new Dictionary<string,object>
-        {
-            ["model"] = Model,
-            ["messages"] = new object[] { new { role = "system", content = instructions + "\n" + UiLang.ModelInstruction + "\nReturn a single JSON object." }, new { role = "user", content = user } }
-        };
-        if (!minimal)
-        {
-            body["response_format"] = new { type = "json_object" };
-            body[Api.Service == ServiceKind.OpenAI ? "max_completion_tokens" : "max_tokens"] = limit;
-        }
+        var body = ProviderProtocol.Body(Api,instructions + "\n" + UiLang.ModelInstruction + "\nReturn a single JSON object.",user,limit,minimal);
         if (Api.Service == ServiceKind.DeepSeek)
         {
             body["thinking"] = new { type = effort == Thinking.Fast ? "disabled" : "enabled" };
@@ -596,7 +587,7 @@ internal sealed partial class DeepSeek(string key, List<Turn>? chat = null, Acti
         }
         // Compatible servers can reject optional JSON-mode or length fields.
         // Only retry an explicitly rejected payload, never a completed action.
-        if (Api.Service == ServiceKind.Compatible && !minimal && (int)res.StatusCode is 400 or 422)
+        if (Api.Service is not (ServiceKind.DeepSeek or ServiceKind.OpenAI or ServiceKind.Claude) && !minimal && (int)res.StatusCode is 400 or 422)
         {
             minimal = true;
             return await Send<T>(systemPrompt, original, ct);
@@ -613,6 +604,7 @@ internal sealed partial class DeepSeek(string key, List<Turn>? chat = null, Acti
             _ => UiLang.Pick($"{Api.Display} 返回 HTTP {(int)res.StatusCode}，未执行本轮动作。", $"{Api.Display} HTTP {(int)res.StatusCode}. No action this round.")
         });
         using var doc = JsonDocument.Parse(await res.Content.ReadAsStringAsync(ct));
+        if (Api.Provider.Claude) return Decode(ProviderProtocol.ReadClaude(doc.RootElement));
         if (doc.RootElement.ValueKind != JsonValueKind.Object ||
             !doc.RootElement.TryGetProperty("choices",out var choices) || choices.ValueKind != JsonValueKind.Array || choices.GetArrayLength()==0 ||
             choices[0].ValueKind != JsonValueKind.Object)
@@ -623,11 +615,17 @@ internal sealed partial class DeepSeek(string key, List<Turn>? chat = null, Acti
         if (!choices[0].TryGetProperty("message",out var message) ||
             message.ValueKind != JsonValueKind.Object || !message.TryGetProperty("content",out var text) || text.ValueKind != JsonValueKind.String)
             throw new JsonException();
-        var content = text.GetString()?.Trim();
-        if (content != null && content.StartsWith("```") && content.EndsWith("```") && content.IndexOf('\n') is int first && first > 0 && first < content.Length-4)
-            content = content[(first+1)..^3].Trim();
-        var value = JsonSerializer.Deserialize<T>(content ?? "", Json) ?? throw new JsonException();
-        var model = doc.RootElement.TryGetProperty("model", out var m) ? m.GetString() ?? Model : Model;
-        return (value, model);
+        if (choices[0].TryGetProperty("finish_reason",out var finish) && finish.ValueKind==JsonValueKind.String &&
+            finish.GetString() is "length" or "content_filter" or "tool_calls") throw new JsonException();
+        return Decode(text.GetString());
+        (T Value,string Model) Decode(string? raw)
+        {
+            var content = raw?.Trim();
+            if (content != null && content.StartsWith("```") && content.EndsWith("```") && content.IndexOf('\n') is int first && first > 0 && first < content.Length-4)
+                content = content[(first+1)..^3].Trim();
+            var value = JsonSerializer.Deserialize<T>(content ?? "", Json) ?? throw new JsonException();
+            var model = doc.RootElement.TryGetProperty("model", out var m) ? m.GetString() ?? Model : Model;
+            return (value, model);
+        }
     }
 }

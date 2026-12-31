@@ -13,6 +13,13 @@ public partial class MainWindow
 
     void InitApi()
     {
+        foreach(var provider in ModelProvider.All)
+        {
+            var item=new ComboBoxItem { Tag=provider.Kind, Content=provider.Display,
+                ToolTip=provider.KeyVariable+" · "+provider.Url };
+            if (provider.Kind==ServiceKind.Compatible) item.SetResourceReference(ContentControl.ContentProperty,"UiCompatible");
+            Service.Items.Add(item);
+        }
         bool failed = false;
         if (File.Exists(ApiSettings.FilePath))
         {
@@ -46,11 +53,11 @@ public partial class MainWindow
     {
         loadingApi = true;
         profile = next;
-        Service.SelectedIndex = (int)next.Service;
+        Service.SelectedItem = Service.Items.Cast<ComboBoxItem>().First(i=>Equals(i.Tag,next.Service));
         BaseUrl.Visibility = next.Service == ServiceKind.Compatible ? Visibility.Visible : Visibility.Collapsed;
         BaseUrl.Text = next.BaseUrl;
         Password.Clear();
-        ModelName.ItemsSource = models;
+        ModelName.ItemsSource = models ?? next.Provider.Models;
         ModelName.Text = next.Model;
         loadingApi = false;
         UpdateKey(this, new RoutedEventArgs());
@@ -58,9 +65,9 @@ public partial class MainWindow
 
     void ChangeService(object sender, SelectionChangedEventArgs args)
     {
-        if (loadingApi || Service.SelectedIndex < 0) return;
+        if (loadingApi || Service.SelectedItem is not ComboBoxItem {Tag: ServiceKind kind}) return;
         stored = false;
-        SetProfile(ApiSettings.Defaults((ServiceKind)Service.SelectedIndex));
+        SetProfile(ApiSettings.Defaults(kind));
     }
     // A credential is bound to the exact configured endpoint. Editing the
     // URL invalidates inherited and typed keys, even if the user pastes a URL.
@@ -115,20 +122,25 @@ public partial class MainWindow
         if (!Ready(out var error)) { KeyHint.Text = error; return; }
         var api = CurrentApi();
         var revision = apiRevision;
-        Ping.IsEnabled = false;
-        KeyHint.Text = UiLang.Pick("正在测试 JSON 响应…", "Testing JSON response…");
+        bool vision=sender==VisionPing;
+        Ping.IsEnabled = VisionPing.IsEnabled = false;
+        KeyHint.Text = vision ? UiLang.Pick("正在识别随机色块，不截取桌面…","Testing random colors without a screenshot…")
+            : UiLang.Pick("正在测试 JSON 响应…", "Testing JSON response…");
         string result;
         try
         {
             using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(32));
-            await new DeepSeek(api.Key) { Api = api }.TestConnection(timeout.Token);
-            result = UiLang.Pick("连接成功 · 模型已返回 JSON，尚未测试图片。", "Connected · JSON verified. Vision untested.");
+            var client=new DeepSeek(api.Key) { Api=api };
+            if (vision) await client.TestVision(timeout.Token);
+            else await client.TestConnection(timeout.Token);
+            result = vision ? UiLang.Pick("视觉测试通过 · 正确识别图片并返回 JSON。","Vision verified · Correct image result and JSON.")
+                : UiLang.Pick("连接成功 · 模型已返回 JSON，尚未测试图片。", "Connected · JSON verified. Vision untested.");
         }
         catch (InvalidOperationException ex) { result = ex.Message; }
         catch (System.Text.Json.JsonException) { result = UiLang.Pick("响应不是有效的 JSON，请检查模型和接口类型。", "Invalid JSON. Check your model and API."); }
         catch { result = UiLang.Pick("连接失败，请检查地址、服务状态和网络。", "Connection failed. Check URL, service and network."); }
         if (revision == apiRevision) KeyHint.Text = result;
-        Ping.IsEnabled = true;
+        Ping.IsEnabled = VisionPing.IsEnabled = true;
     }
     async void DetectLocal(object sender, RoutedEventArgs e)
     {

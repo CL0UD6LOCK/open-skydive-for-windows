@@ -70,18 +70,34 @@ Chrome 标签演示使用本机测试页，Excel 演示使用桌面版的自动�
 
 ## 配置模型
 
-**已有环境变量？** 重启应用即可。程序优先读取已保存的设置，再依次检查 `OPENSKYDIVE_BASE_URL`、`DEEPSEEK_API_KEY`、`OPENAI_API_KEY`。
+**已有环境变量？** 重启应用即可。程序优先读取已保存的设置，再依次检查 `OPENSKYDIVE_BASE_URL`、`DEEPSEEK_API_KEY`、`OPENAI_API_KEY`，之后按下表顺序查找其他服务密钥。
 
 | 服务 | Windows 环境变量 | 默认模型 · 自定义变量 |
 | --- | --- | --- |
 | [DeepSeek](https://platform.deepseek.com/api_keys) | `DEEPSEEK_API_KEY` | `deepseek-flash` · `DEEPSEEK_MODEL` |
 | [OpenAI](https://platform.openai.com/api-keys) | `OPENAI_API_KEY` | `gpt-4.1-mini` · `OPENAI_MODEL` |
+| Claude · Anthropic | `ANTHROPIC_API_KEY` | `claude-sonnet-4-6` · `ANTHROPIC_MODEL` |
+| Gemini · Google | `GEMINI_API_KEY` | `gemini-3.8-flash` · `GEMINI_MODEL` |
+| Qwen · CN | `DASHSCOPE_API_KEY` | `qwen3-vl-plus` · `DASHSCOPE_MODEL` |
+| Qwen · Singapore | `DASHSCOPE_INTL_API_KEY` | `qwen3-vl-plus` · `DASHSCOPE_INTL_MODEL` |
+| Kimi · CN | `MOONSHOT_API_KEY` | `kimi-k3.1-pro` · `MOONSHOT_MODEL` |
+| Kimi · Global | `MOONSHOT_INTL_API_KEY` | `kimi-k3.1-pro` · `MOONSHOT_INTL_MODEL` |
+| GLM · BigModel CN | `ZHIPUAI_API_KEY` | `glm-5v-turbo` · `ZHIPUAI_MODEL` |
+| GLM · Z.AI | `ZAI_API_KEY` | `glm-4.6v` · `ZAI_MODEL` |
+| Doubao · Volcengine | `ARK_API_KEY` | 填写模型或接入点 ID · `ARK_MODEL` |
+| Grok · xAI | `XAI_API_KEY` | `grok-4.3` · `XAI_MODEL` |
+| Mistral | `MISTRAL_API_KEY` | `mistral-small-latest` · `MISTRAL_MODEL` |
+| Groq | `GROQ_API_KEY` | `qwen/qwen3.8-27b` · `GROQ_MODEL` |
+| SiliconFlow · CN | `SILICONFLOW_API_KEY` | `Qwen/Qwen3-VL-32B-Instruct` · `SILICONFLOW_MODEL` |
+| OpenRouter | `OPENROUTER_API_KEY` | `openai/gpt-4.1-mini` · `OPENROUTER_MODEL` |
 | OpenAI 兼容服务 | `OPENSKYDIVE_BASE_URL` + `OPENSKYDIVE_API_KEY` | `OPENSKYDIVE_MODEL` |
 
 - **DeepSeek** 默认按步骤调整思考强度。简单操作走快速模式，复杂规划、陌生界面和重试时会增加思考，可能多花时间和令牌。全程使用你选定的模型。
 - 也可以在设置里**手动配置**，选择服务，填入模型 ID 和密钥。远程兼容服务还需填 HTTPS 根地址，去掉末尾的 `/chat/completions`。
 - 使用**本机模型**时，先启动 [Ollama](https://ollama.com/) 或 [LM Studio](https://lmstudio.ai/) 的本地服务，点 **查找本机模型**，选择能返回 JSON 的聊天模型。
-- **测试连接**会发送一条可能计费的 JSON 请求。看图需要支持 `image_url`。点 **保存到本机** 后，密钥按当前 Windows 用户加密保存。
+- **接入视觉模型（VLM）**。选择服务和账号可用的多模态模型，点击 **测试连接** 核对 JSON，再点 **测试视觉** 识别随机色块。两项测试都可能计费。视觉测试只发送程序生成的小图，不截屏。通过后开启 **自动视觉**。模型必须能接收图片、理解文字并按要求输出 JSON。测试通过不代表点击坐标一定准确。
+- Claude 使用原生 Messages 协议。其他预设使用 Chat Completions。自建 VLM 服务请选择兼容服务，填服务根地址（一般含 `/v1`）和真实模型 ID。不要填完整的 `/chat/completions` 路径。
+- Qwen 和 Kimi 的国内、国际服务分开配置。请选择密钥所属区域。手动选择 Gemini 时也支持 `GOOGLE_API_KEY`。模型列表是可修改的建议，实际可用性取决于账号和地区。点击 **保存到本机** 会用当前 Windows 账户加密保存所选配置。
 
 ## 隐私与控制
 

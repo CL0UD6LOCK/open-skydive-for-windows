@@ -1,6 +1,7 @@
 using System.IO;
 using System.Net;
 using System.Net.Http;
+using System.Net.Http.Json;
 using System.Security.Cryptography;
 using System.Text.Json;
 
@@ -47,7 +48,7 @@ internal static partial class Acceptance
             using var timeout = new CancellationTokenSource(45000);
             if (live)
             {
-                var real = ApiSettings.Defaults(ServiceKind.DeepSeek);
+                var real = File.Exists(ApiSettings.FilePath) ? ApiSettings.Load(ApiSettings.FilePath) : ApiSettings.Detect();
                 var model = new DeepSeek(real.Key) { Api = real };
                 await model.TestConnection(timeout.Token);
                 UiLang.Set(true, false);
@@ -58,7 +59,7 @@ internal static partial class Acceptance
                 UiLang.Set(false, false);
                 var zh = await model.Decide("星期一的下一天是星期几？", timeout.Token);
                 Guard(zh.Mode == "reply" && (zh.Answer.Contains("星期二") || zh.Answer.Contains("周二")));
-                File.WriteAllText(report, "ok=True service=DeepSeek JSON=True EnglishChat=True ChineseChat=True EnglishOperation=True");
+                File.WriteAllText(report, $"ok=True service={real.Service} JSON=True EnglishChat=True ChineseChat=True EnglishOperation=True");
                 return 0;
             }
             static void Guard(bool ok)
@@ -115,12 +116,23 @@ internal static partial class Acceptance
             env["DEEPSEEK_API_KEY"] = "fake-deepseek";
             foreach (ServiceKind kind in Enum.GetValues<ServiceKind>())
             {
-                var api = ApiSettings.Defaults(kind, Read);
+                var provider=ModelProvider.Get(kind);
+                var api = ApiSettings.Defaults(kind,k=>k==provider.KeyVariable?"key-"+kind:
+                    k==provider.ModelVariable?"model-"+kind:Read(k));
+                api.Validate();
+                Guard(api.Key=="key-"+kind && api.Model=="model-"+kind);
                 var handler = new CheckTransport((req, body, n) =>
                 {
                     using var json = JsonDocument.Parse(body);
                     var root = json.RootElement;
-                    Guard(req.RequestUri == api.Endpoint("chat/completions") && root.GetProperty("model").GetString() == api.Model);
+                    Guard(req.RequestUri == api.Endpoint(kind==ServiceKind.Claude?"messages":"chat/completions") && root.GetProperty("model").GetString() == api.Model);
+                    if (kind==ServiceKind.Claude)
+                    {
+                        Guard(req.Headers.Authorization==null && req.Headers.GetValues("x-api-key").Single()==api.Key &&
+                            req.Headers.Contains("anthropic-version") && root.GetProperty("messages").GetArrayLength()==1 &&
+                            root.TryGetProperty("system",out _) && !root.TryGetProperty("response_format",out _));
+                        return new(HttpStatusCode.OK) { Content=JsonContent.Create(new {stop_reason="end_turn",content=new[]{new {type="text",text="""{"ok":true}"""}}}) };
+                    }
                     Guard((req.Headers.Authorization?.Parameter ?? "") == api.Key);
                     Guard(root.TryGetProperty("thinking", out _) == (kind == ServiceKind.DeepSeek));
                     Guard(root.TryGetProperty("max_completion_tokens", out _) == (kind == ServiceKind.OpenAI));
@@ -132,6 +144,7 @@ internal static partial class Acceptance
                 await new DeepSeek(api.Key, transport: http) { Api = api }.TestConnection(timeout.Token);
                 Guard(handler.Requests == (kind == ServiceKind.Compatible ? 2 : 1));
             }
+            await CheckProviders(timeout.Token);
             using var list = new HttpClient(new CheckTransport((req, _, _) =>
             {
                 Guard(req.Method == HttpMethod.Get && req.RequestUri!.IsLoopback && req.Headers.Authorization == null);
@@ -165,7 +178,7 @@ internal static partial class Acceptance
             try { await ReleaseUpdates.Download(update, temporary.Path, timeout.Token, corrupt); throw new Exception("bad hash"); }
             catch (InvalidDataException) { }
             File.Delete(saved);
-            File.WriteAllText(report, "ok=True languages=2 profiles=3 discovery=True DPAPI=True stableOnly=True digest=True");
+            File.WriteAllText(report, $"ok=True languages=2 profiles={ModelProvider.All.Length} discovery=True DPAPI=True stableOnly=True digest=True");
             return 0;
         }
         catch (Exception ex) { File.WriteAllText(report, ex.GetType().Name + " " + ex.StackTrace); return 1; }

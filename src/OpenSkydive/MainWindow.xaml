@@ -69,11 +69,7 @@
             </DockPanel>
             <DockPanel Margin="0,5,0,5">
               <Button DockPanel.Dock="Right" x:Name="DiscoverButton" Click="DetectLocal" Content="{DynamicResource UiFindLocal}" Foreground="#2058D5" Margin="10,0,0,0"/>
-              <ComboBox x:Name="Service" SelectionChanged="ChangeService" Padding="7,5" AutomationProperties.Name="{DynamicResource UiService}">
-                <ComboBoxItem Content="DeepSeek"/>
-                <ComboBoxItem Content="OpenAI"/>
-                <ComboBoxItem Content="{DynamicResource UiCompatible}"/>
-              </ComboBox>
+              <ComboBox x:Name="Service" SelectionChanged="ChangeService" Padding="7,5" MaxDropDownHeight="320" AutomationProperties.Name="{DynamicResource UiService}"/>
             </DockPanel>
             <TextBox x:Name="BaseUrl" Visibility="Collapsed" ToolTip="{DynamicResource UiUrlHelp}" AutomationProperties.Name="Base URL" Padding="7,5" Margin="0,0,0,6" TextChanged="ChangeUrl" MaxLength="500"/>
             <DockPanel Margin="0,0,0,5">
@@ -83,11 +79,12 @@
             <TextBlock Text="API Key" FontSize="12" Margin="0,0,0,3"/>
             <PasswordBox x:Name="Password" Padding="8,5" BorderBrush="#CBD7EE" MaxLength="256" PasswordChanged="UpdateKey"/>
             <TextBlock x:Name="KeyHint" Margin="0,5,0,3" FontSize="11" Foreground="#536B89" TextWrapping="Wrap"/>
-            <StackPanel Orientation="Horizontal" Margin="0,0,0,7">
+            <WrapPanel Margin="0,0,0,7">
               <Button x:Name="Ping" Click="CheckApi" Content="{DynamicResource UiTest}" ToolTip="{DynamicResource UiTestHelp}" Foreground="#215DDC"/>
+              <Button x:Name="VisionPing" Click="CheckApi" Content="{DynamicResource UiVisionTest}" ToolTip="{DynamicResource UiVisionTestHelp}" Foreground="#215DDC"/>
               <Button Click="SaveApi" Content="{DynamicResource UiSaveProfile}" ToolTip="{DynamicResource UiSaveHelp}" Foreground="#215DDC"/>
               <Button Click="ForgetApi" Content="{DynamicResource UiClearProfile}" Foreground="#536B89"/>
-            </StackPanel>
+            </WrapPanel>
             <CheckBox x:Name="AutoVision" Content="{DynamicResource UiVision}" FontSize="13" Margin="0,1,0,8" IsChecked="True"/>
             <CheckBox x:Name="HideDuringControl" Content="{DynamicResource UiHide}" FontSize="13" Margin="0,1,0,8"
                 ToolTip="{DynamicResource UiHideHelp}"/>

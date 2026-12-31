@@ -70,18 +70,34 @@ Dictation requires a matching Windows speech pack and microphone access.
 
 ## Connect a model
 
-**Already set a key in Windows?** Restart the app. OpenSkydive checks saved settings first, then `OPENSKYDIVE_BASE_URL`, `DEEPSEEK_API_KEY` and `OPENAI_API_KEY`.
+**Already set a key in Windows?** Restart the app. OpenSkydive checks saved settings first, then `OPENSKYDIVE_BASE_URL`, `DEEPSEEK_API_KEY` and `OPENAI_API_KEY`, then the remaining provider keys in table order.
 
 | Provider | Windows environment variable | Default model · override |
 | --- | --- | --- |
 | [DeepSeek](https://platform.deepseek.com/api_keys) | `DEEPSEEK_API_KEY` | `deepseek-flash` · `DEEPSEEK_MODEL` |
 | [OpenAI](https://platform.openai.com/api-keys) | `OPENAI_API_KEY` | `gpt-4.1-mini` · `OPENAI_MODEL` |
+| Claude · Anthropic | `ANTHROPIC_API_KEY` | `claude-sonnet-4-6` · `ANTHROPIC_MODEL` |
+| Gemini · Google | `GEMINI_API_KEY` | `gemini-3.8-flash` · `GEMINI_MODEL` |
+| Qwen · CN | `DASHSCOPE_API_KEY` | `qwen3-vl-plus` · `DASHSCOPE_MODEL` |
+| Qwen · Singapore | `DASHSCOPE_INTL_API_KEY` | `qwen3-vl-plus` · `DASHSCOPE_INTL_MODEL` |
+| Kimi · CN | `MOONSHOT_API_KEY` | `kimi-k3.1-pro` · `MOONSHOT_MODEL` |
+| Kimi · Global | `MOONSHOT_INTL_API_KEY` | `kimi-k3.1-pro` · `MOONSHOT_INTL_MODEL` |
+| GLM · BigModel CN | `ZHIPUAI_API_KEY` | `glm-5v-turbo` · `ZHIPUAI_MODEL` |
+| GLM · Z.AI | `ZAI_API_KEY` | `glm-4.6v` · `ZAI_MODEL` |
+| Doubao · Volcengine | `ARK_API_KEY` | Model or endpoint ID · `ARK_MODEL` |
+| Grok · xAI | `XAI_API_KEY` | `grok-4.3` · `XAI_MODEL` |
+| Mistral | `MISTRAL_API_KEY` | `mistral-small-latest` · `MISTRAL_MODEL` |
+| Groq | `GROQ_API_KEY` | `qwen/qwen3.8-27b` · `GROQ_MODEL` |
+| SiliconFlow · CN | `SILICONFLOW_API_KEY` | `Qwen/Qwen3-VL-32B-Instruct` · `SILICONFLOW_MODEL` |
+| OpenRouter | `OPENROUTER_API_KEY` | `openai/gpt-4.1-mini` · `OPENROUTER_MODEL` |
 | OpenAI-compatible | `OPENSKYDIVE_BASE_URL` + `OPENSKYDIVE_API_KEY` | `OPENSKYDIVE_MODEL` |
 
 - **DeepSeek** automatically adjusts reasoning for each step. Simple actions stay fast. Complex plans, unfamiliar screens and retries can take longer and use more tokens. The selected model stays the same.
 - For **manual setup**, select a provider and enter the model ID and key. For remote gateways include the HTTPS base URL without `/chat/completions`.
 - For **local models**, start [Ollama](https://ollama.com/) or [LM Studio](https://lmstudio.ai/), then select **Find local models**. Choose a JSON-capable chat model.
-- **Test connection** checks JSON and may incur charges. Vision requires `image_url`. **Save locally** encrypts credentials for your Windows account.
+- **Vision models**. Pick a multimodal model available to your account. Use **Test connection** for JSON and **Test vision** for image input. Both may incur charges. The second check sends a random color chart without capturing your screen. Enable **Auto vision** for desktop tasks. The model must understand text and pictures and return JSON. Passing this check does not establish pointing accuracy.
+- Claude uses native Messages. Other presets use Chat Completions. For a self-hosted VLM choose the compatible provider, enter its base URL (usually ending in `/v1`) and model ID. Omit `/chat/completions`.
+- Match Qwen and Kimi keys to the correct region. Manually selecting Gemini also supports `GOOGLE_API_KEY`. Model suggestions are editable and availability varies by account and region. **Save locally** encrypts the selected profile for your Windows account.
 
 ## Privacy and control
 
