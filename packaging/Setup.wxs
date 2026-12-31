@@ -6,7 +6,7 @@
     <MediaTemplate EmbedCab="yes" CompressionLevel="high"/>
     <Icon Id="App.ico" SourceFile="src\OpenSkydive\OpenSkydive.ico"/>
     <Property Id="ARPPRODUCTICON" Value="App.ico"/>
-    <Property Id="ARPURLINFOABOUT" Value="https://github.com/CL0UD6LOCK/open-skydive-for-windows"/>
+    <Property Id="ARPURLINFOABOUT" Value="https://github.com/CL0UD6LOCK/openskydive-for-windows"/>
     <Property Id="ARPNOMODIFY" Value="1"/>
     <Property Id="MSIRESTARTMANAGERCONTROL" Value="DisableShutdown"/>
     <Property Id="DESKTOPICON" Secure="yes"/>

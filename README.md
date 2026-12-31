@@ -8,9 +8,9 @@
 Pause to change the plan or press **Esc** to take over.<br>
 <sub>An independent, open-source Computer Use agent inspired by Skydive.</sub>
 
-### [↓ Download for Windows 11 x64 · MSI](https://github.com/CL0UD6LOCK/open-skydive-for-windows/releases/latest/download/OpenSkydive-Setup-x64.msi)
+### [↓ Download for Windows 11 x64 · MSI](https://github.com/CL0UD6LOCK/openskydive-for-windows/releases/latest/download/OpenSkydive-Setup-x64.msi)
 
-[简体中文](README.zh-CN.md) · [Quick start](#install-and-try-it) · [API setup](#connect-a-model) · [Releases](https://github.com/CL0UD6LOCK/open-skydive-for-windows/releases) · [MIT](LICENSE)
+[简体中文](README.zh-CN.md) · [Quick start](#install-and-try-it) · [API setup](#connect-a-model) · [Releases](https://github.com/CL0UD6LOCK/openskydive-for-windows/releases) · [MIT](LICENSE)
 
 <img src="docs/aim-trainer.gif" width="100%" alt="A second cursor follows targets in Aim Trainer.">
 
@@ -53,7 +53,9 @@ The tab demo uses a local page. Excel uses desktop automation.
 
 ## Install and try it
 
-1. Check the unsigned MSI’s SHA-256 against the [release notes](https://github.com/CL0UD6LOCK/open-skydive-for-windows/releases/latest). Install and launch from Start.
+If update checks stopped working after the repository rename, install the [latest MSI](https://github.com/CL0UD6LOCK/openskydive-for-windows/releases/latest) manually once the update fix ships.
+
+1. Check the unsigned MSI’s SHA-256 against the [release notes](https://github.com/CL0UD6LOCK/openskydive-for-windows/releases/latest). Install and launch from Start.
 2. In **… → ⚙**, [connect a model](#connect-a-model). Set menus, replies and speech under **Language → English / 简体中文**.
 3. Try “Start a plain text draft with a three-item packing list.” Then say “Add a fourth item.” You can name an app, refer to the current page or let OpenSkydive pick a local tool.
 

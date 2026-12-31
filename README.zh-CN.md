@@ -8,9 +8,9 @@
 中途可以暂停补充要求，也可以按 **Esc** 接管。<br>
 <sub>受 Skydive 启发的独立开源 Computer Use 项目。</sub>
 
-### [↓ 下载 Windows 11 x64 安装包 · MSI](https://github.com/CL0UD6LOCK/open-skydive-for-windows/releases/latest/download/OpenSkydive-Setup-x64.msi)
+### [↓ 下载 Windows 11 x64 安装包 · MSI](https://github.com/CL0UD6LOCK/openskydive-for-windows/releases/latest/download/OpenSkydive-Setup-x64.msi)
 
-[English](README.md) · [快速开始](#安装和第一次运行) · [API 配置](#配置模型) · [版本记录](https://github.com/CL0UD6LOCK/open-skydive-for-windows/releases) · [MIT 许可](LICENSE)
+[English](README.md) · [快速开始](#安装和第一次运行) · [API 配置](#配置模型) · [版本记录](https://github.com/CL0UD6LOCK/openskydive-for-windows/releases) · [MIT 许可](LICENSE)
 
 <img src="docs/aim-trainer.gif" width="100%" alt="第二光标在 Aim Trainer 中依次点击新出现的目标，最后停在成绩页。">
 
@@ -53,7 +53,9 @@ Chrome 标签演示使用本机测试页，Excel 演示使用桌面版的自动�
 
 ## 安装和第一次运行
 
-1. MSI 尚未签名，安装前请对照[发布说明](https://github.com/CL0UD6LOCK/open-skydive-for-windows/releases/latest)核对 SHA-256。安装后从开始菜单启动。
+仓库改名后，旧版可能无法自动检查更新。修复版发布后，请从[新版发布页](https://github.com/CL0UD6LOCK/openskydive-for-windows/releases/latest)手动安装一次。
+
+1. MSI 尚未签名，安装前请对照[发布说明](https://github.com/CL0UD6LOCK/openskydive-for-windows/releases/latest)核对 SHA-256。安装后从开始菜单启动。
 2. 打开浮窗的 **… → ⚙**，[配置模型](#配置模型)。在 **语言 / Language** 中选择中文或英文，可同时切换界面、回复和语音。
 3. 试着输入“新建一份纯文本草稿，列三件旅行要带的东西”，接着说“再加一项”。可以指定应用、直接操作眼前的页面，也可以让 OpenSkydive 按任务选择本机工具。
 

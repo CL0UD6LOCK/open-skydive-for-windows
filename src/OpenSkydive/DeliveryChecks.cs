@@ -22,11 +22,8 @@ internal static partial class Acceptance
         try
         {
             using var timeout = new CancellationTokenSource(TimeSpan.FromMinutes(4));
-            using var client = new HttpClient();
-            client.DefaultRequestHeaders.UserAgent.ParseAdd("OpenSkydive-Check/1");
-            using var doc = JsonDocument.Parse(await client.GetByteArrayAsync(
-                $"https://api.github.com/repos/{ReleaseUpdates.Repo}/releases/latest", timeout.Token));
-            var info = ReleaseUpdates.Parse(doc.RootElement, new Version(0, 0, 0)) ?? throw new InvalidDataException();
+            // Use the production transport (including its no-redirect policy).
+            var info = await ReleaseUpdates.Latest(new Version(0, 0, 0), timeout.Token) ?? throw new InvalidDataException();
             var path = await ReleaseUpdates.Download(info, "cache", timeout.Token);
             using var file = File.OpenRead(path);
             if (!ReleaseUpdates.Verified(file, info)) throw new InvalidDataException();

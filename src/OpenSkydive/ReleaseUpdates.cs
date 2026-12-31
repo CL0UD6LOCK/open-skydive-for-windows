@@ -11,7 +11,7 @@ namespace OpenSkydive;
 internal sealed record UpdateInfo(Version Version, Uri Url, long Size, string Hash);
 internal static class ReleaseUpdates
 {
-    internal const string Repo = "CL0UD6LOCK/open-skydive-for-windows";
+    internal const string Repo = "CL0UD6LOCK/openskydive-for-windows";
     internal const string Package = "OpenSkydive-Setup-x64.msi";
     internal static readonly Version Current = Version.Parse(typeof(App).Assembly.GetName().Version!.ToString(3));
     internal static readonly string Cache = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "OpenSkydive.Win", "Updates");
@@ -40,14 +40,15 @@ internal static class ReleaseUpdates
         throw new InvalidDataException();
     }
 
-    internal static async Task<UpdateInfo?> Latest(CancellationToken ct)
+    internal static Task<UpdateInfo?> Latest(CancellationToken ct) => Latest(Current, ct);
+    internal static async Task<UpdateInfo?> Latest(Version current, CancellationToken ct)
     {
         using var request = new HttpRequestMessage(HttpMethod.Get, $"https://api.github.com/repos/{Repo}/releases/latest");
         request.Headers.UserAgent.ParseAdd("OpenSkydive/" + Current);
         using var res = await Client.SendAsync(request, ct);
         res.EnsureSuccessStatusCode();
         using var json = JsonDocument.Parse(await res.Content.ReadAsByteArrayAsync(ct));
-        return Parse(json.RootElement, Current);
+        return Parse(json.RootElement, current);
     }
     internal static bool Verified(Stream file, UpdateInfo info) => file.Length == info.Size &&
         Convert.ToHexString(SHA256.HashData(file)).Equals(info.Hash, StringComparison.OrdinalIgnoreCase);
