@@ -19,7 +19,7 @@ internal static class FailureSummary
         return JsonSerializer.Serialize(new {
             version=assembly.GetName().Version?.ToString(3), utc=DateTime.UtcNow,
             completed, phases, elapsedMs, actions=agent.Count, observations=agent.VisualRounds,
-            calls=agent.ModelCalls, cause=cause.GetType().Name, sites
+            calls=agent.ModelCalls, cause=cause.GetType().Name, delivery=(cause as DeliveryException)?.Reason.ToString(), sites
         });
     }
 

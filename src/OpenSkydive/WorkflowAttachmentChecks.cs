@@ -158,11 +158,18 @@ internal static partial class Acceptance
 
     // A local-only test window consumes a real CF_HDROP with Ctrl+V.
     // No messaging client, network connection or real file is involved.
-    internal static async Task AttachmentWindowCheck(CancellationToken ct,bool repaint=false,bool reflow=false,bool delayedDialog=false)
+    internal static async Task AttachmentWindowCheck(CancellationToken ct,bool repaint=false,bool reflow=false,bool delayedDialog=false,bool navigate=false)
     {
         var name=Guid.NewGuid().ToString("N")+".mp4";
         var path=Path.Combine(Path.GetTempPath(),name);
         var list=new ListBox { Height=54, Items={"Studio"}, SelectedIndex=0 };
+        int switches=0;
+        if(navigate)
+        {
+            list.Items.Insert(0,"Other");
+            list.SelectedIndex=0;
+            list.SelectionChanged+=(_,_)=>switches++;
+        }
         var editor=new TextBox { Height=48 };
         System.Windows.Automation.AutomationProperties.SetName(editor,"Message input");
         var submit=new Button { Content="Send", Height=42 };
@@ -197,7 +204,7 @@ internal static partial class Acceptance
             if (e.Key!=Key.V || Keyboard.Modifiers!=ModifierKeys.Control) return;
             e.Handled=true;
             var drop=Clipboard.GetFileDropList();
-            if (drop.Count==1 && drop[0]==path)
+            if (list.SelectedItem?.ToString()=="Studio" && drop.Count==1 && drop[0]==path)
             {
                 pasted=Environment.TickCount64;
                 if (!delayedDialog) row.Content="Draft: "+name;
@@ -214,6 +221,8 @@ internal static partial class Acceptance
         try
         {
             window.Show();
+            window.Activate();
+            await window.Dispatcher.InvokeAsync(()=>editor.Focus(),System.Windows.Threading.DispatcherPriority.ApplicationIdle,ct);
             var t=new Target(new WindowInteropHelper(window).Handle,Environment.ProcessId,window.Title,window.Title);
             await FocusTest(t,ct);
             pointer.Begin(t);
@@ -250,7 +259,7 @@ internal static partial class Acceptance
             }
             var worker=new Agent(new AttachmentFixture(OnDraft,Pending,ShowAfterReviewStarted),_=>{},autoVision:repaint||reflow);
             await worker.SendAttachment(t,WorkflowOutput.TestFile(path),"Studio",pointer,ct);
-            if (pastes!=1 || sends!=1 || !worker.DeliveryVerified || repaint!=repainted ||
+            if (switches!=(navigate?1:0) || pastes!=1 || sends!=1 || !worker.DeliveryVerified || repaint!=repainted ||
                 reflow && (moves!=3 || reviews<4 || pending!=3) || repaint && reviews!=1 ||
                 delayedDialog && (confirmation==null || confirmation.IsVisible || reviews!=1 || !staleReview.IsCancellationRequested))
                 throw new Exception($"Unexpected dispatch: pastes={pastes} sends={sends} moved={moves} reviewed={reviews} pending={pending}");

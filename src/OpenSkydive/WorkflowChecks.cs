@@ -149,6 +149,8 @@ internal static partial class Acceptance
                     File.AppendAllText(log,"checkpoint rejects changed files and uncertain dispatches\n");
                     await AttachmentWindowCheck(ct);
                     File.AppendAllText(log,"one-shot file drop passed\n");
+                    await AttachmentWindowCheck(ct,navigate:true);
+                    File.AppendAllText(log,"different starting conversation, one selection and one verified file drop passed\n");
                     await AttachmentWindowCheck(ct,repaint:true);
                     File.AppendAllText(log,"one-shot file drop after unrelated repaint passed\n");
                     await AttachmentWindowCheck(ct,reflow:true);
