@@ -148,7 +148,7 @@ internal static partial class Acceptance
 
         var visualTimeout = new CheckTransport((_,body,n) =>
         {
-            Verify(body,n==1 ? "high" : "fast");
+            Verify(body,n is 1 or 4 ? "high" : "fast");
             return n==1 ? throw new TaskCanceledException() : Success(action);
         });
         using (var http = new HttpClient(visualTimeout))
@@ -157,6 +157,14 @@ internal static partial class Acceptance
             var view = new Snapshot(new(0,0,800,500),[],"dGVzdA==") { ReasoningRetries=1 };
             var plan = await model.Next("选择下一项",new(0,0,"Demo","Demo"),view,[],default);
             Require(visualTimeout.Requests==2 && plan.Actions is [{Op:"wait"}],"Visual timeout must yield only one plan");
+            await model.Next("选择下一项",new(0,0,"Demo","Demo"),view,[],default);
+            await model.Next("选择下一项",new(0,0,"Demo","Demo"),view with {Image=null},[],default);
+            Require(visualTimeout.Requests==4,"Slow-frame cooldown crossed into non-visual planning");
+            var state=new ExecutionState([],"MissingControl",1,false,"controls",null);
+            Require(AdaptiveReasoning.Step(view with {Execution=state})==Thinking.Fast &&
+                AdaptiveReasoning.Step(view with {Execution=state with {Replans=2,Reassessment="new evidence"}})==Thinking.Fast &&
+                AdaptiveReasoning.Step(view with {Execution=state with {Replans=3},ReasoningRetries=3})==Thinking.Max,
+                "First correction and independent review should not require deep reasoning twice");
         }
 
         using var stop = new CancellationTokenSource();

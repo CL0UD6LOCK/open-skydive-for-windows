@@ -72,8 +72,8 @@ internal static partial class Acceptance
         bool image=false,detail=false;
         probe.SelectObservation(true,ref image,ref detail);
         if(!image || !detail || !probe.TryReplan(Obstacle.RepeatedInput,"click",null) ||
-            !probe.Observe(t,frame).ReviewDue || !probe.TryReplan(Obstacle.RepeatedInput,"click",null) ||
-            probe.Observe(t,frame).ReviewDue) throw new Exception("Repeat review or observation selection failed");
+            probe.Observe(t,frame).ReviewDue || !probe.TryReplan(Obstacle.RepeatedInput,"click",null) ||
+            !probe.Observe(t,frame).ReviewDue) throw new Exception("Repeat review or observation selection failed");
         image=detail=false;
         probe.Dispatched(t,frame,new([],false){Move=new(Observe:"vision")},new("click",1));
         probe.SelectObservation(false,ref image,ref detail);

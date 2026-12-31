@@ -9,8 +9,9 @@ internal sealed record ExecutionState(Attempt[] Recent, string? Obstacle, int Re
     bool CheckResult, string? Change, bool? PixelsChanged)
 {
     internal string? Reassessment { get; init; }
-    internal bool ReviewDue => Replans == 1 && Obstacle == "RepeatedInput" ||
-        Replans == 2 && Recent.Length >= 2 && Recent[^2].Reason != "RepeatedInput";
+    // Give the regular planner one fresh observation before paying for a
+    // separate review. Repeated reads of the same obstacle add no evidence.
+    internal bool ReviewDue => Replans == 2;
 }
 
 internal enum Obstacle

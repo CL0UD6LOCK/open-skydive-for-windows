@@ -89,6 +89,7 @@ internal sealed partial class DeepSeek(string key, List<Turn>? chat = null, Acti
     internal ApiSettings Api { get; init; } = new() { Service=ServiceKind.DeepSeek, BaseUrl=ApiSettings.DeepUrl, Model="deepseek-flash", Key=key };
     string Model => Api.Model;
     bool minimal;
+    long fastFramesUntil;
     sealed class ThinkingSupport { internal bool Rejected; }
     ThinkingSupport thinkingSupport = new();
     internal sealed record PingResult(bool Ok);
@@ -481,7 +482,10 @@ internal sealed partial class DeepSeek(string key, List<Turn>? chat = null, Acti
     {
         bool adaptive = Api.Service == ServiceKind.DeepSeek && !thinkingSupport.Rejected;
         if (!adaptive) effort = Thinking.Fast;
-        bool offer = adaptive && allowRethink && effort < Thinking.High;
+        bool frame = user is object[] && (typeof(T)==typeof(CanvasEdit) || typeof(T)==typeof(Plan));
+        bool cooling = frame && Environment.TickCount64 < Interlocked.Read(ref fastFramesUntil);
+        if (cooling) effort = Thinking.Fast;
+        bool offer = adaptive && !cooling && allowRethink && effort < Thinking.High;
         int attempt = 0;
         // Retry only planning, never the side effects of a previous plan.
         while (true)
@@ -574,7 +578,13 @@ internal sealed partial class DeepSeek(string key, List<Turn>? chat = null, Acti
         try { response = await (transport ?? Client).SendAsync(req, deadline?.Token ?? ct); }
         catch (OperationCanceledException) when (!ct.IsCancellationRequested)
         {
-            if (effort != Thinking.Fast) throw new FastFallback(false);
+            if (effort != Thinking.Fast)
+            {
+                // Avoid paying the same deadline on every new frame. Planning
+                // workflows and other non-visual requests keep their budget.
+                if (deadline!=null) Interlocked.Exchange(ref fastFramesUntil,Environment.TickCount64+20_000);
+                throw new FastFallback(false);
+            }
             throw new InvalidOperationException(UiLang.Pick($"{Api.Display} 超过 30 秒未响应，本轮未执行。", $"{Api.Display} timed out after 30s. No action this round."));
         }
         using var res = response;

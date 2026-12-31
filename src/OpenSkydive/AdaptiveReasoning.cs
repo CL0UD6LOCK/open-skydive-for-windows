@@ -25,6 +25,11 @@ internal static class AdaptiveReasoning
     internal static Thinking Step(Snapshot view, bool visualRecovery = false)
     {
         if (view.TimeCritical) return Thinking.Fast;
+        // A changed target or stale proposal is usually resolved by fresh
+        // evidence. Reserve deeper planning for persistent ambiguity.
+        if (view.Execution is { Replans:1, Obstacle:"ChangedSurface" or "MissingControl" or
+                "UnavailableTarget" or "RepeatedInput" or "AlreadySelected" or "InvalidAction" } or
+            { Reassessment:not null }) return Thinking.Fast;
         var misses = view.ReasoningRetries;
         if (view.Feedback is { CanRetry: true } feedback)
             misses = Math.Max(misses, feedback.Tried.Length);
