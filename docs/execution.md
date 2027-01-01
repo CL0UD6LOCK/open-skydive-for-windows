@@ -16,6 +16,10 @@ Only recoverable failures request a new plan. The loop allows four consecutive r
 
 ## Observing a busy window
 
+The browser checks the document identity and full address again after capturing pixels. If a page changes between the controls read and the image, the agent drops the stale observation and rechecks the page with short delays. Only observations are retried. A completed submission moves to receipt checks and cannot trigger a second submission.
+
+Recognized password fields are excluded from the control list. The capture path masks their visible rectangles before resizing, OCR and JPEG encoding. If a protected region cannot be located, the image is withheld. Custom surfaces can omit accessibility metadata, so other private content may still appear.
+
 The executor reads Windows UI Automation directly. During the [Windows-MCP source review](https://github.com/CursorTouch/Windows-MCP/tree/ac46422f5803fe13d9f20a05f17b20b6f80f4c86/src/windows_mcp) we borrowed three design ideas and implemented them in C# with no new service or runtime dependency.
 
 * [Batch property reads](https://github.com/CursorTouch/Windows-MCP/blob/ac46422f5803fe13d9f20a05f17b20b6f80f4c86/src/windows_mcp/tree/cache_utils.py#L60-L132). A scan includes available shortcuts, slider ranges and scroll percentages. Zero is a valid value. Browser documents filter offscreen elements before marshaling and use cached link hints. The executor still checks the live destination before input.
@@ -78,6 +82,7 @@ Build with `dotnet build src/OpenSkydive/OpenSkydive.csproj -c Release -p:DevToo
 * `--probe-test` checks thin lines, stale frames, conflicting targets, duplicate prevention and painted button recognition using generated pixels and local OCR. It reloads an isolated library and checks how many comparisons the next task needs for a tiny or clipped preview.
 * `--probe-live` sends the generated test window image to the configured planner and validates the returned proposal without clicking.
 * `--workflow-test` covers a local WPF receiver, file-drop paste, one-shot clicks and keyboard submission, focus loss, delayed receipts and paired cleanup after a stalled review.
+* `--work-edge-test` and `--work-chrome-test` use isolated local pages with a password box, a template editor and a delayed receipt. They force an address change or a full navigation during the request for vision, inspect masked JPEG pixels and verify one edit and one local submission despite premature completion proposals.
 * `--draft-live` uses the configured model on a local receiver with a clipped thumbnail. It resumes a workflow with a generated image and a running local sampler, verifies the outgoing image and stops the sampler. Neither check contacts a messaging service.
 * `--observation-test` uses temporary Edge and Chrome profiles, a generated local page, a native WPF list and a fake model transport. It reports seven warm tree scans per browser, the median and the serialized size of identical controls. These timings exclude model inference, browser startup, target binding and input.
 * `--observation-live` additionally sends generated control rows to the saved provider (or the environment default), checking which IDs the model proposes. It dispatches no proposed actions.

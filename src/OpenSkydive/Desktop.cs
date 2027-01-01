@@ -74,6 +74,7 @@ internal partial record Snapshot(Box Bounds, List<ControlRef> Items, string? Ima
     internal bool TimeCritical { get; init; }
     internal FrameWatch.Sample? LocalFrame { get; init; }
     internal string? VisualDocument { get; init; }
+    internal IReadOnlyList<Box> Masks { get; init; } = [];
     internal VisualChangeSummary? VisualChanges { get; init; }
     internal object? Budget { get; init; }
     internal string? Application { get; init; }
@@ -197,18 +198,23 @@ internal static partial class Desktop
         }
         return vision ? WindowImage.Capture(t, view, ct) : view;
     }
-    internal static void CheckImagePermission(Target t, CancellationToken ct)
+    internal static void CheckImagePermission(Target t, CancellationToken ct, List<Box>? masks)
     {
         t.Guard(ct);
-        CheckPasswordFields(UI.FromHandle(t.Handle));
+        CheckPasswordFields(UI.FromHandle(t.Handle), masks);
         t.Guard(ct);
     }
-    internal static void CheckPasswordFields(UI root)
+    internal static void CheckPasswordFields(UI root, List<Box>? masks = null)
     {
         var password = new PropertyCondition(UI.IsPasswordProperty, true);
         var visible = new PropertyCondition(UI.IsOffscreenProperty, false);
-        if (root.Current.IsPassword || root.FindFirst(TreeScope.Descendants, new AndCondition(password, visible)) != null)
-            throw new InvalidOperationException("检测到密码框，未发送截图。");
+        foreach (UI field in root.FindAll(TreeScope.Subtree, new AndCondition(password, visible)))
+        {
+            var rect = field.Current.BoundingRectangle;
+            if (masks == null || rect.IsEmpty || rect.Width <= 0 || rect.Height <= 0)
+                throw new InvalidOperationException("检测到密码框，无法确定遮盖范围，未发送截图。");
+            masks.Add(ToBox(rect));
+        }
     }
 
     internal static bool IsSearch(string metadata) => System.Text.RegularExpressions.Regex.IsMatch(metadata,
@@ -250,6 +256,8 @@ internal static partial class Desktop
         var root = page ?? UI.FromHandle(t.Handle);
         var bounds = Bounds(t.Handle);
         var (list, scroll, loading) = ReadTree(root, bounds, ct, vision, browser, page != null);
+        List<Box> masks = [];
+        if (vision) CheckPasswordFields(root, masks);
         t.Guard(ct);
         var items = Catalog(list);
         if (!browser && page == null)
@@ -261,7 +269,7 @@ internal static partial class Desktop
             foreach (var item in duplicates)
                 items[item.Id - 1] = item with { Owner = OwnerOf(item.Element, ct) };
         }
-        return new(bounds, items) { Loading = loading, ScrollAreas = scroll, Omitted = list.Count - items.Count };
+        return new(bounds, items) { Loading = loading, ScrollAreas = scroll, Omitted = list.Count - items.Count, Masks = masks };
     }
 
     // Pure observation. Target identity and foreground ownership are enforced by Scan.
@@ -305,6 +313,8 @@ internal static partial class Desktop
                 .Append(new PropertyCondition(UI.IsScrollPatternAvailableProperty, true)).ToArray());
             if (page != null)
                 filter = new AndCondition(new PropertyCondition(UI.IsOffscreenProperty, false), filter);
+            // Exclude protected fields before requesting any cached value.
+            filter = new AndCondition(filter, new NotCondition(new PropertyCondition(UI.IsPasswordProperty, true)));
             foreach (UI e in root.FindAll(TreeScope.Descendants, filter))
             {
                 ct.ThrowIfCancellationRequested();
@@ -312,7 +322,7 @@ internal static partial class Desktop
                 {
                     var c = e.Cached;
                     if (c.IsOffscreen || c.BoundingRectangle.IsEmpty) continue;
-                    if (vision && c.IsPassword) throw new InvalidOperationException("检测到密码框，未发送截图。");
+                    if (c.IsPassword) continue;
                     if (c.ControlType == ControlType.ProgressBar)
                     {
                         // Playback timelines and volume meters are not loading indicators.
@@ -321,7 +331,7 @@ internal static partial class Desktop
                             loading = true;
                         continue;
                     }
-                    if (!c.IsEnabled || c.IsPassword) continue;
+                    if (!c.IsEnabled) continue;
                     var b = ToBox(c.BoundingRectangle);
                     b = new Box(Math.Max(viewport.Left, b.Left), Math.Max(viewport.Top, b.Top),
                         Math.Min(viewport.Right, b.Right), Math.Min(viewport.Bottom, b.Bottom));

@@ -155,6 +155,19 @@ internal sealed partial class Agent
         }
         async Task<Snapshot> Capture()
         {
+            // Retry reads only. Each pass rechecks the pinned tab and document
+            // and never replays the last gesture or restarts a local program.
+            for (int attempt = 1; ; attempt++)
+            {
+                try { return await CaptureOnce(); }
+                catch (System.Windows.Automation.ElementNotAvailableException) when (browser != null && !ct.IsCancellationRequested)
+                {
+                    await Browser.WaitForRefresh(target, attempt, ct);
+                }
+            }
+        }
+        async Task<Snapshot> CaptureOnce()
+        {
             Check();
             await CheckTab();
             if (!desktop && !played && observedTab == null) observedTab = await SelectedTab();

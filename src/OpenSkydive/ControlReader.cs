@@ -16,7 +16,7 @@ internal sealed class ControlReader
         (target, token) => Desktop.Inspect(target, token);
     internal TimeSpan Budget { get; init; } = TimeSpan.FromMilliseconds(1200);
     internal TimeSpan PrivacyBudget { get; init; } = TimeSpan.FromMilliseconds(2200);
-    internal Action<Target, CancellationToken> CheckPrivacy { get; init; } = Desktop.CheckImagePermission;
+    internal Action<Target, CancellationToken>? CheckPrivacy { get; init; }
 
     internal bool UsesImages(Target target) => slow.ContainsKey((target.Handle, target.Pid)) || UsesLegacy(target);
     internal void Reconsider(Target target)
@@ -139,7 +139,7 @@ internal sealed class ControlReader
     }
 
     internal async Task<int> Verify(Target target, CancellationToken ct, List<VisualButton>? buttons = null,
-        Action? waitForImage = null)
+        Action? waitForImage = null, List<Box>? masks = null)
     {
         using var pending = CancellationTokenSource.CreateLinkedTokenSource(ct);
         var token = pending.Token;
@@ -156,9 +156,10 @@ internal sealed class ControlReader
                     if (LegacyCheck.Candidate(target, token, wrappersOnly: false))
                     {
                         Volatile.Write(ref projected, true);
-                        return LegacyCheck.Verify(target, token, buttons);
+                        return LegacyCheck.Verify(target, token, buttons, masks);
                     }
-                    CheckPrivacy(target, token);
+                    if (CheckPrivacy != null) CheckPrivacy(target, token);
+                    else Desktop.CheckImagePermission(target, token, masks);
                     token.ThrowIfCancellationRequested();
                     return 0;
                 }
@@ -196,10 +197,12 @@ internal sealed class ControlReader
         Action<string>? status = null, bool extendCheck = true, bool labels = false)
     {
         List<VisualButton> buttons = [];
+        List<Box> masks = [];
         // A retry needs every protection flag but no optional button metadata.
         await Verify(target, ct, extendCheck ? buttons : null, extendCheck && (view.Items.Count == 0 || UsesLegacy(target))
             ? () => status?.Invoke(UiLang.Pick("正在检查窗口中的嵌套界面…", "Checking embedded window content…"))
-            : null);
+            : null, masks);
+        view = view with { Masks = masks };
         target.Guard(ct);
         try
         {

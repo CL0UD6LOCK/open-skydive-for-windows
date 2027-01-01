@@ -72,6 +72,15 @@ internal sealed record Destination(Uri? Address, bool OpenOnly, BrowserKind? Pre
 internal sealed record PageInfo(string Host, string Path, string Title, int? Clock, bool Playing = false);
 internal sealed class Browser(Uri origin)
 {
+    internal static async Task WaitForRefresh(Target target, int attempt, CancellationToken ct)
+    {
+        target.Guard(ct);
+        if (attempt > 4)
+            throw new InvalidOperationException(UiLang.Pick("网页持续切换，未能取得稳定画面。",
+                "The page kept changing. Could not capture a stable view."));
+        await Task.Delay(80 * attempt, ct);
+        target.Guard(ct);
+    }
     internal static bool PublicHttps(Uri u) => u.IsAbsoluteUri && u.Scheme == "https" && u.IsDefaultPort && u.UserInfo.Length == 0 &&
         u.HostNameType == UriHostNameType.Dns && u.Host.Contains('.') && !u.IsLoopback &&
         !Regex.IsMatch(u.Host, @"\.(?:local|localhost|internal|lan)$", RegexOptions.IgnoreCase);
@@ -202,16 +211,31 @@ internal sealed class Browser(Uri origin)
     {
         t.Guard(ct);
         var doc = Page(t) ?? throw new ElementNotAvailableException();
-        var address = new Uri(Url(doc)!);
+        if (!Uri.TryCreate(Url(doc), UriKind.Absolute, out var address))
+            throw new ElementNotAvailableException();
         if (!Allows(address)) throw new InvalidOperationException("标签页已改变。");
+        var document = string.Join(".", doc.GetRuntimeId());
         var title = doc.Current.Name;
         var page = new PageInfo(address.IsFile ? "local" : address.Host, address.IsFile ? Path.GetFileName(address.LocalPath) :
             address.AbsolutePath[..Math.Min(100, address.AbsolutePath.Length)], title[..Math.Min(title.Length, 100)], media ? ReadClock(doc) : null);
         var view = Desktop.Scan(t, ct, vision, true, doc);
-        view = view with { Page = page, Location = address,
-            VisualDocument = vision ? boundDocument ?? string.Join(".", doc.GetRuntimeId()) : null };
-        return vision ? WindowImage.Capture(t, view, ct) : view;
+        view = view with { Page = page, Location = address, VisualDocument = document };
+        if (!vision) return view;
+        var captured = WindowImage.Capture(t, view, ct);
+        // The page may navigate while the accessibility tree or pixels are being read.
+        // Never hand that mixed observation to the planner, even on receipt checks.
+        t.Guard(ct);
+        Check(t, view, null);
+        return captured;
     }
+    // Uri.Equals ignores fragment routes. Keep the full address and document
+    // identity local, and invalidate old coordinates even on a same-URL reload.
+    internal static bool SamePage(Snapshot before, Snapshot after) =>
+        before.Location?.AbsoluteUri == after.Location?.AbsoluteUri && before.VisualDocument == after.VisualDocument;
+
+    static bool Matches(UI doc, Snapshot view) =>
+        Uri.TryCreate(Url(doc), UriKind.Absolute, out var current) && current.AbsoluteUri == view.Location?.AbsoluteUri &&
+        (view.VisualDocument == null || view.VisualDocument == string.Join(".", doc.GetRuntimeId()));
     internal void CheckPagePoint(Target target, Native.Pt point)
     {
         var doc = Page(target);
@@ -221,7 +245,7 @@ internal sealed class Browser(Uri origin)
     internal void Check(Target target, Snapshot view, ControlRef? item)
     {
         var doc = Page(target);
-        if (doc == null || !Uri.TryCreate(Url(doc), UriKind.Absolute, out var current) || current != view.Location)
+        if (doc == null || !Matches(doc, view))
             throw new ElementNotAvailableException("标签页已经改变，请重新观察。");
         if (item?.Role == "Hyperlink")
         {
@@ -238,7 +262,7 @@ internal sealed class Browser(Uri origin)
     {
         target.Guard(ct);
         var doc = Page(target) ?? throw new ElementNotAvailableException();
-        if (!Uri.TryCreate(Url(doc), UriKind.Absolute, out var current) || current != view.Location)
+        if (!Matches(doc, view))
             throw new ElementNotAvailableException();
         var labels = view.Items.Where(i => !i.Editable)
             .Select(i => new SubmissionReceipt.Fragment(i.Name, i.Rect)).ToList();

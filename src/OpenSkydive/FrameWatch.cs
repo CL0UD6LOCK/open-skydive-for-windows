@@ -77,8 +77,8 @@ internal static class FrameWatch
         throw new InvalidOperationException("缺少本机画面，未执行坐标操作。");
     internal static Sample ReadNow(Target t, Native.Box bounds, CancellationToken ct) =>
         Sample.From(WindowImage.Frame(t, bounds, Size, ct));
-    internal static Task<Sample> ReadLocal(Target t, Native.Box bounds, CancellationToken ct) =>
-        Task.Run(() => ReadNow(t, bounds, ct), ct)
+    internal static Task<Sample> ReadLocal(Target t, Native.Box bounds, CancellationToken ct, IReadOnlyList<Native.Box>? masks = null) =>
+        Task.Run(() => Sample.From(WindowImage.Frame(t, bounds, Size, ct, masks:masks)), ct)
             .WaitAsync(TimeSpan.FromSeconds(3), ct);
 
     // Desktop surfaces and pages often repaint without changing the control
@@ -95,7 +95,7 @@ internal static class FrameWatch
             await Task.Delay(changedAt == 0 ? 45 : 25, ct);
             t.Guard(ct);
             if (Native.Bounds(t.Handle) != view.Bounds) return true;
-            var next = await ReadLocal(t, view.Bounds, ct);
+            var next = await ReadLocal(t, view.Bounds, ct, view.Masks);
             observe?.Invoke(next);
             if (previous.Differs(next, null, true) || view.Feedback?.Tried.Any(p =>
                 previous.Differs(next, new Step("point", X:p[0], Y:p[1]), true)) == true)
@@ -116,7 +116,7 @@ internal static class FrameWatch
         var first = Reference(view);
         for (int attempt = 0; ; attempt++)
         {
-            var current = Sample.From(WindowImage.Frame(t, view.Bounds, Size, ct));
+            var current = Sample.From(WindowImage.Frame(t, view.Bounds, Size, ct, masks:view.Masks));
             if (program is { Tracking:true })
             {
                 // A new graphic can be scaling or fading in. Recheck the
@@ -149,7 +149,7 @@ internal static class FrameWatch
                 var changed = await Task.Run(() =>
                 {
                     first ??= Reference(view);
-                    return first.Differs(Sample.From(WindowImage.Frame(t,view.Bounds,Size,ct)),null);
+                    return first.Differs(Sample.From(WindowImage.Frame(t,view.Bounds,Size,ct,masks:view.Masks)),null);
                 },ct).WaitAsync(TimeSpan.FromSeconds(3),ct);
                 if (changed) return true;
             }

@@ -11,6 +11,21 @@ namespace OpenSkydive;
 
 internal static partial class Acceptance
 {
+    static void CheckMaskedPreview(Snapshot view)
+    {
+        if (view.Masks.Count == 0 || view.Image == null) throw new Exception("Missing masked image");
+        using var stream = new MemoryStream(Convert.FromBase64String(view.Image));
+        var decoded = BitmapFrame.Create(stream, BitmapCreateOptions.None, BitmapCacheOption.OnLoad);
+        var src = new FormatConvertedBitmap(decoded, PixelFormats.Bgr24, null, 0);
+        foreach (var r in view.Masks)
+        {
+            int x = (r.Center.X-view.Bounds.Left)*src.PixelWidth/view.Bounds.Width;
+            int y = (r.Center.Y-view.Bounds.Top)*src.PixelHeight/view.Bounds.Height;
+            byte[] pixel=new byte[3];
+            src.CopyPixels(new Int32Rect(x,y,1,1), pixel,3,0);
+            if (pixel.Any(c=>c>10)) throw new Exception("Protected pixels were not masked");
+        }
+    }
     // Read-only foreground timing. No screenshots or network calls. Output
     // only durations, counts and the provider choice, never window contents.
     sealed class StopBeforeAction : Exception;
@@ -309,23 +324,23 @@ internal static partial class Acceptance
         catch (InvalidOperationException ex) when (ex.Message.Contains("已关闭自动视觉") && off.Calls == 1) { }
         await CheckStaleControls(t, ct);
         await CheckTimeouts(t, ct);
-        var password = new Window { Width = 320, Height = 140, Content = new System.Windows.Controls.PasswordBox { Margin = new Thickness(20) } };
+        var protectedPanel = new System.Windows.Controls.StackPanel();
+        protectedPanel.Children.Add(new System.Windows.Controls.PasswordBox { Margin = new Thickness(20), Height=40,
+            Background=Brushes.OrangeRed, Password="dummy" });
+        protectedPanel.Children.Add(new System.Windows.Controls.Button { Content="Continue", Height=32 });
+        var password = new Window { Width = 320, Height = 190, Content = protectedPanel };
         File.AppendAllText("auto-trace.txt", "checking password field\n");
         try
         {
             password.Show();
             var target = new Target(new WindowInteropHelper(password).Handle, Environment.ProcessId, "OpenSkydive.Win", "密码框测试");
             await FocusTest(target, ct);
-            var blocked = new Agent(new ObserveProbe(true), _ => { }, true)
-            {
-                Controls = new ControlReader { Inspect = (_, _) => throw new TimeoutException() }
-            };
-            try
-            {
-                await blocked.Run(target, "查看", ct);
-                throw new InvalidOperationException("未阻止密码截图");
-            }
-            catch (InvalidOperationException ex) when (ex.Message.Contains("检测到密码框") && blocked.VisualRounds == 0) { }
+            var reader = new ControlReader();
+            var controls = await reader.Observe(target, true, _=>{}, ct);
+            var masked = await reader.WithImage(target, controls, ct);
+            CheckMaskedPreview(masked);
+            if (!masked.Items.Any(i => i.Name=="Continue") || masked.Items.Any(i=>i.Editable))
+                throw new Exception("Protected input exposed or neighboring control lost");
         }
         finally { password.Close(); }
         await CheckPopups(ct);
@@ -334,7 +349,7 @@ internal static partial class Acceptance
         File.AppendAllText("auto-trace.txt", "checking modal handoff\n");
         using var handoffTimeout = new CancellationTokenSource(TimeSpan.FromSeconds(12));
         await CheckModalHandoff(handoffTimeout.Token);
-        File.WriteAllText("auto-test.txt", "ok=True windowMatch=True activated=True controlsFirst=True visualRounds=1 resumedControls=True noReplay=True optOut=True passwordBlocked=True ownedPopup=True modalHandoff=True lateOwner=True existingBlocked=True siblingBlocked=True timeoutFallback=True delayedScan=True delayedPasswordBlocked=True privacyRetry=True privacyFallbackVision=True privacyRetryBlocked=True boundedPrivacyRetry=True lateClickBlocked=True inFlightNotRetried=True staleBatch=True staleBounded=True");
+        File.WriteAllText("auto-test.txt", "ok=True windowMatch=True activated=True controlsFirst=True visualRounds=1 resumedControls=True noReplay=True optOut=True passwordMasked=True ownedPopup=True modalHandoff=True lateOwner=True existingBlocked=True siblingBlocked=True timeoutFallback=True delayedScan=True delayedPasswordBlocked=True privacyRetry=True privacyFallbackVision=True privacyRetryBlocked=True boundedPrivacyRetry=True lateClickBlocked=True inFlightNotRetried=True staleBatch=True staleBounded=True");
     }
 
     sealed class ObservationComplete : Exception;

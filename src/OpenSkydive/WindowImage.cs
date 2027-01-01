@@ -17,6 +17,7 @@ internal static partial class WindowImage
     [DllImport("gdi32.dll")] static extern nint SelectObject(nint dc, nint obj);
     [DllImport("gdi32.dll")] static extern bool DeleteDC(nint dc);
     [DllImport("gdi32.dll")] static extern bool DeleteObject(nint obj);
+    [DllImport("gdi32.dll")] static extern bool PatBlt(nint dc, int x, int y, int width, int height, uint op);
     [DllImport("user32.dll")] static extern bool PrintWindow(nint hwnd, nint dc, uint flags);
     [DllImport("user32.dll")] static extern bool GetClientRect(nint hwnd, out Box rect);
     [DllImport("user32.dll")] static extern bool ScreenToClient(nint hwnd, ref Pt point);
@@ -46,7 +47,7 @@ internal static partial class WindowImage
             baseline = FrameWatch.Sample.From(raw);
             if (labels)
                 header = CommandLabels.Header(raw);
-        });
+        }, masks:view.Masks);
         var encoder = new JpegBitmapEncoder { QualityLevel = detail ? 95 : 80 };
         encoder.Frames.Add(BitmapFrame.Create(src));
         using var stream = new MemoryStream();
@@ -54,7 +55,8 @@ internal static partial class WindowImage
         t.Guard(ct);
         return view with { Image = Convert.ToBase64String(stream.GetBuffer(), 0, (int)stream.Length), LocalFrame = baseline, Header = header };
     }
-    internal static BitmapSource Frame(Target t, Box b, int size, CancellationToken ct, Action<BitmapSource>? sample = null, nint menu = 0)
+    internal static BitmapSource Frame(Target t, Box b, int size, CancellationToken ct, Action<BitmapSource>? sample = null,
+        nint menu = 0, IReadOnlyList<Box>? masks = null)
     {
         var surface = menu == 0 ? t.Handle : menu;
         void Guard()
@@ -77,6 +79,20 @@ internal static partial class WindowImage
             if (!PrintWindow(surface, mem, 2) || Bounds(surface) != b)
                 throw new InvalidOperationException("目标无法截图或位置已改变。");
             Guard();
+            // Mask physical pixels before resampling, local OCR, thumbnails or encoding.
+            if (masks != null)
+                foreach (var rect in masks)
+                {
+                    var left = Math.Max(rect.Left, b.Left);
+                    var top = Math.Max(rect.Top, b.Top);
+                    var width = Math.Min(rect.Right, b.Right) - left;
+                    var height = Math.Min(rect.Bottom, b.Bottom) - top;
+                    const uint Blackness = 0x00000042;
+                    if (width <= 0 || height <= 0 ||
+                        !PatBlt(mem, left-b.Left-5, top-b.Top-5, width+10, height+10, Blackness))
+                        throw new InvalidOperationException(UiLang.Pick("无法遮盖受保护区域，未发送截图。",
+                            "Cannot mask a protected area. No screenshot sent."));
+                }
             BitmapSource src = Imaging.CreateBitmapSourceFromHBitmap(bmp, 0, Int32Rect.Empty, BitmapSizeOptions.FromEmptyOptions());
             src = new FormatConvertedBitmap(src, PixelFormats.Bgr24, null, 0);
             sample?.Invoke(src);

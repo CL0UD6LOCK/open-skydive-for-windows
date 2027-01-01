@@ -10,7 +10,7 @@ internal static partial class Acceptance
         int originalId, rejectedId;
         public Task<Plan> Next(string goal, Target target, Snapshot view, List<string> history, CancellationToken ct)
         {
-            if (++Calls > 4) throw new Exception("Unbounded retries for missing controls");
+            if (++Calls > 1 + ExecutionLoop.MaxReplans) throw new Exception("Unbounded retries for missing controls");
             if (permanent) return Task.FromResult(new Plan([new Step("click", int.MaxValue)], true));
 
             var field = view.Items.Single(i => i.Name == "练习内容");
@@ -71,7 +71,8 @@ internal static partial class Acceptance
         var broken = new StaleProbe(true);
         var bounded = new Agent(broken, _ => { }, autoVision: true);
         try { await bounded.Run(target, "查看控件", ct); throw new Exception("Accepted a nonexistent control"); }
-        catch (MissingControlException ex) when (ex.Id == int.MaxValue && broken.Calls == 4 &&
+        catch (InvalidOperationException ex) when (ex.InnerException is ObserveAgain { Reason: Obstacle.MissingControl } retry &&
+            retry.Message.Contains($"id={int.MaxValue}") && broken.Calls == 1 + ExecutionLoop.MaxReplans &&
             bounded.VisualRounds > 0 && bounded.Count == 0 && bounded.Dispatched.Count == 0) { }
     }
 }

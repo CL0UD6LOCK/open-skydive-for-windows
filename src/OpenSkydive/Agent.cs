@@ -828,7 +828,8 @@ internal sealed partial class Agent(IPlanner planner, Action<string> status, boo
         var snapshot = browser == null ? await Controls.WithImage(t, controls, ct, detail, status, extendCheck, labels: Document != null || controls.Items.Count == 0) :
             await Read(() => browser.Inspect(t, ct, true, media), ct);
         t.Guard(ct);
-        if (controls.Location != snapshot.Location) throw new InvalidOperationException("看图前页面已切换，未发送截图。");
+        if (browser != null && !Browser.SamePage(controls, snapshot))
+            throw new System.Windows.Automation.ElementNotAvailableException("页面正在切换，已丢弃旧画面。");
         if (controls.Page?.Playing == true && snapshot.Page != null)
             snapshot = snapshot with { Page = snapshot.Page with { Playing = true } };
         if (browser == null && snapshot.Header is { } header)
@@ -1073,7 +1074,7 @@ internal sealed partial class Agent(IPlanner planner, Action<string> status, boo
                 }
             }
             if (browser != null) history.Add("已打开用户指定的网站，浏览器在前台。");
-            int incomplete = 0;
+            int incomplete = 0, captureChanges = 0;
             string? pendingMark = null;
             int preparations = 0;
             int skippedSelections = 0;
@@ -1227,6 +1228,27 @@ internal sealed partial class Agent(IPlanner planner, Action<string> status, boo
                         throw new InvalidOperationException("看图请求不能同时执行操作。");
                     var captureAt = Environment.TickCount64;
                     try { last = await WithImage(target, browser, view, media, ct, detail, extendCheck: !recoveringImage); }
+                    catch (System.Windows.Automation.ElementNotAvailableException) when (browser != null && !ct.IsCancellationRequested)
+                    {
+                        CaptureMs += Environment.TickCount64 - captureAt;
+                        // No input was attempted. Invalidate only page-local hints.
+                        // Preserve completed work, submission checks and no-replay guards.
+                        prepared = last = null;
+                        pendingInteraction = null;
+                        lastPoint = null;
+                        attempts = null;
+                        beforeGesture = null;
+                        failed.Clear();
+                        routine = null;
+                        needImage = true;
+                        if (++captureChanges == 1)
+                        {
+                            history.Add("网页已更新，上一轮视觉请求未执行动作。按新页面继续剩余任务，不要重做已完成的操作。");
+                            status(UiLang.Pick("网页更新中，正在重新观察…", "Page updating. Reading the new view…"));
+                        }
+                        await Browser.WaitForRefresh(target, captureChanges, ct);
+                        continue;
+                    }
                     catch (ImageCheckTimeout) when (browser == null)
                     {
                         CaptureMs += Environment.TickCount64 - captureAt;
@@ -1245,6 +1267,7 @@ internal sealed partial class Agent(IPlanner planner, Action<string> status, boo
                         continue;
                     }
                     deferredImage = 0;
+                    captureChanges = 0;
                     imageTimeouts = 0;
                     CaptureMs += Environment.TickCount64 - captureAt;
                     if (last.Loading)
@@ -1436,11 +1459,9 @@ internal sealed partial class Agent(IPlanner planner, Action<string> status, boo
                         if (submitting && (!webWork.MaySubmit || plan.Actions.Length != 1) ||
                             webWork.Pending && plan is { Actions.Length: 0, Finish: true })
                         {
-                            if (++incomplete > 2) throw new InvalidOperationException(webWork.Missing);
-                            history.Add(webWork.Reminder);
-                            status(UiLang.Pick("正在核对未完成的步骤…", "Checking remaining steps…"));
-                            needImage = autoVision;
-                            continue;
+                            // A premature finish is a planning miss. Let the common
+                            // recovery loop request fresh evidence and reassess it.
+                            throw new ObserveAgain(Obstacle.UnverifiedResult,webWork.Reminder,"verify");
                         }
                         if (webWork.Pending || submitting) plan = plan with { Finish = false };
                     }
@@ -2111,7 +2132,7 @@ internal sealed partial class Agent(IPlanner planner, Action<string> status, boo
                 if (!execution.TryReplan(retry.Reason,retry.Operation,proposed))
                     throw new InvalidOperationException(UiLang.Pick(
                         "多次重新观察后仍未解决。" + retry.Message,
-                        $"Could not make progress after changing approach ({retry.Reason})."));
+                        $"Could not make progress after changing approach ({retry.Reason})."), retry);
                 target.Guard(ct);
                 Controls.Reconsider(target);
                 // Invalidate proposals and cached coordinates, never the
@@ -2121,7 +2142,9 @@ internal sealed partial class Agent(IPlanner planner, Action<string> status, boo
                 pendingMark=null;
                 preparations=0;
                 expectChange=false;
-                needImage=satisfiedState==null && autoVision && (retry.Reason!=Obstacle.MissingControl || execution.Replans>1);
+                bool refreshControls = execution.Replans == 1 && (retry.Reason == Obstacle.MissingControl ||
+                    retry.Reason == Obstacle.InvalidAction && last?.Image == null && !VisualFirst);
+                needImage=satisfiedState==null && autoVision && !refreshControls;
                 detail=needImage && execution.Replans>1;
                 history.Add(retry.Message);
 #if DEVTOOLS

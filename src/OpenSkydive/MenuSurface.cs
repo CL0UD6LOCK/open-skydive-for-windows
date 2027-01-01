@@ -26,9 +26,10 @@ internal static partial class Desktop
         if (menu.Current.ControlType != ControlType.Menu || menu.Current.ProcessId != t.Pid) return null;
         if (ReadCommands(t, menu, ct) is { } direct) return direct;
         if (!vision) return null;
-        CheckPasswordFields(menu);
+        List<Box> masks = [];
+        CheckPasswordFields(menu, masks);
         var bounds = Bounds(popup);
-        var bitmap = WindowImage.Frame(t, bounds, 4096, ct, menu:popup);
+        var bitmap = WindowImage.Frame(t, bounds, 4096, ct, menu:popup, masks:masks);
         var labels = await CommandLabels.Read(bitmap,ct);
         if (MenuOf(t) != popup || Bounds(popup) != bounds) return null;
         return ReadCommands(t,menu,ct,labels,bounds);

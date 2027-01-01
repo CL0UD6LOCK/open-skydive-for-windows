@@ -22,13 +22,13 @@ internal static partial class LegacyCheck
     // A renderer may sit behind several real HWNDs. Only cross plain Win32
     // wrappers. Keep every sibling and unknown provider on the UIA check.
     static bool Explore(UI root, CancellationToken ct, bool wrappersOnly, Action<nint>? checkClient = null, int depth = 0,
-        List<nint>? surfaces = null)
+        List<nint>? surfaces = null, List<Native.Box>? masks = null)
     {
         ct.ThrowIfCancellationRequested();
         var info = root.Current;
         if (depth > 5 || info.FrameworkId != "Win32" || info.NativeWindowHandle == 0)
         {
-            if (checkClient != null) Desktop.CheckPasswordFields(root);
+            if (checkClient != null) Desktop.CheckPasswordFields(root, masks);
             return false;
         }
         var children = root.FindAll(TreeScope.Children, Condition.TrueCondition).Cast<UI>().ToArray();
@@ -41,10 +41,11 @@ internal static partial class LegacyCheck
         if (wrappersOnly && !projected && children.Length == 0) return false;
         if (!projected && (virtuals.Length > 0 || children.Length > 8))
         {
-            if (checkClient != null) Desktop.CheckPasswordFields(root);
+            if (checkClient != null) Desktop.CheckPasswordFields(root, masks);
             return false;
         }
-        if (checkClient != null && (info.IsPassword || virtuals.Any(e => e.Current.IsPassword))) CheckState(Protected);
+        if (checkClient != null && (info.IsPassword || virtuals.Any(e => e.Current.IsPassword)))
+            Desktop.CheckPasswordFields(root, masks);
         if (projected && surfaces != null)
         {
             if (!info.IsPassword && !virtuals[0].Current.IsPassword) surfaces.Add(info.NativeWindowHandle);
@@ -59,12 +60,12 @@ internal static partial class LegacyCheck
             var type = child.Current.ControlType;
             if (type == ControlType.Pane || type == ControlType.Document)
             {
-                var branch = Explore(child, ct, wrappersOnly, checkClient, depth + 1, surfaces);
+                var branch = Explore(child, ct, wrappersOnly, checkClient, depth + 1, surfaces, masks);
                 if (wrappersOnly && !branch) return false;
                 found |= branch;
             }
             else if (wrappersOnly) return false;
-            else if (checkClient != null) Desktop.CheckPasswordFields(child);
+            else if (checkClient != null) Desktop.CheckPasswordFields(child, masks);
         }
         return found;
     }
@@ -81,7 +82,7 @@ internal static partial class LegacyCheck
         if ((state & Protected) != 0) throw new InvalidOperationException("检测到密码框，未发送截图。");
     }
 
-    internal static int Verify(Target t, CancellationToken ct, List<VisualButton>? buttons = null)
+    internal static int Verify(Target t, CancellationToken ct, List<VisualButton>? buttons = null, List<Native.Box>? masks = null)
     {
         t.Guard(ct);
         var window = Native.Bounds(t.Handle);
@@ -92,15 +93,15 @@ internal static partial class LegacyCheck
             if (handle != t.Handle && Native.GetAncestor(handle, 2) != t.Handle) throw Incomplete();
             var iid = typeof(IAccessible).GUID;
             Marshal.ThrowExceptionForHR(AccessibleObjectFromWindow(handle, Client, ref iid, out var client));
-            total += WalkClient(client, window, ct, buttons);
+            total += WalkClient(client, window, ct, buttons, masks);
         }
-        if (!Explore(UI.FromHandle(t.Handle), ct, false, CheckClient)) throw Incomplete();
+        if (!Explore(UI.FromHandle(t.Handle), ct, false, CheckClient, masks:masks)) throw Incomplete();
         t.Guard(ct);
         if (Native.Bounds(t.Handle) != window) throw Incomplete();
         return total;
     }
 
-    static int WalkClient(IAccessible client, Native.Box window, CancellationToken ct, List<VisualButton>? buttons)
+    static int WalkClient(IAccessible client, Native.Box window, CancellationToken ct, List<VisualButton>? buttons, List<Native.Box>? masks)
     {
         int total = 0;
         void Walk(IAccessible node, int id, int depth)
@@ -108,7 +109,14 @@ internal static partial class LegacyCheck
             ct.ThrowIfCancellationRequested();
             if (depth > 64 || ++total > Limit) throw Incomplete();
             if (node.get_accState(id) is not int state) throw Incomplete();
-            CheckState(state);
+            if ((state & Protected) != 0)
+            {
+                if ((state & 0x18000) != 0) return;
+                node.accLocation(out int x, out int y, out int width, out int height, id);
+                if (masks == null || width <= 0 || height <= 0) throw Incomplete();
+                masks.Add(new(x,y,checked(x+width),checked(y+height)));
+                return;
+            }
             if (buttons != null && (state & 0x18001) == 0)
                 VisualButton.Collect(buttons, node, id, window);
             if (id != 0) return;
