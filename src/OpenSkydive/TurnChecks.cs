@@ -25,6 +25,22 @@ internal static partial class Acceptance
         var rule=new PointerRule("match",[100,150,900,850],[250,500]);
         var plan = new TurnDecision("program", StepBudget:5, Repeat:5, Program:[rule]);
         var tracker = PointerProgram.Compile(first,plan,false) ?? throw new Exception("Missing visual template");
+        var offer=SkillLibrary.BuiltIns.Single(s=>s.Signals is [{When:"match"}]);
+        var compact=plan with {Program=null,Point=[250,500],Area=rule.Area,SkillId=offer.Id};
+        var bound=DeepSeek.BindSignals(compact,[offer]);
+        if(PointerProgram.Compile(first,bound,false)?.Next(first)?.X!=250 ||
+            PointerProgram.Compile(first,DeepSeek.BindSignals(compact with {Point=null},[offer]),false)!=null ||
+            PointerProgram.Compile(first,DeepSeek.BindSignals(compact,[]),false)!=null ||
+            PointerProgram.Compile(first,bound with { Start=[800,500] },false)!=null)
+            throw new Exception("A shipped program must bind a fresh, unique seed");
+        var lead=PointerProgram.Compile(first,bound with {Start=[250,500],StepBudget=3,StopAfter=2},false)!;
+        if(lead.Actions!=3 || lead.Next(first)?.X!=250 || lead.Next(first)!=null ||
+            lead.Next(Image(120))?.X!=600 || lead.Next(first)?.X!=250 || lead.Next(Image(130))!=null)
+            throw new Exception("A lead must not double-click or exceed the new limit");
+        var mistaken=PointerProgram.Compile(first,plan with {Start=[250,500],Program=[rule with {When="change"}]},false)!;
+        if(mistaken.Next(first)==null || mistaken.Next(Image(120))!=null || !mistaken.Relocated ||
+            !mistaken.NeedsReview || mistaken.Next(first)!=null)
+            throw new Exception("A relocated cue must interrupt an incompatible fixed rule without sending input");
         if (PointerProgram.Compile(Image(50,100),plan,false)!=null ||
             PointerProgram.Compile(first,plan with { Program=[rule with { Area=[-50,0,900,810] }] },false)!=null ||
             PointerProgram.Compile(first,plan with { Program=[rule with { When="run" }] },false)!=null ||
@@ -112,8 +128,45 @@ internal static partial class Acceptance
             !Agent.SensitiveTurnGoal("Finish the exercise and save the score.") || !Agent.IsSensitive("保存"))
             throw new Exception("Misclassified a turn request or weakened control checks");
     }
+    static void CueChecks()
+    {
+        static FrameWatch.Sample Band(int left,int right,int channel=1)
+        {
+            byte[] data=new byte[240*120*3];
+            for(int y=0;y<120;y++)
+            for(int x=left;x<right;x++) data[(y*240+x)*3+channel]=220;
+            return new(240,120,data);
+        }
+        var idle=Band(0,0);
+        var first=Band(0,150);
+        var narrow=Band(0,120);
+        var plan=new TurnDecision("program",StepBudget:2,Repeat:2,
+            Program:[new("color",[0,0,1000,1000],[250,500],"green")]);
+        var cold=PointerProgram.Compile(idle,plan,false)!;
+        if(cold.Next(narrow)!=null || cold.Next(idle)!=null || cold.Next(first)==null ||
+            cold.Next(idle)!=null || cold.Calibrated || cold.Next(narrow)!=null)
+            throw new Exception("Learned a cue without dispatch");
+        foreach(bool change in new[]{false,true})
+        {
+            var series=PointerProgram.Compile(idle,change ? plan with {
+                Program=[new("change",[0,0,1000,1000],[250,500])] } : plan,false)!;
+            if(series.Next(idle)!=null || series.Next(first)==null) throw new Exception("Initial cue missed");
+            series.Commit(first);
+            if(series.Next(narrow)!=null || series.Next(first)!=null || series.Calibrated ||
+                series.Next(idle)!=null || !series.Calibrated || series.Next(Band(90,240))!=null)
+                throw new Exception("Rearmed during fade or accepted unrelated region");
+            var next=change ? Band(0,120,0) : narrow;
+            if(series.Next(next)==null || !series.ValidOn(next) || series.ValidOn(idle) ||
+                series.Next(idle)!=null || series.Next(first)!=null || series.Actions!=0)
+                throw new Exception("Incorrect calibrated cue, stale click or extra response");
+        }
+        if(PointerProgram.Compile(idle,plan,false)!.Next(narrow)!=null)
+            throw new Exception("Cue mask escaped the active program");
+    }
+
     static void TurnChecks()
     {
+        CueChecks();
         VisualChangeChecks();
         LocalRepeatChecks();
         var gesture = new Step("drag", X: 300, Y: 720, EndX: 680, EndY: 260);

@@ -168,6 +168,7 @@ internal sealed class RepeatedTarget
         return best;
     }
 
+    internal bool Contains(int[] point) => template.Contains(new(point[0]*original.Width/1000,point[1]*original.Height/1000));
     internal Step Point => new("point", Text:UiLang.Pick("同类目标","Matching target"),
         X:(previous.Left+previous.Right)*500/original.Width, Y:(previous.Top+previous.Bottom)*500/original.Height);
 

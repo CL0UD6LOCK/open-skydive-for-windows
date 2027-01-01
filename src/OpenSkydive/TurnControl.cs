@@ -77,6 +77,7 @@ internal sealed partial class Agent
         using var recent = new TurnObservations();
         var probes = new SelectionFeedback();
         int misses = 0;
+        int singlePicks=0;
         int localCycles = 0;
         int unobserved = 0, reviews = 0;
         string? finishWhen=null;
@@ -208,6 +209,7 @@ internal sealed partial class Agent
             var start = Environment.TickCount64;
             ModelCalls++;
             TurnDecision plan;
+            PointerProgram? prepared=null;
             try
             {
                 TurnDecision? strategy=null;
@@ -240,11 +242,15 @@ internal sealed partial class Agent
                     else throw new InvalidOperationException(UiLang.Pick(
                         $"已执行 {localCycles} 轮，无法核实结果，未重复。", $"Ran {localCycles} cycles. Result unclear. No replay."));
                 }
-                else if (ModelCalls==1 && !view.TimeCritical)
+                else if (ModelCalls==1)
                 {
                     try { strategy=await model.PlanObservation(goal,view,ct); }
                     catch (System.Text.Json.JsonException) { }
-                    if (strategy==null || PointerProgram.Compile(frame,strategy,false,!desktop)==null)
+                    if(strategy!=null) prepared=PointerProgram.Compile(frame,strategy,false,!desktop);
+#if DEVTOOLS
+                    MotionTrace?.Invoke($"compile={prepared!=null} offered={strategy?.Program?.FirstOrDefault()?.When} template={strategy?.SkillId} repeat={strategy?.Repeat} budget={strategy?.StepBudget}");
+#endif
+                    if (prepared==null)
                     {
                         strategy=null;
                         ModelCalls++;
@@ -310,7 +316,7 @@ internal sealed partial class Agent
             }
             Step[] steps;
             GridLayout? grid = null;
-            var series=PointerProgram.Compile(frame,plan,played,!desktop,clicks.Advanced);
+            var series=prepared ?? PointerProgram.Compile(frame,plan,played,!desktop,clicks.Advanced);
             if (plan.State=="program")
             {
                 if (series==null)
@@ -319,6 +325,7 @@ internal sealed partial class Agent
                     continue;
                 }
                 lockedTab ??= observedTab;
+                singlePicks=0;
 #if DEVTOOLS
                 series.TraceEvents(RecallTrace);
 #endif
@@ -396,6 +403,15 @@ internal sealed partial class Agent
                 Retry($"已执行 {Count} 步。本批程序未启动。请根据剩余目标重估包含已执行步骤的总数，或逐次操作。");
                 continue;
             }
+            if(series!=null && plan.Program is {} rules)
+            {
+                var code=SkillCode.Pointer(rules);
+                var reused=model.Skills?.Programs("signals").Any(s=>s.Id==code.Id)==true;
+                if(reused) ReusedSkills++;
+                MotionTrace?.Invoke($"local program={code.Description} reused={reused} batch={batch}");
+                status(UiLang.Pick($"{(reused?"复用技能":"本机程序")} · 最多 {batch} 次 · Esc 停止",
+                    $"{(reused?"Reusing skill":"Local program")} · Up to {batch} actions · Esc to stop"));
+            }
             recent.Dispose();
             var observationDoc=plan.State is "choose" or "setup" || series?.Dynamic==true
                 ? await ObservationKey() : null;
@@ -422,7 +438,8 @@ internal sealed partial class Agent
                         if (next == null)
                         {
                             if (series.Dynamic) unobserved++;
-                            events.Add(series.Dynamic ? "未观察到完整的变化或点击反馈。根据画面核实结果，不能猜测已消失的位置。" : series.NeedsReview
+                            events.Add(series.Relocated ? "同一图形已移动到新位置，固定点等待不适用。核实新目标，若需逐个点击请改写为 match 循环，不能再启动。" :
+                                series.Dynamic ? "未观察到完整的变化或点击反馈。根据画面核实结果，不能猜测已消失的位置。" : series.NeedsReview
                                 ? "信号响应后，画面未回到原等待状态。请区分中间结果（可能要点击继续）与最终结果。"
                                 : $"本机在规则 {series.RuleIndex} 等待超时或目标改变，还剩 {series.Actions} 次。核对是否已进入新阶段。");
                             if (Count==before)
@@ -478,7 +495,7 @@ internal sealed partial class Agent
                                     throw new MovedPointException();
                             }
                             await Dispatch(target, goal, browser, view, s, events, pointer, null, ct, program:leadIn ? null : series);
-                            if (!leadIn && series?.Dynamic==true)
+                            if (!leadIn && series!=null)
                             {
                                 var previous=series.CyclesDone;
                                 series.Commit(view.LocalFrame!);
@@ -499,6 +516,9 @@ internal sealed partial class Agent
                         if (roundPoint) clicks.Record(state,s,view.LocalFrame!);
                         else sent.Add((state, s));
                         lastGesture = grid == null ? (s, view.LocalFrame!, evidence) : null;
+                        singlePicks=plan.State=="choose" ? singlePicks+1 : 0;
+                        if(singlePicks>=2)
+                            events.Add($"已连续单点 {singlePicks} 次。若后续只需重复识别同类目标，逐步调用模型浪费时间，立即把剩余动作编成 program。不同语义或需策略判断时继续单步。");
                     }
                     catch (TargetUnavailableException e) when (Progress == "")
                     {
@@ -542,8 +562,11 @@ internal sealed partial class Agent
                         view = after;
                     }
                 }
+                // Do not promote a single sighting as a working tracker, or
+                // an incomplete loop that stopped at a smaller input budget.
                 if(series!=null && Count-before>(plan.Start==null?0:1) && completed &&
-                    (series.Dynamic ? series.Finished : Count-before==batch) && model.Skills!=null)
+                    (!series.Tracking || Count-before>=2) &&
+                    (series.Dynamic ? series.Finished : Count-before==batch && series.Actions==0) && model.Skills!=null)
                     candidate=(SkillCode.Pointer(plan.Program!),SceneKey(view.LocalFrame!),Count);
                 if (series?.Dynamic==true && Count>before)
                 {
@@ -558,10 +581,10 @@ internal sealed partial class Agent
                 else if (series != null && Count>before)
                 {
                     int responses=Count-before-(plan.Start==null ? 0 : 1);
-                    if (!series.Tracking && responses>0)
-                        lastSignal=new { rules=plan.Program, responses, leadClick=plan.Start!=null };
+                    lastSignal=new { rules=plan.Program, responses, leadClick=plan.Start!=null, calibrated=series.Calibrated,
+                        relocated=series.Relocated, remaining=series.Actions };
                     events.Add($"本机已逐帧匹配并点击 {Count-before} 次。请按新图判断剩余目标或最终结果。");
-                    MotionTrace?.Invoke($"local clicks={Count-before} elapsed={Environment.TickCount64-batchStart}ms");
+                    MotionTrace?.Invoke($"local clicks={Count-before} elapsed={Environment.TickCount64-batchStart}ms calibrated={series.Calibrated}");
                 }
             }
             finally { Reveal?.Invoke(); }

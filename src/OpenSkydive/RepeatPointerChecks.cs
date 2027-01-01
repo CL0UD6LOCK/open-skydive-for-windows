@@ -96,7 +96,10 @@ internal static partial class Acceptance
                 }
                 try { await FocusTest(page, ct); }
                 catch (InvalidOperationException) { await page.Activate(ct); }
-                var model = Live();
+                var configured=ConfiguredPlanner();
+                var skillPath=Path.GetFullPath("practice-skills.dat");
+                var library=new SkillLibrary(skillPath);
+                var model = new DeepSeek(configured.Api.Key){Api=configured.Api,Skills=library};
                 var route = await model.Decide(goal, ct);
                 Log($"route={route.Mode}@{route.App} turnBased={route.TurnBased} routingCalls=1");
                 if (route.Mode != "operate" || !route.TurnBased) throw new Exception("Missing visual pointer route");
@@ -106,6 +109,7 @@ internal static partial class Acceptance
                 try { await agent.Run(page, goal, ct); }
                 finally
                 {
+                    Log($"signals={string.Join(",",new SkillLibrary(skillPath).Candidates("signals").Select(c=>c.Description))}");
                     Log($"calls={agent.ModelCalls} modelMs={agent.ModelMs} images={agent.VisualRounds} " +
                         $"actions={agent.Count} localFrames={agent.LocalFrames} outcome={agent.Outcome}");
                 }

@@ -43,13 +43,14 @@ internal static partial class Acceptance
         }
     }
 
+    static DeepSeek ConfiguredPlanner()
+    {
+        var api=File.Exists(ApiSettings.FilePath)?ApiSettings.Load(ApiSettings.FilePath):ApiSettings.Detect();
+        return new DeepSeek(api.Key){Api=api};
+    }
+
     internal static int WorkflowCheck(Application app, string mode)
     {
-        static DeepSeek ConfiguredPlanner()
-        {
-            var api=File.Exists(ApiSettings.FilePath)?ApiSettings.Load(ApiSettings.FilePath):ApiSettings.Detect();
-            return new DeepSeek(api.Key){Api=api};
-        }
         app.ShutdownMode = ShutdownMode.OnExplicitShutdown;
         app.Startup += async (_, _) =>
         {

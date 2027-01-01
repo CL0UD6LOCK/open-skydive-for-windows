@@ -17,9 +17,12 @@ internal static partial class Acceptance
             const int trials = 5;
             var id = "SkyTabs-" + Guid.NewGuid().ToString("N");
             var report = mode[2..] + ".txt";
-            var kind = mode == "--reaction-chrome-test" ? BrowserKind.Chrome : BrowserKind.Edge;
+            var kind = mode.Contains("-chrome-") ? BrowserKind.Chrome : BrowserKind.Edge;
+            bool adaptive=mode.Contains("-adaptive-");
+            int center=kind==BrowserKind.Chrome ? 55 : 46;
+            string color=adaptive && kind==BrowserKind.Chrome ? "blue" : "green";
             bool rounds = mode == "--reaction-rounds-test";
-            bool program = rounds || mode == "--reaction-program-test";
+            bool program = adaptive || rounds || mode == "--reaction-program-test";
             int expectedClicks = rounds ? 2 * trials : trials + 1;
             var watch = Stopwatch.StartNew();
             void Log(string line) => File.AppendAllText(report, $"{watch.ElapsedMilliseconds}ms {line}\n");
@@ -63,6 +66,7 @@ internal static partial class Acceptance
                         if(!e.isTrusted || e.pointerType!=='mouse' || e.button!==0) return finish('invalid');
                         if(phase==='done') return finish('extra');
                         if(phase==='go') {
+                          surface.style.background='';
                           scores.push(Math.round(performance.now()-start));
                           if(scores.length==={{trials}}) return finish('scores='+scores.join(','));
                           if(rounds) {
@@ -71,10 +75,14 @@ internal static partial class Acceptance
                             return;
                           }
                         } else if(phase!=='start' && phase!=='continue') return finish('premature');
-                        phase='wait'; surface.className=''; surface.textContent='Wait for green · '+scores.length+' / {{trials}}';
+                        phase='wait'; surface.className=''; surface.textContent='Wait for {{color}} · '+scores.length+' / {{trials}}';
                         setTimeout(()=>requestAnimationFrame(()=>{
                           if(phase!=='wait') return;
                           surface.className='go'; surface.textContent='Click now';
+                          if({{(adaptive?"true":"false")}}) {
+                            const half=scores.length ? 20.5 : 26, c={{center}};
+                            surface.style.background=`linear-gradient(to right,#bf3341 ${c-half}%,{{color}} ${c-half}% ${c+half}%,#bf3341 ${c+half}%)`;
+                          }
                           phase='go'; start=performance.now();
                         }),900+Math.random()*1900);
                       });
@@ -89,11 +97,21 @@ internal static partial class Acceptance
                 {
                     string goal = rounds ? "完成当前网页的反应速度练习" :
                         $"完成当前网页的反应速度训练。先点击一次开始，然后每次等背景变绿立即点击一次，恢复红色后自动进入下一轮，共 {trials} 次变绿，完成后停下。";
-                    var model = Live();
-                    var route = await model.Decide(goal, ct);
-                    Log($"route={route.Mode}@{route.App} turnBased={route.TurnBased} routingCalls=1");
+                    // Fixed planner replies isolate the real capture/dispatch loop.
+                    // The page independently verifies trusted clicks and timing.
+                    int[] point=[center*10,770];
+                    using var client=new System.Net.Http.HttpClient(new PlanReplies(new TurnDecision("manual"),
+                        new TurnDecision("program",StepBudget:expectedClicks,Start:point,Repeat:trials,
+                            Program:[new("color",[100,450,900,930],point,color)]),
+                        new TurnDecision("done",Evidence:"End of visual sequence")));
+                    if(adaptive) goal=$"Click once to start and once when {color} appears for each of five rounds.";
+                    var model = adaptive ? new DeepSeek("local-test",transport:client) : ConfiguredPlanner();
+                    var route = adaptive ? new Decision("operate","current",TurnBased:true,Visual:true) : await model.Decide(goal, ct);
+                    Log($"route={route.Mode}@{route.App} turnBased={route.TurnBased} scriptedPlanner={adaptive} cue={color}");
                     if (route.Mode != "operate" || !route.TurnBased) throw new Exception("Missing visual reaction route");
-                    var agent = new Agent(model, Log, true) { TurnBased=route.TurnBased, VisualFirst=route.Visual, MotionTrace=Log };
+                    bool learned=false;
+                    var agent = new Agent(model, Log, true) { TurnBased=route.TurnBased, VisualFirst=route.Visual,
+                        MotionTrace=line=>{ Log(line); learned|=line.Contains("calibrated=True"); } };
                     var run = Stopwatch.StartNew();
                     try { await agent.Run(target, goal, ct); }
                     finally
@@ -103,6 +121,7 @@ internal static partial class Acceptance
                     }
                     if (agent.Count != expectedClicks || string.IsNullOrWhiteSpace(agent.Outcome))
                         throw new Exception($"Expected exactly {expectedClicks} actions and a final result");
+                    if (adaptive && !learned) throw new Exception("Missing calibrated response");
                     if (!rounds && agent.ModelCalls is < 1 or > 4) throw new Exception("Expected local execution between cues");
                     frames = agent.LocalFrames;
                     await Task.Delay(200, ct);

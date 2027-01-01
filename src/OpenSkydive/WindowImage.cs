@@ -29,9 +29,10 @@ internal static partial class WindowImage
     }
     // WPF's HwndMouseInputProvider checks the actual cursor before activating
     // an input source. Do not report a click when it will discard that input.
+    internal static bool SupportsVirtualClick(nint h) => !IsWpf(h) || WindowFromPoint(Pointer()) == h;
     internal static void CheckMouseSource(nint h)
     {
-        if (IsWpf(h) && WindowFromPoint(Pointer()) != h)
+        if (!SupportsVirtualClick(h))
             throw new InvalidOperationException("此 WPF 窗口要求主鼠标停在窗口内。未发送点击，主鼠标位置未改变。");
     }
 

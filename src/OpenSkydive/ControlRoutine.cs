@@ -6,6 +6,7 @@ internal sealed class ControlRoutine(SkillLibrary library,string goal,Target own
     SkillCode code,string[] args)
 {
     int pc;
+    internal const int MaxBindings=32;
     string? role;
     Step? pending;
     bool dispatched;
@@ -41,7 +42,7 @@ internal sealed class ControlRoutine(SkillLibrary library,string goal,Target own
     internal static Plan Normalize(Plan plan,Snapshot view)
     {
         if(plan.Routine!=null || plan.Args!=null || plan.TargetIds!=null || plan.NeedVision ||
-            plan.Problem is {Length:>0} || plan.Actions is not {Length:>=2 and <=8} list) return plan;
+            plan.Problem is {Length:>0} || plan.Actions is not {Length:>=2 and <=MaxBindings} list) return plan;
         var ops=new List<string>();
         foreach(var step in list)
         {
@@ -69,32 +70,34 @@ internal sealed class ControlRoutine(SkillLibrary library,string goal,Target own
         string[]? roles=null;
         if(proposal.TargetIds is {} ids)
         {
-            if(ids.Length is <2 or >8 || proposal.Args!=null || ids.Any(i=>i<=0)) return null;
+            if(ids.Length is <2 or >MaxBindings || proposal.Args!=null || ids.Any(i=>i<=0)) return null;
             var items=ids.Select(id=>view.Items.FirstOrDefault(c=>c.Id==id)).ToArray();
             if(items.Any(c=>c==null)) return null;
             roles=items.Select(c=>c!.Role).ToArray();
             proposal=proposal with {Args=items.Select(c=>c!.Name).ToArray()};
         }
         if (!Eligible(goal,view) || proposal.Finish || proposal.NeedVision || proposal.Actions is {Length:>0} ||
-            proposal.Problem is {Length:>0} || proposal.Args is not {Length:>=2 and <=8} args ||
+            proposal.Problem is {Length:>0} || proposal.Args is not {Length:>=2 and <=MaxBindings} args ||
             args.Any(a=>string.IsNullOrWhiteSpace(a) || a.Length>80 || a.Any(char.IsControl) ||
                 Agent.IsSensitive(a) || roles==null && !goal.Contains(a,StringComparison.OrdinalIgnoreCase)) ||
             args.Distinct(StringComparer.OrdinalIgnoreCase).Count()!=args.Length) return null;
-        var origin=proposal.SkillId==null ? null : library.Candidates("controls",c=>Possible(view,c.Steps![0]))
+        var origin=proposal.SkillId==null ? null : library.Programs("controls",c=>Possible(view,c.Steps![0]))
             .FirstOrDefault(s=>s.Id==proposal.SkillId);
         if(proposal.SkillId!=null && origin==null) return null;
         var steps=proposal.Routine;
-        if(steps!=null && steps.Length!=args.Length && steps.Length!=1) return null;
+        if(proposal.ForEach && (steps==null ? origin?.ForEach!=true :
+            steps.Length is <1 or >8 || args.Length%steps.Length!=0)) return null;
+        if(!proposal.ForEach && steps!=null && steps.Length!=args.Length && steps.Length!=1) return null;
         if(steps!=null && origin!=null)
         {
-            var source=origin.Expand(args.Length);
+            var source=proposal.ForEach ? origin.Steps! : origin.Expand(args.Length);
             if(source.Length==steps.Length)
                 steps=steps.Select((op,i)=>op=="use"?source[i]:op).ToArray();
         }
         // If the provider expanded an offered template instead of returning
         // its ID, intern it against the same verified code before execution.
-        var generated=steps==null ? null : SkillCode.Controls(steps);
-        var cached=generated==null ? origin : library.Candidates("controls",c=>c.Steps!.SequenceEqual(generated.Steps!)).FirstOrDefault();
+        var generated=steps==null ? null : SkillCode.Controls(steps,proposal.ForEach);
+        var cached=generated==null ? origin : library.Programs("controls",c=>c.Id==generated.Id).FirstOrDefault();
         var code=cached ?? generated;
         if(code is not {Valid:true}) return null;
         var ops=code.Expand(args.Length);
@@ -160,8 +163,9 @@ internal sealed partial class DeepSeek
     internal const string RoutineInstructions="""
 
         先选执行方式。多项明确可逆的控件操作优先编程，本机会逐个单击并检查每项效果，符合单步核对要求。单项或不适用才用普通 actions。只根据 goal 决策，禁止提交、危险操作、切换窗口、重复已完成动作。下列为可选 JSON 形式。
-        1. 复用 skills 中匹配的代码，按本次意图顺序绑定可见编号 {"skillId":"模板编号","targetIds":[5,2],"actions":[],"finish":false}。仅含一个指令表示逐项执行，次数由本轮 2 至 8 个参数决定。若只需修改部分指令，可附上同长度 routine，用 use 保留对应指令，其余替换。
+        1. 多次同类动作只写一次指令，按本次意图顺序绑定 2 至 32 个可见编号。直接复用 skills 里的匹配代码 {"skillId":"模板编号","targetIds":[5,2],"actions":[],"finish":false} 或新编 {"routine":["on"],"targetIds":[5,2],"actions":[],"finish":false}。若只需修改部分指令，可附上同长度 routine，用 use 保留对应指令，其余替换。
         2. 没有合适模板时自行编写或改写程序，2至8条指令分别对应控件编号 {"routine":["selected","on"],"targetIds":[4,7],"actions":[],"finish":false}。selected 选择列表项、标签或单选项，expanded 展开树节点，on 勾选、off 取消勾选复选框，focused 聚焦编辑框。也可用 args 代替 targetIds 依序填写用户原话中提及的控件原名。
-        3. 指令表达目标状态，已满足的项本机会跳过。不要把可用转换误当成目标。单项动作或不确定后续目标则仍返回普通 actions。所有用户目标都已达成时返回 actions=[]、finish=true 和当前 evidence。
+        3. 多组操作共用一段逻辑时，写循环。例如每组第一个勾选、第二个取消，返回 {"routine":["on","off"],"forEach":true,"targetIds":[2,5,3,6],"actions":[],"finish":false}。按参数顺序分组，控件个数必须是指令数的整数倍。复用已有循环只填 skillId 和新的 targetIds。
+        4. 指令表达目标状态，已满足的项本机会跳过。不要把可用转换误当成目标。单项动作或不确定后续目标则仍返回普通 actions。所有用户目标都已达成时返回 actions=[]、finish=true 和当前 evidence。
         """;
 }

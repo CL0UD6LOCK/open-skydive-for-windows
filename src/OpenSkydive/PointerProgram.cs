@@ -15,6 +15,10 @@ internal sealed class PointerProgram
     Sample baseline;
     readonly PointerRule[] rules;
     readonly RepeatedTarget? tracker;
+    RepeatedTarget? relocationProbe;
+    internal bool Relocated { get; private set; }
+    readonly CueProfile? cue;
+    internal bool Calibrated => cue?.Confirmed==true;
     int[]? start;
     int index;
     int remaining;
@@ -30,7 +34,7 @@ internal sealed class PointerProgram
     internal bool Dynamic => events.Length>0;
     internal int CyclesDone {get; private set;}
     internal bool Finished => Dynamic && cyclesLeft==0;
-    internal bool NeedsReview => unexpectedFrames>=3 || Dynamic && events[index]?.Invalid==true;
+    internal bool NeedsReview => Relocated || unexpectedFrames>=3 || Dynamic && events[index]?.Invalid==true;
     internal bool Localizing => Dynamic && events[index]!=null;
     internal VisualEvents? ActiveEvents => Localizing ? events[index] : null;
 #if DEVTOOLS
@@ -54,6 +58,9 @@ internal sealed class PointerProgram
         remaining=Dynamic ? cycles : cycles*rules.Length;
         start=initial;
         tracker=template;
+        if(cycles>1 && sequence is [{When:"color" or "change"}]) cue=new();
+        if(cycles>1 && initial!=null && sequence is [{When:"change"} change])
+            relocationProbe=RepeatedTarget.Learn(frame,change with {When="match",Click=initial});
     }
 
     internal int Actions => remaining==int.MaxValue ? remaining : remaining + (start==null ? 0 : 1);
@@ -88,9 +95,14 @@ internal sealed class PointerProgram
             if (!Point(rule.Click) || rule.Remember!=null || rule.QuietMs!=null || rule.Count!=0) return null;
             switch (rule.When)
             {
-                case "match" when rules.Length==1 && plan.Start==null && rule.Color==null:
+                case "match" when rules.Length==1 && rule.Color==null:
                     var tracker=RepeatedTarget.Learn(frame,rule);
-                    return tracker==null ? null : new(frame,rules,Math.Min(plan.Repeat,64),null,tracker) { Web=web };
+                    if(tracker==null || plan.Start!=null && (played || !tracker.Contains(plan.Start))) return null;
+                    // A lead click on the same marker is tracked like any other
+                    // hit. Never click the old position twice.
+                    int hits=Math.Min(plan.Repeat,plan.StopAfter ?? plan.Repeat);
+                    int lead=plan.Start==null?0:1;
+                    return new(frame,rules,Math.Min(hits,64-lead)+lead,null,tracker) { Web=web };
                 case "color" when rule.Color is "red" or "green" or "blue" or "yellow" or "purple" or "orange" or "cyan":
                 case "change" when rule.Color==null:
                     break;
@@ -102,7 +114,7 @@ internal sealed class PointerProgram
             if (played && plan.Start!=null) return null;
             return new(frame,rules,Math.Min(plan.Repeat,plan.StopAfter ?? plan.Repeat),plan.Start,null) { Web=web, remaining=plan.StepBudget.Value };
         }
-        return new(frame,rules,Math.Min(plan.Repeat,64),plan.Start,null) { Web=web, continuing=played };
+        return new(frame,rules,Math.Min(64,Math.Min(plan.Repeat,plan.StopAfter ?? plan.Repeat)),plan.Start,null) { Web=web, continuing=played };
     }
 
     internal Step? Next(Sample frame,long? at=null)
@@ -132,10 +144,14 @@ internal sealed class PointerProgram
         {
             if (!Ready(frame,rule))
             {
+                // Evidence that the seed moved contradicts a large-area
+                // change plan. Report it immediately, never click on inference.
+                if(relocationProbe?.Advance(frame)==true) Relocated=true;
                 waiting=null;
                 stableFrames=0;
                 return null;
             }
+            relocationProbe=null;
             stableFrames=waiting==null || Ready(frame,rule,waiting) ? 1 : stableFrames+1;
             waiting=frame;
             if (stableFrames>=3)
@@ -148,6 +164,13 @@ internal sealed class PointerProgram
         }
         if (!Ready(frame,rule))
         {
+            // A fading stimulus or one-frame occlusion cannot rearm a
+            // dispatched cue. Wait for the original background to return.
+            if(triggered && cue!=null && !cue.Reset(frame))
+            {
+                if(rule.When=="color" && waiting!=null && Ready(frame,rule,waiting)) unexpectedFrames++;
+                return null;
+            }
             // Learn the actual waiting surface, which can differ from the start
             // screen. A sustained third state can require a decision, not a click.
             if (rules.Length==1 && rule.When=="color")
@@ -180,6 +203,8 @@ internal sealed class PointerProgram
     // dispatched the proposal. A rejected final click never completes a cycle.
     internal void Commit(Sample frame)
     {
+        if(cue!=null && signal!=null && remaining>0)
+            cue.Dispatched(signal.When=="change"?baseline:waiting,frame,signal);
         if (!Dynamic || Finished) return;
         remaining--;
         if (events[index] is {} memory)
@@ -197,6 +222,7 @@ internal sealed class PointerProgram
 
     bool Ready(Sample frame, PointerRule rule, Sample? compare=null)
     {
+        if(compare==null && Calibrated) return cue!.Matches(frame,rule);
         var a=rule.Area;
         int l=a[0]*frame.Width/1000,t=a[1]*frame.Height/1000;
         int r=a[2]*frame.Width/1000,b=a[3]*frame.Height/1000;

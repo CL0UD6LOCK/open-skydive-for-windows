@@ -475,7 +475,10 @@ internal static partial class Desktop
             target.Guard(ct);
             if (!Hit(target.Handle,point)) throw new ObscuredTargetException();
             try { return inspect(); }
-            catch (ElementNotAvailableException)
+            // Cached UIA properties can surface UIA_E_ELEMENTNOTAVAILABLE
+            // as raw COM errors when the accessibility tree is replaced.
+            catch (Exception e) when (e is ElementNotAvailableException or
+                System.Runtime.InteropServices.COMException {HResult:unchecked((int)0x80040201)})
             {
                 if (attempt>=2) throw new MovedPointException();
                 if (ct.WaitHandle.WaitOne(16)) ct.ThrowIfCancellationRequested();

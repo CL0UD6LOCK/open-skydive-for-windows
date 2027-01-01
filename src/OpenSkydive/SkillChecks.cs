@@ -44,6 +44,29 @@ internal static partial class Acceptance
 
     static void CheckSkills(string log)
     {
+        var scratch=Path.GetFullPath($"catalog-{Guid.NewGuid():N}.dat");
+        var catalog=new SkillLibrary(scratch);
+        var builtIn=catalog.Programs("signals").Single(c=>c.Signals is [{When:"match"}]);
+        if(catalog.Current.Entries.Length!=0 || SkillLibrary.BuiltIns.Any(s=>!s.Valid))
+            throw new Exception("Catalog polluted personal experience");
+        catalog.Result(builtIn,true);
+        foreach(var color in new[]{"blue","green","orange","yellow"})
+            catalog.Result(SkillCode.Pointer([new("color",[0,0,900,900],[200,200],color)]),true);
+        catalog=new SkillLibrary(scratch);
+        if(catalog.Programs("signals").Count(s=>s.Id==builtIn.Id)!=1)
+            throw new Exception("Popular local variants hid a general algorithm");
+        catalog.Result(builtIn,false);
+        catalog.Result(builtIn,false);
+        if(catalog.Programs("signals").Any(s=>s.Id==builtIn.Id) ||
+            !catalog.Configure(false,new HashSet<string>()) || catalog.Programs("controls").Length!=0)
+            throw new Exception("A disabled or retired program was offered again");
+        File.Delete(scratch);
+        var pairs=SkillCode.Controls(["on","off","on","off"]);
+        if(!pairs.ForEach || !pairs.Expand(6).SequenceEqual(new[]{"on","off","on","off","on","off"}) ||
+            pairs.Expand(5).Length!=0 || pairs.Expand(34).Length!=0 ||
+            pairs.Id!=SkillCode.Controls(["on","off"],true).Id || pairs.Id==SkillCode.Controls(["on","off"]).Id)
+            throw new Exception("Grouped loop lost its period or accepted an incomplete group");
+        File.AppendAllText(log,"built-ins validated, isolated, deduplicated, disabled and retired OK\n");
         WorkPhase[] flow=[new("start",App:"OBS Studio",Mention:"obs",Through:1),
             new("operate",App:"Paint",Drawing:true,Through:2){Inferred=true},
             new("deliver",App:"WeChat",From:2,Recipient:"文件传输助手",Kind:"image",Through:3){Inferred=true,ServiceInbox=true},
@@ -160,14 +183,15 @@ internal static partial class Acceptance
         File.AppendAllText(log,"binding, fresh IDs, verified learning, reload, adaptation, stale variants, isolated storage OK\n");
     }
 
-    sealed class RoutineTransport(string[] names,string? id):HttpMessageHandler
+    sealed class RoutineTransport(string[] names,string? id,bool pairs=false):HttpMessageHandler
     {
         int n;
         protected override async Task<HttpResponseMessage> SendAsync(HttpRequestMessage request,CancellationToken ct)
         {
             var payload=await request.Content!.ReadAsStringAsync(ct);
             if(id!=null && n==0 && !payload.Contains(id)) throw new Exception("No skill offered");
-            var reply=n++==0 ? new Plan([],false){Args=names,Routine=id==null?["on","on","on"]:null,SkillId=id}
+            var reply=n++==0 ? new Plan([],false){Args=names,Routine=id!=null?null:pairs?["on","off"]:["on","on","on"],
+                SkillId=id,ForEach=pairs}
                 : new Plan([],true,Evidence:"all checked");
             return new(System.Net.HttpStatusCode.OK){Content=JsonContent.Create(new {choices=new[]{new{message=new{content=JsonSerializer.Serialize(reply)}}}})};
         }
@@ -177,15 +201,19 @@ internal static partial class Acceptance
     {
         string path=Path.GetFullPath("window-"+Guid.NewGuid()+".dat");
         var api=live?(File.Exists(ApiSettings.FilePath)?ApiSettings.Load(ApiSettings.FilePath):ApiSettings.Detect()):null;
-        for(int n=0;n<3;n++)
+        for(int n=0;n<6;n++)
         {
-            string[] labels=n==0?["横线","边框","标尺"]:n==1?["图例","刻度","阴影"]:["预览","参考线"];
+            bool pairs=n>=4;
+            string[] labels=n==0?["横线","边框","标尺"]:n==1?["图例","刻度","阴影"]:n==2?["预览","参考线"]:
+                n==4?["标题","水印","目录","批注"]:n==5?["字幕","原声","高亮","阴影","翻译","时间码"]:
+                Enumerable.Range(1,12).Select(i=>$"图层{i:D2}").ToArray();
+            var expected=labels.Select((name,i)=>pairs && i%2==1?"-"+name:name).ToArray();
             var box=new StackPanel{Margin=new Thickness(20)};
-            var window=new Window{Title="Options "+n,Width=350,Height=260,Content=box,Left=160,Top=140};
+            var window=new Window{Title="Options "+n,Width=350,Height=n>=3?480:260,Content=box,Left=160,Top=100};
             List<string> events=[];
-            foreach(var name in n==0?labels:labels.Reverse())
+            foreach(var name in n is 0 or 4?labels:labels.Reverse())
             {
-                var option=new CheckBox{Content=name,Height=52,FontSize=18};
+                var option=new CheckBox{Content=name,Height=n==3?32:52,FontSize=18,IsChecked=expected.Contains("-"+name)};
                 option.Checked+=(_,_)=>events.Add(name);
                 option.Unchecked+=(_,_)=>events.Add("-"+name);
                 box.Children.Add(option);
@@ -195,17 +223,26 @@ internal static partial class Acceptance
                 window.Show();
                 var t=new Target(new WindowInteropHelper(window).Handle,Environment.ProcessId,"Options",window.Title);
                 await FocusTest(t,ct);
+                if(n==0)
+                {
+                    int reads=0;
+                    var recovered=Desktop.FreshHit(t,Native.Bounds(t.Handle).Center,ct,()=>
+                        ++reads==1 ? throw new System.Runtime.InteropServices.COMException("stale",unchecked((int)0x80040201)) : reads);
+                    if(recovered!=2) throw new Exception("Expected one fresh hit after a stale UIA property");
+                }
                 var library=new SkillLibrary(path);
-                var id=library.Candidates("controls").SingleOrDefault()?.Id;
-                using var transport=new HttpClient(new RoutineTransport(labels,id));
+                var id=library.Candidates("controls",c=>c.ForEach==pairs).SingleOrDefault()?.Id;
+                using var transport=new HttpClient(new RoutineTransport(labels,id,pairs));
                 var model=api==null ? new DeepSeek("fake",transport:transport){Skills=library}
                     : new DeepSeek(api.Key){Api=api,Skills=library};
                 var agent=new Agent(model,s=>File.AppendAllText(log,s+"\n"))
                     {MotionTrace=s=>File.AppendAllText(log,s+"\n")};
-                await agent.Run(t,"依次勾选"+string.Join("、",labels),ct);
-                var passed=new SkillLibrary(path).Current.Entries.SingleOrDefault()?.Passed;
+                var task=pairs?"按这个顺序操作："+string.Join("、",expected.Select(s=>s.StartsWith('-')?"取消勾选"+s[1..]:"勾选"+s)):
+                    "依次勾选"+string.Join("、",labels);
+                await agent.Run(t,task,ct);
+                var passed=new SkillLibrary(path).Current.Entries.SingleOrDefault(e=>e.Code.ForEach==pairs)?.Passed;
                 File.AppendAllText(log,$"window={n} actions={agent.Count} calls={agent.ModelCalls} passed={passed} reused={agent.ReusedSkills} events={string.Join(',',events)}\n");
-                if(!labels.SequenceEqual(events) || passed!=n+1 || agent.ModelCalls!=2 || agent.ReusedSkills!=(n==0?0:1))
+                if(!expected.SequenceEqual(events) || passed!=(pairs?n-3:n+1) || agent.ModelCalls!=2 || agent.ReusedSkills!=(n==4?0:1))
                     throw new Exception("Unexpected local program outcome");
             }
             finally {window.Close();}

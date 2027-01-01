@@ -185,6 +185,23 @@ internal sealed record AttachmentView(string State, string? Recipient=null, stri
     // Only relax whole-window equality when both the recipient and the
     // attachment have independent, still-current evidence. A live selection
     // is checked via UIA by the caller. Other boxes come from this very frame.
+    // A small transient change (caret, hover, loading indicator) can settle
+    // while we still hold the same control. Never update the reference frame
+    // or tolerate changed contents. A new target requires a fresh review.
+    internal bool RecheckControl(Snapshot view, bool selected, Func<int,FrameWatch.Sample> read)
+    {
+        if(view.LocalFrame is not { } before) return false;
+        foreach(int delay in new[]{0,70,110,160,180})
+        {
+            var frame=read(delay);
+            if(DraftCurrent(view,frame,selected)) return true;
+            if(!selected && !VisualProbeProgram.Valid(TitleBox) ||
+                TitleBox!=null && !before.StableRegion(frame,TitleBox) ||
+                before.Differs(frame,null,true)) return false;
+        }
+        return false;
+    }
+
     internal bool DraftCurrent(Snapshot view, FrameWatch.Sample now, bool selectionVerified)
     {
         if (view.LocalFrame is not { } before) return false;
@@ -313,6 +330,7 @@ internal sealed partial class Agent
         var initial=target;
         DeliveryVerified=false;
         string? feedback=null, missed=null;
+        var recovery=new SubmissionRecovery();
         int refreshes=0;
         void Relocate()
         {
@@ -329,11 +347,27 @@ internal sealed partial class Agent
             // selection and the draft in the dispatch gate, after movement.
             void VerifyDraft()
             {
-                if (Bounds(target.Handle)!=view.Bounds) throw new MovedPointException();
                 var selected=MessageEvidence.Selected(view,request);
-                if (selected!=null && !MessageEvidence.StillSelected(selected,request)) throw Unverified();
-                if (view.LocalFrame!=null && !draft!.DraftCurrent(view,FrameWatch.ReadNow(target,view.Bounds,ct),selected!=null))
-                    throw new TargetUnavailableException("附件区域有变化，正在重新核对。");
+                void CheckSurface()
+                {
+                    target.Guard(ct);
+                    if (Bounds(target.Handle)!=view.Bounds) throw new DraftChangedException();
+                    if (selected!=null && !MessageEvidence.StillSelected(selected,request)) throw Unverified();
+                }
+                FrameWatch.Sample ReadDraft(int delay)
+                {
+                    if(delay>0)
+                    {
+                        if(ct.WaitHandle.WaitOne(delay)) ct.ThrowIfCancellationRequested();
+                        CheckSurface();
+                    }
+                    return FrameWatch.ReadNow(target,view.Bounds,ct);
+                }
+                CheckSurface();
+                if (view.LocalFrame!=null && !(step.Op=="click"
+                    ? draft!.RecheckControl(view,selected!=null,ReadDraft)
+                    : draft!.DraftCurrent(view,ReadDraft(0),selected!=null)))
+                    throw new DraftChangedException();
                 file.Verify();
             }
             try
@@ -375,7 +409,10 @@ internal sealed partial class Agent
             catch (Exception e) when (e is TargetUnavailableException or System.Windows.Automation.ElementNotAvailableException or FocusPendingException &&
                 Count==count && Progress.Length==0 && writesStarted==writes && !ct.IsCancellationRequested)
             {
-                if (draft!=null) missed=step.Op;
+                if (draft!=null) missed=recovery.BeforeInputFailure(step.Op,e);
+#if DEVTOOLS
+                MotionTrace?.Invoke($"preflight={e.GetType().Name} op={step.Op} avoid={missed??"none"}");
+#endif
                 Relocate();
                 return false;
             }
@@ -493,6 +530,7 @@ internal sealed partial class Agent
             }
             if (baseline!=null)
             {
+                probes.BeginObservation();
                 if (MessageEvidence.ConflictingRecipient(view,request))
                 {
                     if (!submitted) obstacle=DeliveryObstacle.DraftRecipient;
@@ -544,7 +582,8 @@ internal sealed partial class Agent
                     Milestone();
                     status(UiLang.Pick("已核实附件，正在定位发送方式…","Attachment verified. Locating Send…"));
                 }
-                var send=await check.ResolveSubmit(view,recipient,name,submitted,missed,ct);
+                var send=await check.ResolveSubmit(view,recipient,name,submitted,
+                    SubmissionRecovery.Avoid(missed,target,SystemMouse),ct);
                 if (target==initial && pasteFocus!=null && baseline.Bounds==view.Bounds &&
                     (pasteEditor!=null || view.LocalFrame!=null) && (send==null || missed is "point" or "click") &&
                     check.Shortcut(view,recipient,name,submitted,missed) is { } key)
@@ -572,6 +611,7 @@ internal sealed partial class Agent
                     followUntil=0;
                     popups.BeforeClick(target);
                     if (!await TryClick(view,send,check)) continue;
+                    probes.Submitted();
                     submitted=true;
                     AttachmentStage=obstacle=DeliveryObstacle.Receipt;
                     Milestone();
@@ -729,6 +769,7 @@ internal sealed partial class Agent
             {
                 await Follow();
                 if (target==followFrom) throw;
+                recovery=new();
                 feedback=null;
                 missed=null;
                 refreshes=0;

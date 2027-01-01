@@ -62,8 +62,9 @@ internal static partial class Acceptance
         try
         {
             var api=File.Exists(ApiSettings.FilePath)?ApiSettings.Load(ApiSettings.FilePath):ApiSettings.Detect();
+            var library=new SkillLibrary(Path.GetFullPath($"draft-{Guid.NewGuid():N}.dat"));
             IPlanner model=stall ? new AttachmentFixture(_=>Task.CompletedTask,()=>{},_=>Task.CompletedTask,null,true)
-                : new DeepSeek(api.Key){Api=api};
+                : new DeepSeek(api.Key){Api=api,Skills=library};
             sampler.Show();
             var source=new Target(new WindowInteropHelper(sampler).Handle,Environment.ProcessId,sampler.Title,sampler.Title);
             await FocusTest(source,ct);
@@ -95,7 +96,8 @@ internal static partial class Acceptance
             }
             if(stall || !worker.DeliveryVerified || sent.Source==null || pastes!=1 || sends!=1 || starts!=1 || stops!=1 || pair.Running)
                 throw new Exception("Missing or repeated dispatch");
-            Log($"verified calls={worker.ModelCalls} stops={stops}");
+            var previews=library.Current.Entries.Where(e=>e.Code.Kind=="preview").ToArray();
+            Log($"verified calls={worker.ModelCalls} stops={stops} learned={string.Join(",",previews.Select(e=>e.Code.PreviewContext+"/"+e.Code.Description))}");
         }
         finally
         {
@@ -197,6 +199,12 @@ internal static partial class Acceptance
             }
             return new(w,h,pixels);
         }
+        var recovery=new SubmissionRecovery();
+        if(recovery.BeforeInputFailure("click",new DraftChangedException())!=null ||
+            recovery.BeforeInputFailure("click",new MovedPointException())!=null ||
+            recovery.BeforeInputFailure("click",new MovedPointException())!="click" ||
+            recovery.BeforeInputFailure("key",new FocusPendingException())!="key")
+            throw new Exception("A stale draft must not retire a usable control or cause unbounded retries");
         var source=Canvas(120,80,0,0,2);
         var before=new Snapshot(new(0,0,200,160),[]) { LocalFrame=Canvas(200,160,4,13,1,true) };
         var now=before with { LocalFrame=Canvas(200,160,100,80,1) };
@@ -230,6 +238,13 @@ internal static partial class Acceptance
         var replaced=WithChange(118,90);
         var identical=now.LocalFrame! with { Pixels=[..now.LocalFrame.Pixels] };
         var badDraft=anchored with {TitleBox=[],DraftBox=[0,0,0,0]};
+        int reads=0;
+        var transient=WithChange(118,90,4,4);
+        if(!anchored.RecheckControl(now,true,_=>++reads==1?transient:identical) || reads!=2 ||
+            anchored.RecheckControl(now,true,_=>transient) ||
+            anchored.RecheckControl(now,true,delay=>delay==0?renamed:identical) ||
+            draft.RecheckControl(now,false,delay=>delay==0?transient:identical))
+            throw new Exception("Transient draft recheck lost its original evidence or ignored a changed recipient");
         var badBody=composer with {BodyBox=[0,0,30,30]};
         // Optional rectangles supplied by a visual planner are sometimes
         // empty or miss the point. Never expand the drift allowance for them.

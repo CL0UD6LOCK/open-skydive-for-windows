@@ -5,6 +5,28 @@ using System.Text.RegularExpressions;
 
 namespace OpenSkydive;
 
+// Only called for preflight failures before input. A stale observation
+// invalidates the evidence, not the input method. Give a fresh control one
+// chance before switching methods, within the existing review budget.
+internal sealed class DraftChangedException() : TargetUnavailableException("附件区域有变化，正在重新核对。");
+internal sealed class SubmissionRecovery
+{
+    bool retriedControl;
+    internal string? BeforeInputFailure(string method,Exception error)
+    {
+        if(error is DraftChangedException) return null;
+        if(method=="click" && !retriedControl)
+        {
+            retriedControl=true;
+            return null;
+        }
+        return method;
+    }
+
+    internal static string? Avoid(string? missed,Target target,bool systemMouse) =>
+        missed=="click" && !systemMouse && !WindowImage.SupportsVirtualClick(target.Handle) ? null : missed;
+}
+
 // A picker may send immediately or just insert a draft. Only a fresh
 // observation can authorize the one remaining action, never another pick.
 internal sealed record MessageReceipt(string State, string Recipient, string Kind, string Evidence,
@@ -323,6 +345,7 @@ internal sealed partial class Agent
         }
         if (popups.InPopup) throw new InvalidOperationException(UiLang.Pick("面板仍遮挡会话，无法核实结果。", "The picker still covers the conversation."));
         string? feedback = null, missed = null, draftIssue = null;
+        var recovery=new SubmissionRecovery();
         int delay = 0, reviews = 0;
         bool blocked = false;
         for (int retry = 0; retry < 5; retry++)
@@ -436,7 +459,8 @@ internal sealed partial class Agent
             UnsentDraft = new MessageDraft(goal, request, target, receipt.Draft);
             var anchor = paintedComposer is { } painted && painted.Bounds == current.Bounds ? painted.Point :
                 (composedEditor ?? MessageEvidence.Editor(current))?.Rect.Center;
-            var send = await receipt.ResolveSubmit(request, current, body, attempted, missed, composer, anchor, ct);
+            var send = await receipt.ResolveSubmit(request, current, body, attempted,
+                SubmissionRecovery.Avoid(missed,target,SystemMouse), composer, anchor, ct);
             if (send == null)
             {
                 draftIssue = UiLang.Pick("未定位到发送按钮", "Send button not located");
@@ -490,12 +514,12 @@ internal sealed partial class Agent
                         await Dispatch(target, goal, browser, current, send, [], pointer, null, ct);
                         attempted = true;
                     }
-                    catch (TargetUnavailableException) when (Progress.Length == 0)
+                    catch (TargetUnavailableException failure) when (Progress.Length == 0)
                     {
                         // Only a failed preflight can change methods. Once
                         // pressed, a timeout or missing receipt is read-only.
                         UnsentDraft = draft;
-                        missed = send.Op;
+                        missed = recovery.BeforeInputFailure(send.Op,failure);
                         draftIssue = UiLang.Pick("发送按钮位置已变", "Send button moved");
                         feedback = "原按钮在点击前已移动或被遮挡，尚未点击。请重新定位或改用键盘。";
                         continue;

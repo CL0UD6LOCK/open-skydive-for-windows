@@ -9,15 +9,26 @@ namespace OpenSkydive;
 internal sealed class VisualProbeProgram(SkillLibrary? library=null)
 {
     static readonly string[] Operations = ["box", "detail", "delta"];
-    string? preferred=library?.Candidates("preview").FirstOrDefault()?.Steps?[0];
-    string? learned;
+    readonly Dictionary<string,string> preferredByContext=new();
+    sealed record MatchEvidence(SkillCode Winner,SkillCode? Miss);
+    MatchEvidence? currentMatch,submittedDraft;
+    internal void BeginObservation() => currentMatch=null;
+    internal void Submitted()
+    {
+        submittedDraft=currentMatch;
+        currentMatch=null;
+    }
     internal void Verified()
     {
-        if(LastHit!=null && learned!=LastHit)
+        // Only a verified outgoing result supplies feedback. Draft and receipt
+        // may require different methods, or the receipt may be text-only.
+        foreach(var match in new[]{submittedDraft,currentMatch})
         {
-            learned=LastHit;
-            library?.Result(new("preview",[LastHit]),true);
+            if(match==null) continue;
+            if(match.Miss!=null) library?.Result(match.Miss,false);
+            library?.Result(match.Winner,true);
         }
+        currentMatch=submittedDraft=null;
     }
     internal string? LastHit { get; private set; }
     internal int Attempts { get; private set; }
@@ -99,6 +110,7 @@ internal sealed class VisualProbeProgram(SkillLibrary? library=null)
     internal int[]? FindNew(Sample reference, Snapshot before, Snapshot current, int[]? box,
         int[]? area, bool newSurface, string[]? probes, CancellationToken ct, bool draft)
     {
+        BeginObservation();
         LastHit = null;
         Attempts = 0;
 #if DEVTOOLS
@@ -107,14 +119,29 @@ internal sealed class VisualProbeProgram(SkillLibrary? library=null)
         if (current.LocalFrame == null || !newSurface && (before.Bounds != current.Bounds ||
             before.LocalFrame == null || before.LocalFrame.Identical(current.LocalFrame))) return null;
         if (!Valid(box) && !Valid(area)) return null;
+        bool small=Valid(box) && Math.Min((box![2]-box[0])*current.LocalFrame.Width,
+            (box[3]-box[1])*current.LocalFrame.Height)<32000;
+        string context=(small?"small ":"")+(draft?"draft":"receipt");
+        var known=library?.Candidates("preview",c=>c.PreviewContext==context).FirstOrDefault();
+        var preferred=preferredByContext.GetValueOrDefault(context) ?? known?.Probe ??
+            library?.Candidates("preview",c=>c.PreviewContext==null).FirstOrDefault()?.Probe;
+        bool triedKnown=false;
+        void Matched(string op)
+        {
+            preferredByContext[context]=LastHit=op;
+            var family=op switch {"tile"=>"delta","fit"=>"detail",_=>op};
+            currentMatch=new(new SkillCode("preview",[family]){PreviewContext=context,Refinement=family==op?null:op},
+                triedKnown && known?.Probe!=op ? known:null);
+        }
         Sample? prior = null, detail = null;
         bool decoded = false;
         var order = (probes ?? []).Take(3).Where(p => Operations.Contains(p)).Concat(Operations)
-            .Distinct().OrderByDescending(p => p == preferred);
+            .Append("fit").Append("tile").Distinct().OrderByDescending(p => p == preferred);
         foreach (var op in order)
         {
             ct.ThrowIfCancellationRequested();
-            if (op == "delta" ? newSurface || !Valid(area) : !Valid(box)) continue;
+            if (op=="tile" ? newSurface || !draft :
+                op=="delta" ? newSurface || !Valid(area) : !Valid(box)) continue;
             if (op != "box" && !decoded)
             {
                 detail = Detail(current);
@@ -122,24 +149,42 @@ internal sealed class VisualProbeProgram(SkillLibrary? library=null)
                 decoded = true;
             }
             bool high = op != "box" && detail != null && (newSurface || prior != null);
+            if(op is "fit" or "tile")
+            {
+                if(newSurface || !high) continue;
+                Attempts++;
+                if(op==known?.Probe) triedKnown=true;
+                var refined=Refine(reference,prior!,detail!,box,area,op,ct,out bool stale);
+                if(stale) return null;
+                if(refined==null) continue;
+                Matched(op);
+                return refined;
+            }
             if (op == "detail" && !high) continue;
             var frame = high ? detail! : current.LocalFrame;
             var old = high ? prior : before.LocalFrame;
             var region = op == "delta" ? ChangedBox(old!, frame, area, ct) : box;
             if (region == null) continue;
             Attempts++;
+            if(op==known?.Probe) triedKnown=true;
             if (!AttachmentPreview.Matches(reference,frame,region)) continue;
             if (!newSurface && (AttachmentPreview.Matches(reference,old!,region) ||
                 AttachmentPreview.Matches(reference,before.LocalFrame!,region))) return null;
-            preferred = LastHit = op;
+            Matched(op);
             return region;
         }
-        if (newSurface || detail==null || prior==null) return null;
+        return null;
+    }
+
+    int[]? Refine(Sample reference,Sample prior,Sample detail,int[]? box,int[]? area,
+        string op,CancellationToken ct,out bool stale)
+    {
+        stale=false;
         bool Overlaps(int[] a,int[] b) => Math.Min(a[2],b[2])-Math.Max(a[0],b[0])>=(a[2]-a[0])*.55 &&
             Math.Min(a[3],b[3])-Math.Max(a[1],b[1])>=(a[3]-a[1])*.55;
         // Correct a compressed estimate around the reported center. Receipts
         // always require a full match, never a partially visible draft.
-        if (Valid(box))
+        if (op=="fit")
         {
             int width=box![2]-box[0],height=box[3]-box[1];
             double ratio=(double)reference.Height*detail.Width/(reference.Width*detail.Height);
@@ -150,12 +195,11 @@ internal sealed class VisualProbeProgram(SkillLibrary? library=null)
                 if (Math.Abs(w-width)>width*.35 || Math.Abs(h-height)>height*.35) continue;
                 int[] fit=[x-w/2,y-h/2,x+(w+1)/2,y+(h+1)/2];
                 if (!Valid(fit) || !AttachmentPreview.Matches(reference,detail,fit)) continue;
-                if (AttachmentPreview.Matches(reference,prior,fit)) return null;
-                preferred=LastHit="detail";
+                if (AttachmentPreview.Matches(reference,prior,fit)) { stale=true; return null; }
                 return fit;
             }
+            return null;
         }
-        if (!draft) return null;
         // For custom-painted editors the estimated bounds can cut through
         // the tile. Refine only near the declared preview, never scan history.
         List<int[]> regions=[];
@@ -172,16 +216,13 @@ internal sealed class VisualProbeProgram(SkillLibrary? library=null)
 #if DEVTOOLS
             Measured=tile;
 #endif
-            Attempts++;
             var edge=Valid(area)?area!:box!;
             bool Match(Sample frame) => AttachmentPreview.Matches(reference,frame,tile) ||
                 Math.Abs(tile[1]-edge[1])<=60 && AttachmentPreview.MatchesEdge(reference,frame,tile,true) ||
                 Math.Abs(edge[3]-tile[3])<=60 && AttachmentPreview.MatchesEdge(reference,frame,tile,false);
-            if (Match(detail) && !Match(prior))
-            {
-                preferred=LastHit="delta";
-                return tile;
-            }
+            if (!Match(detail)) continue;
+            if (Match(prior)) { stale=true; return null; }
+            return tile;
         }
         return null;
     }

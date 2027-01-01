@@ -61,6 +61,26 @@ internal static partial class Acceptance
             if (!Match(draft,before,now).Matches(recipient,name) || program.Attempts!=1)
                 throw new Exception("Failed to prioritize successful method");
             File.AppendAllText(log,"tiny=detail probes=2->1\n");
+            var file=Path.GetFullPath($"skills-{Guid.NewGuid():N}.dat");
+            var training=new VisualProbeProgram(new SkillLibrary(file));
+            if (!draft.GroundImage(recipient,name,source,before,now,false,training,ct).Matches(recipient,name) ||
+                training.Attempts!=2) throw new Exception("Missing training example");
+            training.Submitted();
+            training.BeginObservation(); // A text-only receipt supplies no preview method.
+            if (new SkillLibrary(file).Current.Entries.Length!=0) throw new Exception("Unverified dispatch trained the library");
+            training.Verified();
+            training.Verified();
+            var learned=new SkillLibrary(file);
+            if (learned.Current.Entries is not [{Passed:1,Code:{PreviewContext:"small draft",Steps:["detail"]}}])
+                throw new Exception("Lost draft credit or gave duplicate credit");
+            var replay=new VisualProbeProgram(learned);
+            if (!draft.GroundImage(recipient,name,source,before,now,false,replay,ct).Matches(recipient,name) ||
+                replay.Attempts!=1 || replay.LastHit!="detail" ||
+                draft.GroundImage(recipient,name,source,now,now,false,replay,ct).Matches(recipient,name))
+                throw new Exception("Cross-task draft lookup lost priority or trusted stale content");
+            replay.FindNew(source,before,now,draft.Preview,null,false,draft.Probes,ct,false);
+            if (replay.Attempts!=2) throw new Exception("Draft preference leaked into receipt");
+            File.AppendAllText(log,"crossTask=2->1 receipt=independent unverified=0\n");
             var hit=Proposal(tiny,now);
             if (hit is not {Op:"point",Chat:"send",X:>=820 and <=990,Y:>=850 and <=980})
                 throw new Exception("Failed to locate painted send button");
@@ -85,6 +105,31 @@ internal static partial class Acceptance
                 Match(partial,before,Screen(140,99)).Matches(recipient,name))
                 throw new Exception("Clipped tile check failed");
             File.AppendAllText(log,"clipped draft recovered, stale/mixed/strip/partial receipt rejected\n");
+            var slow=new SkillCode("preview",["box"]){PreviewContext="draft"};
+            learned.Result(slow,true);
+            var clipped=new VisualProbeProgram(learned);
+            if(!partial.GroundImage(recipient,name,source,before,scrolled,false,clipped,ct).Matches(recipient,name) ||
+                clipped.LastHit!="tile" || clipped.Attempts<2) throw new Exception("Expected tile recovery");
+            int cold=clipped.Attempts;
+            clipped.Submitted();
+            if(clipped.FindNew(source,before,now,null,noBox.DraftBox,false,["delta"],ct,true)==null)
+                throw new Exception("Intermediate observation failed");
+            clipped.BeginObservation();
+            if(clipped.FindNew(source,before,Screen(28),draft.Preview,null,false,draft.Probes,ct,false)==null)
+                throw new Exception("Missing independent receipt");
+            clipped.Verified();
+            var reload=new SkillLibrary(file);
+            if(reload.Current.Entries.Single(e=>e.Code.Id==slow.Id).Missed!=1 ||
+                reload.Candidates("preview",c=>c.PreviewContext=="small receipt").Single().Probe!="detail" ||
+                reload.Candidates("preview",c=>c.PreviewContext=="draft").First().Probe!="tile")
+                throw new Exception("Wrong observation credited");
+            var warm=new VisualProbeProgram(reload);
+            if(!partial.GroundImage(recipient,name,source,before,scrolled,false,warm,ct).Matches(recipient,name) ||
+                warm.Attempts!=1 || warm.LastHit!="tile" ||
+                partial.GroundImage(recipient,name,source,scrolled,scrolled,false,warm,ct).Matches(recipient,name) ||
+                (partial with { State="outgoing" }).GroundImage(recipient,name,source,before,scrolled,false,warm,ct).Matches(recipient,name))
+                throw new Exception("Learned crop was not reusable or accepted an invalid receipt");
+            File.AppendAllText(log,$"clipped probes={cold}->1 receipt=independent staleRejected=True\n");
             var broad=Match(draft with {DraftBox=[0,620,1000,1000],Preview=null,
                 Label="发送(S)",X=902,Y=825},before,now);
             if (Proposal(broad,now) is not { X:>=820 and <=990,Y:>=850 and <=980 } ||
