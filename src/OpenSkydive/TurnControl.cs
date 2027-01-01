@@ -82,6 +82,7 @@ internal sealed partial class Agent
         string? finishWhen=null;
         int? stopAfter=null;
         bool played = false;
+        (SkillCode Code,int Scene,int Actions)? candidate=null;
         bool expanded = false;
         GridLayout? prior = null;
         TurnDecision? axes = null;
@@ -301,6 +302,9 @@ internal sealed partial class Agent
             }
             if (plan.State == "done" && played && evidence.Length > 0)
             {
+                ResultObserved=true;
+                if(candidate is {} proof && proof.Actions==Count && proof.Scene!=SceneKey(frame))
+                    model.Skills?.Result(proof.Code,true);
                 Outcome = UiLang.Pick("模型根据画面判断已结束 · ", "Model reports completion from screen · ") + evidence;
                 return;
             }
@@ -423,6 +427,8 @@ internal sealed partial class Agent
                                 : $"本机在规则 {series.RuleIndex} 等待超时或目标改变，还剩 {series.Actions} 次。核对是否已进入新阶段。");
                             if (Count==before)
                             {
+                                if(plan.SkillId!=null && plan.Program!=null)
+                                    model.Skills?.Result(SkillCode.Pointer(plan.Program),false);
                                 Retry("等待画面信号超时，未点击。请重新判断当前状态。");
                                 completed=false;
                             }
@@ -536,6 +542,9 @@ internal sealed partial class Agent
                         view = after;
                     }
                 }
+                if(series!=null && Count-before>(plan.Start==null?0:1) && completed &&
+                    (series.Dynamic ? series.Finished : Count-before==batch) && model.Skills!=null)
+                    candidate=(SkillCode.Pointer(plan.Program!),SceneKey(view.LocalFrame!),Count);
                 if (series?.Dynamic==true && Count>before)
                 {
                     if (series.Finished)

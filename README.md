@@ -101,6 +101,8 @@ Dictation requires a matching Windows speech pack and microphone access.
 
 ## Privacy and control
 
+Type **manage skills** to review, remove or disable learned skills. With memory and skills enabled, OpenSkydive saves verified operation templates under your Windows account and shares relevant templates with the planner. Every run binds fresh targets. [How skill learning works](docs/execution.md#learning-across-tasks)
+
 After a task error, the app replaces one local report at `%LOCALAPPDATA%\OpenSkydive.Win\last-failure.json`. It contains the version, timing, progress counters, exception type and internal method names. It excludes prompts, chat content, images and file paths. The app never uploads this report.
 
 **Automatic vision is on by default.** Your provider may receive target-window images, instructions, recent chat, enabled memories and control labels. To resolve requests like “scroll down here”, it can also receive the current and previous target process names. Turn off **Use screenshots when controls are insufficient** for text-only models. Control metadata still goes to the provider.

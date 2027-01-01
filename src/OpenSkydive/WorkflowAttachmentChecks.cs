@@ -5,11 +5,106 @@ using System.Windows.Controls;
 using System.Windows.Input;
 using System.Windows.Interop;
 using System.Windows.Media;
+using System.Windows.Media.Imaging;
 
 namespace OpenSkydive;
 
 internal static partial class Acceptance
 {
+    // Live model and actual desktop input. Both ends are in this process.
+    // Clip the top of the image as a scrolled rich editor would.
+    static async Task ClippedDelivery(string log,CancellationToken ct,bool stall=false)
+    {
+        const string to="Studio";
+        const string goal="打开采样台开始采样，在当前窗口画圆，打开消息台把这幅画发给Studio，最后停止采样";
+        var phases=WorkPhase.Bind(goal,[
+            new("start",App:"采样台",Through:1),new("operate",App:"current",Drawing:true,Through:2),
+            new("deliver",App:"消息台",From:2,Recipient:to,Kind:"image",Through:3),new("stop",Reuse:1,Through:4)]);
+        int starts=0,stops=0;
+        var toggle=new Button {Content="Start sampling",Margin=new Thickness(12)};
+        var sampler=new Window {Title="Local sampler",Width=320,Height=160,Content=toggle};
+        toggle.Click+=(_,_)=>{
+            if(toggle.Content.Equals("Start sampling")) {starts++;toggle.Content="Stop sampling";}
+            else {stops++;toggle.Content="Start sampling";}
+        };
+        var input=new TextBox {Height=86,Background=Brushes.WhiteSmoke,FontSize=18};
+        System.Windows.Automation.AutomationProperties.SetName(input,"Message input");
+        var title=new TextBlock {Text=to,FontSize=25,Margin=new Thickness(12)};
+        var preview=new Image {Width=132,Height=125,HorizontalAlignment=HorizontalAlignment.Left,
+            VerticalAlignment=VerticalAlignment.Bottom,Margin=new Thickness(6,-54,0,5),IsHitTestVisible=false};
+        var sent=new Image {Width=132,Height=125,HorizontalAlignment=HorizontalAlignment.Right};
+        var status=new TextBlock {Height=32,HorizontalAlignment=HorizontalAlignment.Right};
+        var button=new Button {Content="Send",Height=40,Width=130,HorizontalAlignment=HorizontalAlignment.Right};
+        var list=new ListBox {Width=130,Items={to,"Others"},SelectedIndex=0};
+        var editor=new Grid {Height=86,ClipToBounds=true,Children={input,preview}};
+        var chat=new StackPanel {Margin=new Thickness(8),Children={title,sent,status,editor,button}};
+        var window=new Window {Title="Local test",Width=820,Height=412,FontSize=17,
+            Content=new DockPanel {Children={list,chat}}};
+        var art=ThinOutline();
+        var pointer=new PointerWindow();
+        int pastes=0,sends=0;
+        using var copy=ImageCopy.Write(art,ImageOrigin.Drawing,false,ct,null);
+        input.PreviewKeyDown+=(_,e)=>{
+            if(e.Key!=Key.V || Keyboard.Modifiers!=ModifierKeys.Control) return;
+            e.Handled=true;
+            var paths=Clipboard.GetFileDropList();
+            if(paths.Count!=1 || !File.ReadAllBytes(paths[0]!).AsSpan().SequenceEqual(File.ReadAllBytes(copy.Attachment!.Path))) return;
+            pastes++;
+            preview.Source=art;
+        };
+        button.Click+=(_,_)=>{
+            sends++;
+            if(list.SelectedIndex!=0 || preview.Source==null || input.Text!="") return;
+            sent.Source=preview.Source;
+            preview.Source=null;
+            status.Text="You sent an image";
+        };
+        try
+        {
+            var api=File.Exists(ApiSettings.FilePath)?ApiSettings.Load(ApiSettings.FilePath):ApiSettings.Detect();
+            IPlanner model=stall ? new AttachmentFixture(_=>Task.CompletedTask,()=>{},_=>Task.CompletedTask,null,true)
+                : new DeepSeek(api.Key){Api=api};
+            sampler.Show();
+            var source=new Target(new WindowInteropHelper(sampler).Handle,Environment.ProcessId,sampler.Title,sampler.Title);
+            await FocusTest(source,ct);
+            var start=(await Task.Run(()=>Desktop.Inspect(source,ct),ct)).Items.Single(PairedControl.CanStart);
+            var pair=PairedControl.Bind(source,start);
+            pointer.Begin(source);
+            await pair.Start(pointer,()=>{},ct);
+            window.Show();
+            window.Activate();
+            var target=new Target(new WindowInteropHelper(window).Handle,Environment.ProcessId,window.Title,window.Title);
+            await FocusTest(target,ct);
+            input.Focus();
+            pointer.Begin(target);
+            var timer=System.Diagnostics.Stopwatch.StartNew();
+            void Log(string s)=>File.AppendAllText(log,$"{timer.ElapsedMilliseconds}ms {s}\n");
+            var worker=new Agent(model,Log,true){MotionTrace=Log,SharedPointer=pointer,
+                DeliveryBudget=TimeSpan.FromSeconds(stall?4:65)};
+            var state=new WorkflowState();
+            art.Freeze();
+            state.Images.Add(2,art);
+            var resume=new WorkflowPause(goal,phases,target,[source,target],["sampling","drawing"],
+                new(){{1,pair}},new CloseBudget(),false,true,state);
+            try {await worker.RunWorkflow(target,goal,phases,(_,_)=>throw new Exception("Unexpected lookup"),ct,resume);}
+            catch(InvalidOperationException e) when(stall && e.InnerException is DeliveryException {Reason:DeliveryObstacle.Preview})
+            {
+                if (pastes!=1 || sends!=0 || stops!=1 || starts!=1 || ct.IsCancellationRequested || pair.Running) throw;
+                Log("delivery timeout isolated, paired operation stopped once");
+                return;
+            }
+            if(stall || !worker.DeliveryVerified || sent.Source==null || pastes!=1 || sends!=1 || starts!=1 || stops!=1 || pair.Running)
+                throw new Exception("Missing or repeated dispatch");
+            Log($"verified calls={worker.ModelCalls} stops={stops}");
+        }
+        finally
+        {
+            File.AppendAllText(log,$"pastes={pastes} sends={sends}\n");
+            pointer.Close();
+            window.Close();
+            sampler.Close();
+        }
+    }
     // Explicit, opt-in check against a visible client. No text entry,
     // clipboard access or submit. Do not log names, chats or screenshots.
     internal static int AttachmentFocusLive(Application app,int pid,string recipient,string sample)
@@ -50,6 +145,15 @@ internal static partial class Acceptance
         var contact=send with { Id=2, Role="ListItem", Name="Studio", State="Selected" };
         var request=new DirectMessage("Studio","");
         var empty=view with { Items=[contact] };
+        var key=draft with {Key="enter"};
+        if (key.Shortcut(view,"Studio","sample.mp4",false,"click") is not {Op:"key",Key:"enter"} ||
+            key.Shortcut(view with {Items=[send with {Shortcut="Ctrl+Enter"}]},"Studio","sample.mp4",false,null)?.Key!="ctrl+enter" ||
+            key.Shortcut(view,"Other","sample.mp4",false,null)!=null ||
+            key.Shortcut(view,"Studio","sample.mp4",true,null)!=null ||
+            key.Shortcut(view with {InPopup=true},"Studio","sample.mp4",false,null)!=null ||
+            (key with {Key="shift+enter"}).Shortcut(view,"Studio","sample.mp4",false,null)!=null ||
+            (key with {Single=false}).Shortcut(view,"Studio","sample.mp4",false,null)!=null)
+            throw new Exception("Invalid attachment submit shortcut");
         var receipt=view with { Items=[contact,send with { Name="You sent a file: sample.mp4" }] };
         bool Received(Snapshot before,Snapshot after) =>
             MessageEvidence.NewOutgoing(before,after,request,"sample.mp4",attachment:true);
@@ -141,7 +245,8 @@ internal static partial class Acceptance
             throw new Exception("Changed recipient, changed content or peripheral repaint misclassified");
     }
 
-    sealed class AttachmentFixture(Func<Snapshot,Task> onDraft, Action onPending, Func<CancellationToken,Task> onWaiting) : IPlanner, IAttachmentReview, IComposerReview
+    sealed class AttachmentFixture(Func<Snapshot,Task> onDraft, Action onPending, Func<CancellationToken,Task> onWaiting,
+        string? shortcut,bool stall) : IPlanner, IAttachmentReview, IComposerReview
     {
         public Task<ComposerCheck> ReviewComposer(Snapshot view, Native.Pt at, CancellationToken ct) =>
             Task.FromResult(new ComposerCheck("Studio",true,MessageEvidence.Editor(view)?.Focused==true,true));
@@ -150,6 +255,7 @@ internal static partial class Acceptance
         public async Task<AttachmentView> InspectAttachment(string to,string name,Snapshot? before,Snapshot view,bool submitted,CancellationToken ct)
         {
             if (before==null) return new("composer",to,Id:MessageEvidence.Editor(view)?.Id);
+            if (stall) await Task.Delay(Timeout.Infinite,ct);
             if (view.Items.SingleOrDefault(i=>i.Name=="Image tile") is {} tile)
             {
                 var b=view.Bounds;
@@ -157,7 +263,7 @@ internal static partial class Acceptance
                 int Y(int y)=>(y-b.Top)*1000/b.Height;
                 // Only the draft area is supplied. No filename or thumbnail
                 // coordinates. The local program must locate the actual file.
-                return new("draft",to,Single:true,Probes:["delta"],DraftBox:
+                return new("draft",to,Single:true,Probes:["delta"],Key:shortcut,DraftBox:
                     [X(tile.Rect.Left),Y(tile.Rect.Top),X(tile.Rect.Right),Y(tile.Rect.Bottom)]);
             }
             var row = view.Items.FirstOrDefault(i=>i.Name.EndsWith(name,StringComparison.Ordinal));
@@ -165,13 +271,14 @@ internal static partial class Acceptance
             if (state=="draft" && !submitted) await onDraft(view);
             if (state=="draft" && submitted) onPending();
             if (state=="wait" && before!=null && !submitted) await onWaiting(ct);
-            return new AttachmentView(state,to,name,Single:true);
+            return new AttachmentView(state,to,name,Single:true,Key:shortcut);
         }
     }
 
     // A local-only test window consumes a real CF_HDROP with Ctrl+V.
     // No messaging client, network connection or real file is involved.
-    internal static async Task AttachmentWindowCheck(CancellationToken ct,bool repaint=false,bool reflow=false,bool delayedDialog=false,bool navigate=false,bool image=false)
+    internal static async Task AttachmentWindowCheck(CancellationToken ct,bool repaint=false,bool reflow=false,bool delayedDialog=false,bool navigate=false,bool image=false,
+        string? shortcut=null,bool stall=false,bool loseFocus=false)
     {
         var name=Guid.NewGuid().ToString("N")+(image?".png":".mp4");
         var path=Path.Combine(Path.GetTempPath(),name);
@@ -186,6 +293,7 @@ internal static partial class Acceptance
         var editor=new TextBox { Height=48 };
         System.Windows.Automation.AutomationProperties.SetName(editor,"Message input");
         var submit=new Button { Content="Send", Height=42 };
+        if (shortcut!=null) submit.Visibility=Visibility.Hidden;
         var row=new Button { Height=32 };
         var activity=new Border { Height=20,Width=90,HorizontalAlignment=HorizontalAlignment.Left,Background=Brushes.White };
         var window=new Window { Title="Local test",Width=465,Height=300,
@@ -218,6 +326,17 @@ internal static partial class Acceptance
             staleReview=review;
             await Task.Delay(3000,review);
         }
+        int keys=0;
+        window.PreviewKeyDown+=(_,e)=>{
+            if (e.Key!=Key.Enter) return;
+            keys++;
+            e.Handled=true;
+            if (!editor.IsKeyboardFocused || pastes!=1 || shortcut==null ||
+                Keyboard.Modifiers!=(shortcut=="enter" ? ModifierKeys.None : ModifierKeys.Control)) return;
+            sends++;
+            row.Content="Sent: "+name;
+            if (image) System.Windows.Automation.AutomationProperties.SetName(row,"Sent: "+name);
+        };
         editor.PreviewKeyDown+=(_,e)=>
         {
             if (e.Key!=Key.V || Keyboard.Modifiers!=ModifierKeys.Control) return;
@@ -235,6 +354,7 @@ internal static partial class Acceptance
                 }
                 else if (!delayedDialog) row.Content="Draft: "+name;
                 pastes++;
+                if (loseFocus) list.Focus();
             }
         };
         submit.Click+=(_,_)=> {
@@ -294,8 +414,17 @@ internal static partial class Acceptance
                 }
                 throw new Exception("Expected a repaint away from the send button");
             }
-            var worker=new Agent(new AttachmentFixture(OnDraft,Pending,ShowAfterReviewStarted),_=>{},autoVision:repaint||reflow||image);
-            await worker.SendAttachment(t,WorkflowOutput.TestFile(path,kind:image?"image":"video"),"Studio",pointer,ct);
+            int renewals=0;
+            var worker=new Agent(new AttachmentFixture(OnDraft,Pending,ShowAfterReviewStarted,shortcut,stall),_=>{},autoVision:repaint||reflow||image)
+                {RenewTimeout=()=>renewals++,DeliveryBudget=TimeSpan.FromSeconds(stall?3:65)};
+            try { await worker.SendAttachment(t,WorkflowOutput.TestFile(path,kind:image?"image":"video"),"Studio",pointer,ct); }
+            catch(DeliveryException ex) when (stall && ex.Reason==DeliveryObstacle.Preview || loseFocus && ex.Reason==DeliveryObstacle.SubmitButton)
+            {
+                if(ct.IsCancellationRequested || pastes!=1 || keys!=0 || sends!=0 || worker.DeliveryVerified) throw;
+                return;
+            }
+            if (stall || loseFocus || keys!=(shortcut==null?0:1) || renewals!=4)
+                throw new Exception($"Unexpected delivery transitions keys={keys} renewals={renewals}");
             if (switches!=(navigate?1:0) || pastes!=1 || sends!=1 || !worker.DeliveryVerified || repaint!=repainted ||
                 reflow && (moves!=3 || reviews<4 || pending!=3) || repaint && reviews!=1 ||
                 delayedDialog && (confirmation==null || confirmation.IsVisible || reviews!=1 || !staleReview.IsCancellationRequested))

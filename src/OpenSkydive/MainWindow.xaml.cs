@@ -337,6 +337,7 @@ public partial class MainWindow : Window
         var model = new DeepSeek(api.Key, turns, Status, revisions: revisions.ToArray())
         {
             Api = api,
+            Skills = memory.Data.Enabled ? SkillLibrary.Local : null,
             Preferences = command == null ? memory.Context : [],
             PriorFile = priorFile,
             ForegroundTarget = foregroundAnchor.Match(Native.Windows())?.Process ?? ShellDesktop.Identity(foregroundAnchor),
@@ -713,7 +714,7 @@ public partial class MainWindow : Window
         {
             if (checklist!=null) ProgressPlan(phaseIndex,interrupted:true);
             if (command != null) TestError = ex;
-            else if (!editing && !cts.IsCancellationRequested)
+            else if (!editing && (!cts.IsCancellationRequested || interrupted==null))
                 FailureSummary.Record(ex,agent,phaseIndex,workflow?.Length ?? 0,watch.ElapsedMilliseconds);
             var reason = ex switch
             {

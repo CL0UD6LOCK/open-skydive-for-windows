@@ -86,8 +86,19 @@ internal static class WorkflowAttachment
 // command or file choice is ever taken from a model or the visible window.
 internal sealed record AttachmentView(string State, string? Recipient=null, string? Name=null,
     int? Id=null, int? X=null, int? Y=null, string? Label=null, bool Single=false, int[]? Preview=null,
-    int[]? TitleBox=null, int[]? DraftBox=null, string[]? Probes=null)
+    int[]? TitleBox=null, int[]? DraftBox=null, string[]? Probes=null,string? Key=null)
 {
+    internal Step? Shortcut(Snapshot view,string recipient,string name,bool attempted,string? missed)
+    {
+        if (attempted || State!="draft" || !Matches(recipient,name) || view.InPopup || view.InMenu ||
+            missed=="key" || view.Items.Any(i=>i.Focused && i.SearchField)) return null;
+        var controls=view.Items.Where(MessageReceipt.SendButton).ToArray();
+        if (controls.Length>1 || view.Buttons.Count(b=>DirectMessage.IsSendLabel(b.Name))>1) return null;
+        var shortcut=controls.FirstOrDefault()?.Shortcut;
+        var key=(string.IsNullOrWhiteSpace(shortcut)?Key:shortcut)?.Trim().ToLowerInvariant();
+        return key is "enter" or "ctrl+enter"
+            ? new Step("key",Key:key,Chat:"send",Recipient:recipient){Purpose="submit"} : null;
+    }
     internal bool To(string recipient) => recipient.Equals(Recipient?.Trim(), StringComparison.OrdinalIgnoreCase);
     internal bool Matches(string recipient, string name) =>
         Single && To(recipient) && name.Equals(Name, StringComparison.OrdinalIgnoreCase);
@@ -98,7 +109,7 @@ internal sealed record AttachmentView(string State, string? Recipient=null, stri
         if (!string.IsNullOrWhiteSpace(Name) || !Single || !To(recipient) || source==null ||
             State is not ("draft" or "outgoing") || ownedPopup && State!="draft") return this;
         var area = State=="draft" ? DraftBox : null;
-        var region = (program ?? new()).FindNew(source,before,now,Preview,area,ownedPopup,Probes,ct);
+        var region = (program ?? new()).FindNew(source,before,now,Preview,area,ownedPopup,Probes,ct,State=="draft");
         return region==null ? this : this with { Name=name, Preview=region };
     }
 
@@ -203,9 +214,10 @@ internal sealed partial class DeepSeek : IAttachmentReview
             在目标会话且发消息正文框完全空白、无引用或附件时用 composer，给出正文框 id 或中心坐标。已有草稿用 blocked。不要点击发送。
             pasted=true 后只观察是否出现本次新增的一个文件附件。不能把路径文本当附件，不能误用旧消息。single 只有实际新增单个文件且没有其他内容时为 true。
             新附件在草稿区或确认框时用 draft，提供可见发送按钮编号或按钮原文与中心坐标。提交过后不得再提交。
+            正文框较矮可能仅露出图片上半或下半。若可核实唯一图片，仍用 draft，preview 框出可见部分，draftBox 紧贴正文编辑区，不包含工具栏。能确定发送快捷键时另填 key="enter" 或 "ctrl+enter"，不确定省略。不要把换行键当发送键。
             draft 状态下尽量返回收件人标题文字 titleBox 及完整附件草稿区 draftBox 的全图千分比边界 [左,上,右,下]，不包括发送按钮。看不清则省略。反馈 feedback 只用于重新定位，不据此推测收件人或内容。
             只有画面出现本次新增的己方文件消息、没有失败或待发送标志才用 outgoing。输入框变空、弹窗消失均不足以证明发送。无法确认或加载中用 wait。
-            imageFile=true 时，可能只显示图片缩略图。仅在能确定为本次新增的唯一图片草稿或己方消息时，按同样规则填 draft 或 outgoing。无文件名则 name=null，增加 "preview":[左,上,右,下]，填整张缩略图边界的全图千分比，不含外框、头像或其他内容。不能猜测文件名。发送按钮仍用单独的 x,y。
+            imageFile=true 时，可能只显示图片缩略图。仅在能确定为本次新增的唯一图片草稿或己方消息时，按同样规则填 draft 或 outgoing。无文件名则 name=null，增加 "preview":[左,上,右,下]，填缩略图实际可见边界的全图千分比，不含外框、头像或其他内容。不能猜测文件名。发送按钮仍用单独的 x,y。
             可按画面选择本地只读检查顺序，如 "probes":["box","detail","delta"]。box 快速比对缩略图，detail 用于小图或细线，delta 在 draftBox 内定位新增区域。只返回操作名，不生成脚本。不确定时不要推测检查结果。
             """;
         var imageFile=FileFinder.MatchesKind(name,"image");
@@ -230,9 +242,21 @@ internal sealed partial class Agent
             !c.Editable && c.Menu==null && c.Rect.Width>0 && c.Rect.Height>0 &&
             recipient.Equals(c.Name.Trim(),StringComparison.OrdinalIgnoreCase)).ToArray();
 
+    internal DeliveryObstacle? AttachmentStage { get; private set; }
+    internal TimeSpan DeliveryBudget { get; init; }=TimeSpan.FromSeconds(65);
     internal async Task<string> SendAttachment(Target target,WorkflowOutput file,string recipient,
-        PointerWindow pointer,CancellationToken ct)
+        PointerWindow pointer,CancellationToken parent)
     {
+        using var deadline=CancellationTokenSource.CreateLinkedTokenSource(parent);
+        var ct=deadline.Token;
+        void Milestone()
+        {
+            ct.ThrowIfCancellationRequested();
+            deadline.CancelAfter(DeliveryBudget);
+            RenewTimeout?.Invoke();
+        }
+        Milestone();
+        AttachmentStage=DeliveryObstacle.Source;
         var obstacle=DeliveryObstacle.Source;
         DeliveryException Unverified() => new(obstacle,obstacle switch
         {
@@ -258,9 +282,13 @@ internal sealed partial class Agent
         var name=Path.GetFileName(file.Path);
         var photo=file.Kind=="image" && autoVision;
         var sample=photo ? await Task.Run(()=>AttachmentPreview.Load(file.Path),ct) : null;
-        var probes = new VisualProbeProgram();
+        var probes = new VisualProbeProgram((planner as DeepSeek)?.Skills);
         var request=new DirectMessage(recipient,"");
         Snapshot? baseline=null;
+        ComposerCheck? composer=null;
+        System.Windows.Automation.AutomationElement? pasteFocus=null;
+        ControlRef? pasteEditor=null;
+        bool verifiedPreview=false;
         bool submitted=false, searched=false, navigated=false;
         var navigation=new ExecutionLoop();
         obstacle=DeliveryObstacle.Loading;
@@ -292,6 +320,26 @@ internal sealed partial class Agent
             }
             try
             {
+                if (draft!=null && step.Op=="key")
+                {
+                    if (pasteFocus==null || target!=initial || view.InPopup || view.InMenu) return false;
+                    await Read(()=>
+                    {
+                        VerifyDraft();
+                        var current=Desktop.CheckKeyboard(target,pasteEditor,ct);
+                        if (!System.Windows.Automation.Automation.Compare(current,pasteFocus))
+                            throw new FocusPendingException();
+                        return current;
+                    },ct);
+                    HoverInput.CheckTakeover();
+                    target.Guard(ct);
+                    Progress=UiLang.Pick("已尝试提交附件，未重复操作。","Attempted one attachment submission.");
+                    Native.SubmitDraft(step.Key);
+                    Count++;
+                    Dispatched.Add(Progress);
+                    Progress="";
+                    return true;
+                }
                 if (draft!=null && step.Op=="point") step=await LabelAim.Resolve(view,step,ct);
                 if (draft==null && step.Op=="point" && view.LocalFrame is { } frame &&
                     (Bounds(target.Handle)!=view.Bounds || frame.Differs(await FrameWatch.ReadLocal(target,view.Bounds,ct),null)))
@@ -306,7 +354,7 @@ internal sealed partial class Agent
                 refreshes=0;
                 return true;
             }
-            catch (Exception e) when (e is TargetUnavailableException or System.Windows.Automation.ElementNotAvailableException &&
+            catch (Exception e) when (e is TargetUnavailableException or System.Windows.Automation.ElementNotAvailableException or FocusPendingException &&
                 Count==count && Progress.Length==0 && writesStarted==writes && !ct.IsCancellationRequested)
             {
                 if (draft!=null) missed=step.Op;
@@ -329,7 +377,7 @@ internal sealed partial class Agent
         async Task<AttachmentView> Inspect(Snapshot view)
         {
             if (baseline==null || submitted || target!=followFrom || followUntil<=Environment.TickCount64)
-                return await reviewer.InspectAttachment(recipient,name,baseline,view,submitted,ct);
+                return await reviewer.InspectAttachment(recipient,name,baseline,view,submitted,ct).WaitAsync(ct);
 
             // The popup can arrive well before a slow review of the parent
             // returns. Interrupt only that stale request while the original
@@ -347,7 +395,7 @@ internal sealed partial class Agent
                 await Task.WhenAny(pending,Task.Delay(40,ct));
                 ct.ThrowIfCancellationRequested();
             }
-            return await pending;
+            return await pending.WaitAsync(ct);
         }
 
         // Each irreversible transition gets a fresh observation budget. A
@@ -357,6 +405,7 @@ internal sealed partial class Agent
         for (int round=0;remaining>0;round++)
         try
         {
+            AttachmentStage=obstacle;
             remaining--;
             if (round>0) await Task.Delay(submitted ? Math.Min(650,180+(5-remaining)*100) : 160,ct);
             target.Guard(ct);
@@ -435,18 +484,53 @@ internal sealed partial class Agent
                 {
                     bool popup = target!=initial && popups.Root==initial && popups.Recipient==recipient;
                     if (target!=initial && !popup) throw Unverified();
-                    check=await Task.Run(()=>check.GroundImage(recipient,name,sample,baseline,view,popup,probes,ct),ct);
+                    // The focus review contains the last confirmed empty body.
+                    // Reuse its geometry only on the same, unchanged surface.
+                    var body=!popup && check.State=="draft" && baseline.Bounds==view.Bounds &&
+                        VisualProbeProgram.Valid(composer?.BodyBox) ? composer!.BodyBox : null;
+                    if (!popup && check.State=="draft" && pasteEditor!=null && editor!=null &&
+                        pasteEditor.Rect==editor.Rect && baseline.Bounds==view.Bounds && MessageEvidence.NamedComposer(editor))
+                    {
+                        var b=view.Bounds;
+                        var r=editor.Rect;
+                        int[] field=[(r.Left-b.Left)*1000/b.Width,(r.Top-b.Top)*1000/b.Height,
+                            (r.Right-b.Left)*1000/b.Width,(r.Bottom-b.Top)*1000/b.Height];
+                        if (VisualProbeProgram.Valid(field)) body=field;
+                    }
+                    check=await Task.Run(()=>
+                    {
+                        var result=check.GroundImage(recipient,name,sample,baseline,view,popup,probes,ct);
+                        if (body==null || result.Matches(recipient,name)) return result;
+                        if (VisualProbeProgram.Valid(check.Preview) && (check.Preview![0]>=body[2] ||
+                            check.Preview[2]<=body[0] || check.Preview[1]>=body[3] || check.Preview[3]<=body[1])) return result;
+                        return (check with {DraftBox=body}).GroundImage(recipient,name,sample,baseline,view,false,probes,ct);
+                    },ct);
                     target.Guard(ct);
                 }
+#if DEVTOOLS
+                MotionTrace?.Invoke($"attachment single={check.Single} recipient={check.To(recipient)} matched={check.Matches(recipient,name)} box={string.Join(',',check.Preview??[])} area={string.Join(',',check.DraftBox??[])} measured={string.Join(',',probes.Measured??[])}");
+#endif
                 if (check.State=="outgoing" && target==initial && check.Matches(recipient,name) &&
                     (Signature(baseline)!=Signature(view) || MessageEvidence.Changes(baseline.LocalFrame,view.LocalFrame) is {Length:>0}))
                 {
                     DeliveryVerified=true;
+                    AttachmentStage=null;
+                    probes.Verified();
                     Progress="";
                     return UiLang.Pick($"已核实向「{recipient}」发出的文件 {name}。",$"Verified outgoing file {name} in {recipient}.");
                 }
                 if (submitted) continue;
+                if (!verifiedPreview && check.State=="draft" && check.Matches(recipient,name))
+                {
+                    verifiedPreview=true;
+                    Milestone();
+                    status(UiLang.Pick("已核实附件，正在定位发送方式…","Attachment verified. Locating Send…"));
+                }
                 var send=await check.ResolveSubmit(view,recipient,name,submitted,missed,ct);
+                if (target==initial && pasteFocus!=null && baseline.Bounds==view.Bounds &&
+                    (pasteEditor!=null || view.LocalFrame!=null) && (send==null || missed is "point" or "click") &&
+                    check.Shortcut(view,recipient,name,submitted,missed) is { } key)
+                    send=key;
                 if (send==null)
                 {
                     var cause=check.MissingEvidence(recipient,name,photo);
@@ -463,7 +547,7 @@ internal sealed partial class Agent
                     };
                     continue;
                 }
-                obstacle=DeliveryObstacle.SubmitButton;
+                AttachmentStage=obstacle=DeliveryObstacle.SubmitButton;
                 Switching=true;
                 try
                 {
@@ -471,7 +555,9 @@ internal sealed partial class Agent
                     popups.BeforeClick(target);
                     if (!await TryClick(view,send,check)) continue;
                     submitted=true;
-                    obstacle=DeliveryObstacle.Receipt;
+                    AttachmentStage=obstacle=DeliveryObstacle.Receipt;
+                    Milestone();
+                    status(UiLang.Pick("已提交一次，正在核实结果…","Submitted once. Checking the result…"));
                     remaining=5;
                     feedback="已派发一次发送，只核对新增的己方消息。";
                     await Follow();
@@ -535,13 +621,20 @@ internal sealed partial class Agent
                 Relocate();
                 continue;
             }
-            obstacle=DeliveryObstacle.Focus;
+            AttachmentStage=obstacle=DeliveryObstacle.Focus;
             await Task.Delay(95,ct);
             System.Windows.Automation.AutomationElement focus;
             try
             {
                 focus=await Read(()=>Desktop.CheckKeyboard(target,editor,ct),ct);
-                if (!local) await ConfirmComposer(target,null,request,view,at,true,ct);
+                // A focused, named native editor plus a selected recipient
+                // and unchanged visual empty-state already ground this paste.
+                // Don't ask a model to spot a blinking caret a second time.
+                bool current=photo && selected!=null && editor is {Focused:true} &&
+                    MessageEvidence.NamedComposer(editor) && view.LocalFrame is { } frame &&
+                    view.Bounds==Bounds(target.Handle) &&
+                    frame.Identical(await FrameWatch.ReadLocal(target,view.Bounds,ct));
+                if (!local && !current) (view,composer)=await ConfirmComposer(target,null,request,view,at,true,ct);
             }
             catch (Exception e) when (e is ComposerFocusException or FocusPendingException or
                 System.Windows.Automation.ElementNotAvailableException or JsonException)
@@ -576,7 +669,9 @@ internal sealed partial class Agent
                     clip.Check();
                     target.Guard(ct);
                     baseline=view;
-                    obstacle=DeliveryObstacle.Preview;
+                    pasteFocus=focus;
+                    pasteEditor=editor;
+                    AttachmentStage=obstacle=DeliveryObstacle.Preview;
                     remaining=7;
                     feedback=null;
                     refreshes=0;
@@ -588,12 +683,21 @@ internal sealed partial class Agent
                     followUntil=Environment.TickCount64+2500;
                     Count++;
                     Dispatched.Add(Progress);
+                    Milestone();
+                    status(UiLang.Pick("正在核实新附件和收件人…","Checking the new attachment and recipient…"));
                     await Task.Delay(250,CancellationToken.None);
                 }
                 await Follow();
                 Progress="";
             }
             finally { Switching=false; }
+        }
+        catch (OperationCanceledException) when (deadline.IsCancellationRequested && !parent.IsCancellationRequested)
+        {
+            // Only the delivery phase timed out. Its caller can still finish
+            // a paired operation. An explicit user stop always wins.
+            parent.ThrowIfCancellationRequested();
+            throw Unverified();
         }
         catch (ForegroundChangedException) when (!ct.IsCancellationRequested && baseline!=null && !submitted &&
             target==followFrom && followUntil>Environment.TickCount64 &&

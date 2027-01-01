@@ -89,7 +89,7 @@ public partial class MainWindow
 
     bool LocalMemory(string goal)
     {
-        if (goal.Trim().TrimEnd('.', '。').ToLowerInvariant() is "manage memory" or "my memory" or "edit memory" or "show memory" or "clear memory" or "delete memory" or "管理记忆" or "记忆管理" or "查看记忆" or "我的记忆" or "编辑记忆" or "清空记忆" or "删除记忆")
+        if (goal.Trim().TrimEnd('.', '。').ToLowerInvariant() is "manage memory" or "my memory" or "edit memory" or "show memory" or "clear memory" or "delete memory" or "管理记忆" or "记忆管理" or "查看记忆" or "我的记忆" or "编辑记忆" or "清空记忆" or "删除记忆" or "技能库" or "管理技能" or "manage skills" or "skills")
         {
             Goal.Clear();
             EditMemory(this, new RoutedEventArgs());

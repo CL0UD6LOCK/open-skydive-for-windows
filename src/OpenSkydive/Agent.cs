@@ -44,11 +44,25 @@ internal sealed partial class Agent(IPlanner planner, Action<string> status, boo
     internal long CaptureMs { get; private set; }
     internal long ModelMs { get; private set; }
     (nint Handle, int Pid, string Name)? boundApplication;
+    ControlRoutine? routine;
+    internal int ReusedSkills {get;private set;}
+    internal bool ResultObserved {get;private set;}
 
     async Task<Plan> PlanNext(string goal, Target target, Snapshot view, List<string> history, CancellationToken ct,
         bool visualRecovery = false, DirectMessage? locateComposer = null)
     {
         var start = Environment.TickCount64;
+        if (routine!=null)
+        {
+            ct.ThrowIfCancellationRequested();
+            if(!visualRecovery && locateComposer==null && Document==null && !CloseWindow &&
+                routine.Next(goal,target,view) is {} proposal)
+            {
+                status(UiLang.Pick("正在本机执行技能","Running a local skill"));
+                return proposal;
+            }
+            routine=null;
+        }
         ModelCalls++;
         var app = boundApplication is { } known && known.Handle == target.Handle && known.Pid == target.Pid
             ? known.Name : target.AppLabel;
@@ -109,6 +123,23 @@ internal sealed partial class Agent(IPlanner planner, Action<string> status, boo
                     return planner.Next(goal, target, page, history, ct);
                 }, ct);
             else plan = await planner.Next(goal, target, context, history, ct);
+#if DEVTOOLS
+            if(planner is DeepSeek {Skills:not null})
+                MotionTrace?.Invoke($"skill={plan.SkillId} ops={plan.Routine?.Length} args={plan.Args?.Length} ids={plan.TargetIds?.Length} eligible={ControlRoutine.Eligible(goal,context)}");
+#endif
+            if(plan.Actions is not {Length:>0} && (plan.Routine!=null || plan.SkillId!=null) &&
+                planner is DeepSeek {Skills:{ } library} && library.Current.Enabled && !visualRecovery &&
+                locateComposer==null && !CloseWindow && !ct.IsCancellationRequested)
+            {
+                routine=ControlRoutine.Compile(library,goal,target,context,plan);
+                if(routine?.Next(goal,target,context) is {} first)
+                {
+                    if(routine.Reused) ReusedSkills++;
+                    return first;
+                }
+                routine=null;
+                throw new ObserveAgain(Obstacle.InvalidAction,"技能与当前窗口或任务不匹配，请按最新控件编号返回单步 actions。");
+            }
             if (plan.InspectPage != null)
                 throw new ObserveAgain(Obstacle.InvalidAction, "本轮没有其他控件页，请重新观察当前界面。");
 #if DEVTOOLS
@@ -829,6 +860,8 @@ internal sealed partial class Agent(IPlanner planner, Action<string> status, boo
     public async Task Run(Target target, string goal, CancellationToken ct, Browser? browser = null, AppOption? opened = null,
         TabCloseRequest? tabClose = null, TaskStage[]? stages = null)
     {
+        routine=null;
+        ResultObserved=false;
         HashSet<nint> expansionAttempts = [];
         nint deferredImage = 0;
         int imageTimeouts = 0;
@@ -1737,6 +1770,7 @@ internal sealed partial class Agent(IPlanner planner, Action<string> status, boo
                         if (webWork != null && browser != null && WebWork.IsSubmission(action, view))
                             webWork.BeforeSubmit = await Read(() => browser.VisibleLabels(target, view, ct), ct);
                         var button = await Dispatch(target, goal, browser, view, action, history, pointer, attempts, ct);
+                        routine?.Sent(action);
                         execution.Dispatched(target,view,plan,action,verifyAfterInput);
                         skippedSelections = 0;
                         if (plan.Preparing!=null)
@@ -2028,6 +2062,8 @@ internal sealed partial class Agent(IPlanner planner, Action<string> status, boo
                     if (browser != null && media) Outcome = view.Page?.Playing == true ? UiLang.Pick("检测到播放进度正在前进。", "Playback is advancing.") : UiLang.Pick("已操作网页，未能确认播放进度。", "Page interaction complete. Playback unverified.");
                     if (result != null && !DidWrite) throw new InvalidOperationException($"计算结果 {result} 尚未写入。");
                     if (newBody != null && DidWrite) Outcome = (CalculationReport == null ? "" : CalculationReport + "\n") + UiLang.Pick("已写入新文档并核对正文。", "Verified the text in the new document.");
+                    ResultObserved=plan.Actions is [] && !string.IsNullOrWhiteSpace(plan.Evidence) && Count>0 ||
+                        newBody!=null && DidWrite || view.Page?.Playing==true && media;
                     return;
                 }
                 // A window handoff already waited for stable bounds and focus.

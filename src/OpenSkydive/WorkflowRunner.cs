@@ -87,7 +87,7 @@ internal sealed partial class DeepSeek
     // Previous chat can contain the whole workflow. Keep model settings and
     // preferences but don't expose other phases as instructions to this one.
     internal DeepSeek ForPhase() => new(key, notify: notify, transport: transport)
-        { Api = Api, Preferences = Preferences, thinkingSupport = this.thinkingSupport };
+        { Api = Api, Preferences = Preferences, Skills = Skills, thinkingSupport = this.thinkingSupport };
 }
 
 internal sealed partial class Agent
@@ -151,7 +151,7 @@ internal sealed partial class Agent
             Closures = Closures, RenewTimeout = RenewTimeout, VisualFirst = phase.Visual,
             TurnBased = phase.TurnBased, TrackMotion = phase.TrackMotion, Drawing = phase.Drawing,
             NewDocument = image!=null || phase.NewDocument && !phase.ProducesDrawing,
-            Controls = Controls, ActiveTarget = target, SharedPointer = pointer,
+            Controls = Controls, ActiveTarget = target, SharedPointer = pointer, DeliveryBudget=DeliveryBudget,
             Image = image, DrawingResult = drawing, ResultCheck=drawing,
 #if DEVTOOLS
             MotionTrace=MotionTrace,
@@ -200,6 +200,8 @@ internal sealed partial class Agent
         if (resume != null && (resume.Goal != goal || first != resume.Foreground || !resume.Phases.SequenceEqual(workflow)))
             throw new InvalidOperationException(UiLang.Pick("暂停的任务已改变。", "The paused task changed."));
         var phases = WorkPhase.Bind(goal, workflow);
+        var library=(planner as DeepSeek)?.Skills;
+        bool observed=resume==null;
         var pinned = resume?.CompletedTargets.ToList() ?? [];
         var sessions = resume?.Sessions ?? [];
         var state = resume?.State ?? WorkflowState;
@@ -313,6 +315,7 @@ internal sealed partial class Agent
                         {
                             var image=ClipboardImage(pointer,captured!);
                             done.Add(await OperatePhase(target!,part,pointer,ct,image:image));
+                            observed &= LastWorker?.ResultObserved==true;
                             pinned[index]=LastWorker?.ContextTarget ?? ActiveTarget!;
                         }
                         break;
@@ -339,6 +342,7 @@ internal sealed partial class Agent
                         using var copy = output!=null ? null : await Task.Run(() =>
                             ImageCopy.Write(state.Images[part.From],ImageOrigin.Drawing,false,ct,null),ct);
                         done.Add(await OperatePhase(target!,part,pointer,ct,output ?? copy!.Attachment!));
+                        observed &= DeliveryVerified;
                         pinned[index]=LastWorker?.ContextTarget ?? ActiveTarget!;
                         if (!phases.Skip(index+1).Any(p=>p.From==part.From)) state.Images.Remove(part.From);
                         break;
@@ -347,6 +351,7 @@ internal sealed partial class Agent
                         var drawing = part.ProducesDrawing && phases.Any(p=>p.From==index+1)
                             ? new DrawingOutput(target!) : null;
                         var summary = await OperatePhase(target!, part, pointer, ct, drawing:drawing);
+                        observed &= drawing!=null || LastWorker is {DeliveryVerified:true} or {ResultObserved:true};
                         if (drawing!=null)
                         {
                             var result = drawing.Result ?? throw new InvalidOperationException(UiLang.Pick(
@@ -362,6 +367,9 @@ internal sealed partial class Agent
                 PhaseChanged?.Invoke(index+1);
             }
             Outcome = string.Join("\n", done);
+            if(observed && !ct.IsCancellationRequested && sessions.Count==0 &&
+                (!phases.Any(p=>p.Op=="deliver") || DeliveryVerified))
+                library?.Result(SkillCode.Flow(phases),true);
         }
         catch (Exception) when (ct.IsCancellationRequested)
         {

@@ -34,9 +34,9 @@ internal static partial class Acceptance
             var ct=stop.Token;
             var art=ThinOutline();
             var source=Sample.From(art);
-            Snapshot Screen(int size)
+            Snapshot Screen(int size,int hidden=0)
             {
-                var image=MockChatImage(toolbar:true,draft:"",thumbnail:size==0?null:art,size:size);
+                var image=MockChatImage(toolbar:true,draft:"",thumbnail:size==0?null:art,size:size,hiddenRows:hidden);
                 using var stream=new MemoryStream(Convert.FromBase64String(image));
                 var bmp=BitmapDecoder.Create(stream,BitmapCreateOptions.None,BitmapCacheOption.OnLoad).Frames[0];
                 return new Snapshot(new(0,0,800,500),[],image) {LocalFrame=Sample.From(bmp)};
@@ -76,6 +76,15 @@ internal static partial class Acceptance
             if (Match(noBox with {DraftBox=[600,100,800,500]},before,now).Matches(recipient,name))
                 throw new Exception("Matched outside draft");
             File.AppendAllText(log,"delta=True confined=True\n");
+            var scrolled=Screen(140,55);
+            var partial=draft with {Preview=[48,728,224,883],DraftBox=[30,732,675,898]};
+            if (!Match(partial,before,scrolled).Matches(recipient,name) ||
+                Match(partial,scrolled,scrolled).Matches(recipient,name) ||
+                Match(partial with {State="outgoing"},before,scrolled).Matches(recipient,name) ||
+                Match(partial with {Single=false},before,scrolled).Matches(recipient,name) ||
+                Match(partial,before,Screen(140,99)).Matches(recipient,name))
+                throw new Exception("Clipped tile check failed");
+            File.AppendAllText(log,"clipped draft recovered, stale/mixed/strip/partial receipt rejected\n");
             var broad=Match(draft with {DraftBox=[0,620,1000,1000],Preview=null,
                 Label="发送(S)",X=902,Y=825},before,now);
             if (Proposal(broad,now) is not { X:>=820 and <=990,Y:>=850 and <=980 } ||

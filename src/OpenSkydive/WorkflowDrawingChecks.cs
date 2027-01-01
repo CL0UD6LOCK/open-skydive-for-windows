@@ -13,13 +13,15 @@ internal static partial class Acceptance
 {
     // Real model, isolated Paint, actual foreground input and clipboard.
     // Both endpoints are local fixtures. Never touch a recorder or chat client.
-    static async Task WorkflowDrawingCheck(string log,CancellationToken ct)
+    static async Task WorkflowDrawingCheck(string log,CancellationToken ct,bool implicitTools=false)
     {
-        const string goal="打开OBS录屏，在画图里面画一只粉色的肥猪，然后把画好的图片发给微信里的文件传输助手，最后关闭录屏";
+        string goal=implicitTools?ImplicitFlow:"打开OBS录屏，在画图里面画一只粉色的肥猪，然后把画好的图片发给微信里的文件传输助手，最后关闭录屏";
         const string recipient="文件传输助手";
         var watch=Stopwatch.StartNew();
         void Log(string s)=>File.AppendAllText(log,$"{watch.ElapsedMilliseconds}ms {s}\n");
-        var model=Live();
+        var api=File.Exists(ApiSettings.FilePath)?ApiSettings.Load(ApiSettings.FilePath):ApiSettings.Detect();
+        string libraryPath=Path.GetFullPath("skills-"+Guid.NewGuid()+".dat");
+        var model=implicitTools?new DeepSeek(api.Key){Api=api,Skills=new(libraryPath)}:Live();
         var options=await Task.Run(()=>AppCatalog.Discover(goal,ct),ct);
         var route=await model.Decide(goal,ct,options);
         var plan=WorkPhase.Bind(goal,route.Workflow);
@@ -86,9 +88,10 @@ internal static partial class Acceptance
             {
                 // Use the production resolver, never the test launcher or
                 // an already-open document. Refuse input on redirection.
-                if (Process.GetProcessesByName("mspaint").Length!=0 ||
-                    (await AppCatalog.ResolveOption(phase.Text,[],phase.TargetDecision,token,includePackages:true))?.Name
-                        is not ("Paint" or "画图"))
+                var resolved=phase.Inferred ?
+                    await AppCatalog.RegisteredOption(InferredTool.Names(phase.TargetDecision,phase.Text),token,desktopOnly:false) :
+                    await AppCatalog.ResolveOption(phase.Text,[],phase.TargetDecision,token,includePackages:true);
+                if (Process.GetProcessesByName("mspaint").Length!=0 || resolved?.Name is not ("Paint" or "画图"))
                     throw new Exception("Expected a cold start of the installed drawing tool.");
                 editor=await main.ResolvePhase(phase,new WorkflowState(),options,model,token);
                 if (editor.Process!="mspaint" || editor.Title is not ("Untitled - Paint" or "无标题 - 画图"))
@@ -127,6 +130,8 @@ internal static partial class Acceptance
             Log($"count={agent.Count} calls={agent.ModelCalls} outcome={agent.Outcome}");
             if (!agent.DeliveryVerified || events is not ["start","edit","image","paste","submit","stop"] ||
                 path==null || File.Exists(path)) throw new Exception("Failed handoff or temp file cleanup");
+            if(implicitTools && new SkillLibrary(libraryPath).Candidates("workflow").Length!=1)
+                throw new Exception("Verified workflow not retained");
         }
         finally
         {

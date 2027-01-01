@@ -22,9 +22,22 @@ The executor reads Windows UI Automation directly. During the [Windows-MCP sourc
 * [Compact observations](https://github.com/CursorTouch/Windows-MCP/blob/ac46422f5803fe13d9f20a05f17b20b6f80f4c86/src/windows_mcp/tree/views.py#L39-L124). A scan retains up to 512 actionable controls and reports overflow in `omitted`. The planner gets up to 128 per page, with focus, label overlap, selected controls and uncommon roles informing the first page. IDs and positions remain stable within the snapshot. `{"inspectPage":2,"actions":[],"finish":false}` asks for another page from the same observation. Each additional page costs a model request, with no input or fresh capture. Repeated pages, mixed navigation and input, and IDs from outside the current page trigger replanning.
 * [Local condition waits](https://github.com/CursorTouch/Windows-MCP/blob/ac46422f5803fe13d9f20a05f17b20b6f80f4c86/src/windows_mcp/tools/input.py#L560-L637). A single `{"op":"wait","waitFor":{"role":"Edit","focused":true}}` polls locally for an editable field with keyboard focus. An optional `name` matches a case-insensitive label fragment. Conditions must match one control. A timeout or surface change returns control to the planner for a fresh observation. Waiting never confirms the requested operation.
 
+## Learning across tasks
+
+The planner can generate a small JSON program in its normal response. The interpreter has no shell, file access or arbitrary code execution. It yields one proposal at a time to the existing input checks. An unfamiliar task can still use the ordinary observation loop.
+
+* **Control transitions.** For example, `{"routine":["selected","on"],"targetIds":[6,2],"actions":[],"finish":false}` selects a row, then checks an option. The two IDs belong to the first observation only. Each step resolves a unique current label, checks the starting state, dispatches once and verifies the resulting state on a fresh observation. A lost target, duplicate label or unexpected state returns control to the planner. The interpreter can also expand a tree, focus a field or uncheck an option. It stores only the operation sequence after every transition has been observed.
+* **Visual signals.** Repeated visual rules can reuse trigger types, colors, memory modes and timing. The model supplies new regions, click points, counts, and a budget. The regular pointer compiler validates the resulting program. Promotion requires actual responses, a subsequent change of scene and a result assessment.
+* **Workflow structure.** A successful run can teach the planner how phases depended on each other. Only the abstract structure is offered as an example. Each new goal must supply its own phase spans, destinations, recipient and authorization. Partial workflows and cleanup after failure do not qualify.
+* **Image verification.** A successful comparison can get first try on the next attachment after outgoing evidence is observed. The method never skips checking the current image or recipient.
+
+The model can supply a `skillId` with new bindings, change individual instructions using `use` for the retained parts, or generate new code. Up to three candidates per kind are offered, ranked by observed outcomes. Two consecutive recorded misses suppress a suggestion. A successful modified program gets a separate entry. This is local template learning. It does not train the model or store a recording of the desktop.
+
+Type **manage skills** to inspect counts, remove entries or turn off learning and retrieval. Both memory and skills must be enabled. Up to 64 entries are stored in `%LOCALAPPDATA%\OpenSkydive\skills-v1.dat`, encrypted for the current Windows user. The skill file excludes user text, labels, process names, contacts, paths, screenshots and coordinates. Relevant templates may be included in model requests.
+
 ## Local visual probes
 
-When an application shows an unnamed image, the planner can propose a short, read-only program such as `"probes":["detail","delta"]`. The executor accepts up to three distinct operations, appends missing fallbacks, and tries the last successful method first within this delivery. It discards the preference at the end of the operation. No weights, screenshots, contacts or coordinates are stored for future runs.
+When an application shows an unnamed image, the planner can propose a short, read-only program such as `"probes":["detail","delta"]`. The executor accepts up to three distinct operations, appends missing fallbacks, and tries the last successful method first within this delivery. After a verified outgoing attachment it can remember which comparison worked.
 
 | Operation | Observation |
 | --- | --- |
@@ -34,13 +47,21 @@ When an application shows an unnamed image, the planner can propose a short, rea
 
 A match returns a region. Only the normal executor can perform input. It checks the recipient, single attachment, current draft and destination. The model gets a specific observation request if a check fails. After dispatch, only receipt verification is allowed. The first consumer of this mechanism is image delivery. The instruction list cannot run shell commands, paste again, click, or replace those checks.
 
+Scrollable editors may show only the top or bottom of a thumbnail. The executor can match a newly changed tile inside the reviewed draft against the corresponding edge of the source. This requires at least half the image, a stronger visual match and an independently identified single draft. A receipt still needs the complete image or explicit file evidence.
+
+The executor prefers a Send button. If none is available or a click failed **before dispatch**, it can use Enter or Ctrl+Enter with a known shortcut and the original keyboard focus. The attachment stage has its own deadline so that a stalled review can still leave time to stop a paired session. User cancellation takes precedence over cleanup.
+
 ## Verify locally
 
 Build with `dotnet build src/OpenSkydive/OpenSkydive.csproj -c Release -p:DevTools=true -o artifacts/dev`. Run the development executable from an empty working directory, one check at a time, with an idle desktop.
 
+* `--skills-test` checks binding, reload, invalidation, redaction and corruption handling. `--skills-live` also asks the configured planner to decompose multi-app tasks without dispatching input.
+* `--skill-window-test` and `--skill-window-live` operate three temporary WPF windows with different labels, reversed layouts and a different number of controls. The first uses a fixture transport, the second uses the configured model. Both reload a separate skill file between tasks. Repeated operations compile into a loop over the current arguments, with no stored click count.
+* `--skill-workflow-live` uses the configured planner, a cold Paint window, a local recording switch and a local receiver. It verifies handoff and retention without contacting a messaging service.
 * `--probe-test` checks thin lines, stale frames, conflicting targets, duplicate prevention and painted button recognition using generated pixels and local OCR.
 * `--probe-live` sends the generated test window image to the configured planner and validates the returned proposal without clicking.
-* `--workflow-test` includes a local WPF receiver which consumes a real file-drop paste, displays an unnamed thumbnail and counts submit clicks. It never contacts a messaging service.
+* `--workflow-test` covers a local WPF receiver, file-drop paste, one-shot clicks and keyboard submission, focus loss, delayed receipts and paired cleanup after a stalled review.
+* `--draft-live` uses the configured model on a local receiver with a clipped thumbnail. It resumes a workflow with a generated image and a running local sampler, verifies the outgoing image and stops the sampler. Neither check contacts a messaging service.
 * `--observation-test` uses temporary Edge and Chrome profiles, a generated local page, a native WPF list and a fake model transport. It reports seven warm tree scans per browser, the median and the serialized size of identical controls. These timings exclude model inference, browser startup, target binding and input.
 * `--observation-live` additionally sends generated control rows to the saved provider (or the environment default), checking which IDs the model proposes. It dispatches no proposed actions.
 * `--execution-test` injects a stale ID, a premature finish and delayed result verification. It checks that two real inputs suffice and that an independent assessment cannot override the result check.

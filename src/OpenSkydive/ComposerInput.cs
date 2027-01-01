@@ -56,7 +56,7 @@ internal sealed partial class Agent
     static string? DraftText(ControlRef field) =>
         Desktop.ReadText(field)?.TrimEnd('\r', '\n', '\u200b');
 
-    async Task ConfirmComposer(Target target, Browser? browser, DirectMessage request, Snapshot view,
+    async Task<(Snapshot View,ComposerCheck Check)> ConfirmComposer(Target target, Browser? browser, DirectMessage request, Snapshot view,
         Pt at, bool mustBeEmpty, CancellationToken ct)
     {
         if (!autoVision || planner is not IComposerReview review)
@@ -67,7 +67,7 @@ internal sealed partial class Agent
         var start = Environment.TickCount64;
         ModelCalls++;
         ComposerCheck check;
-        try { check = await review.ReviewComposer(fresh, at, ct); }
+        try { check = await review.ReviewComposer(fresh, at, ct).WaitAsync(ct); }
         finally { ModelMs += Environment.TickCount64 - start; }
         var point = new Pt((at.X-fresh.Bounds.Left)*1000/fresh.Bounds.Width,(at.Y-fresh.Bounds.Top)*1000/fresh.Bounds.Height);
         if (request.To.Equals(check.Recipient?.Trim(), StringComparison.OrdinalIgnoreCase) &&
@@ -81,7 +81,7 @@ internal sealed partial class Agent
                 target.Guard(ct);
                 if (Bounds(target.Handle)!=fresh.Bounds) break;
                 var now=await FrameWatch.ReadLocal(target, fresh.Bounds, ct);
-                if (check.StillCurrent(fresh.LocalFrame,now,point)) return;
+                if (check.StillCurrent(fresh.LocalFrame,now,point)) return (fresh,check);
                 if (fresh.LocalFrame.Differs(now,null)) break;
             }
         }

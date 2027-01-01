@@ -51,12 +51,15 @@ internal static partial class Acceptance
             var log = mode[2..]+".txt";
             try
             {
-                using var timeout = new CancellationTokenSource(mode=="--workflow-drawing-live" ? 190000 : 95000);
+                using var timeout = new CancellationTokenSource(mode is "--workflow-drawing-live" or "--skill-workflow-live" ? 190000 : 95000);
                 var ct = timeout.Token;
-                if (mode is "--execution-test" or "--execution-live")
+                if(mode=="--draft-live") await ClippedDelivery(log,ct);
+                else if(mode is "--skill-window-test" or "--skill-window-live")
+                    await SkillWindows(log,mode=="--skill-window-live",ct);
+                else if (mode is "--execution-test" or "--execution-live")
                     await CheckExecution(log,mode=="--execution-live",ct);
-                else if (mode=="--workflow-drawing-live")
-                    await WorkflowDrawingCheck(log,ct);
+                else if (mode is "--workflow-drawing-live" or "--skill-workflow-live")
+                    await WorkflowDrawingCheck(log,ct,mode=="--skill-workflow-live");
                 else if (mode is "--workflow-document-test" or "--workflow-document-cold")
                     await WorkflowDocumentCheck(log,ct,mode=="--workflow-document-cold");
                 else if (mode is "--workflow-pointer-test" or "--workflow-handoff-test")
@@ -144,6 +147,12 @@ internal static partial class Acceptance
                     AttachmentChecks();
                     await AttachmentWindowCheck(ct,image:true);
                     File.AppendAllText(log,"unnamed image preview, one paste, one local submission and receipt passed\n");
+                    await AttachmentWindowCheck(ct,image:true,shortcut:"enter");
+                    await AttachmentWindowCheck(ct,shortcut:"ctrl+enter");
+                    await AttachmentWindowCheck(ct,shortcut:"enter",loseFocus:true);
+                    await AttachmentWindowCheck(ct,stall:true);
+                    await ClippedDelivery(log,ct,stall:true);
+                    File.AppendAllText(log,"image Enter, file Ctrl+Enter, lost focus, isolated delivery timeout passed\n");
                     CheckCaptureDocument();
                     await WorkflowOutputChecks(ct);
                     File.AppendAllText(log,"output identity and recipient checks passed\n");

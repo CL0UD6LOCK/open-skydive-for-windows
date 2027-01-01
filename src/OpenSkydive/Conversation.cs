@@ -134,7 +134,7 @@ public partial class MainWindow
     {
         var request = phase.TargetDecision;
         if (request.App == "desktop" && phase.Op == "operate") return ShellDesktop.Resolve(null);
-        if (request.Inferred) return await ResolveInferred(request, phase.Text, ct);
+        if (request.Inferred) return await ResolveInferred(request, phase.Text, ct, phase is {Op:"deliver", ServiceInbox:true, From:>0});
         if (request.App is "current" or "last")
         {
             var pinned=flowState.Origins[(request.App, phase.Browser)];

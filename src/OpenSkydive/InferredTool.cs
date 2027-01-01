@@ -15,13 +15,13 @@ internal static class InferredTool
             @"^(?:current|last|desktop|openskydive(?:\.win)?)$|unins|install|setup|update|terminal|console|script|shell|password|credential|卸载|安装程序|终端|命令提示符|密码管理",
             RegexOptions.IgnoreCase | RegexOptions.CultureInvariant);
 
-    internal static string[] Names(Decision route, string goal)
+    internal static string[] Names(Decision route, string goal, bool boundInbox=false)
     {
         if (!route.Inferred || route.Mode != "operate" || route.Candidate != 0 || route.CloseWindow ||
             route.FindFile != null || route.OpenLocal || route.EditImage || route.OpenOnly ||
             route.Workflow is { Length: > 0 } || route.Stages is { Length: > 0 } ||
             !string.IsNullOrWhiteSpace(route.Mention) || string.IsNullOrWhiteSpace(goal) ||
-            Agent.SensitiveTurnGoal(goal) || DirectMessage.Parse(goal) != null) return [];
+            !boundInbox && (Agent.SensitiveTurnGoal(goal) || DirectMessage.Parse(goal) != null)) return [];
         var requested = new[] { route.App }.Concat((route.Aliases ?? []).Take(3)).ToArray();
         if (!requested.All(Valid)) return [];
         return AppCatalog.LocalNames(requested);
@@ -30,9 +30,9 @@ internal static class InferredTool
 
 public partial class MainWindow
 {
-    internal async Task<Target> ResolveInferred(Decision route, string goal, CancellationToken ct)
+    internal async Task<Target> ResolveInferred(Decision route, string goal, CancellationToken ct, bool boundInbox=false)
     {
-        var names = InferredTool.Names(route, goal);
+        var names = InferredTool.Names(route, goal, boundInbox);
         if (names.Length == 0) throw new InvalidOperationException(UiLang.Pick(
             "无法安全确定所需工具。", "Could not safely identify a tool for this task."));
         var windows = Native.Windows();

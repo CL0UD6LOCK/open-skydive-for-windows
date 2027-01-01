@@ -106,7 +106,7 @@ internal static partial class Acceptance
     }
 
     static string MockChatImage(bool toolbar = false, bool popup = false, bool category = false,
-        string? draft = null, string? sent = null, BitmapSource? thumbnail = null, int size = 84)
+        string? draft = null, string? sent = null, BitmapSource? thumbnail = null, int size = 84, int hiddenRows=0)
     {
         var visual = new DrawingVisual();
         using (var dc = visual.RenderOpen())
@@ -145,7 +145,11 @@ internal static partial class Acceptance
                 if (draft != null || sent != null)
                 {
                     if (thumbnail != null)
-                        dc.DrawImage(thumbnail, new Rect(40,380,size,Math.Round(size*thumbnail.PixelHeight/(double)thumbnail.PixelWidth)));
+                    {
+                        if (hiddenRows>0) dc.PushClip(new RectangleGeometry(new Rect(40,380,size,120)));
+                        dc.DrawImage(thumbnail, new Rect(40,380-hiddenRows,size,Math.Round(size*thumbnail.PixelHeight/(double)thumbnail.PixelWidth)));
+                        if (hiddenRows>0) dc.Pop();
+                    }
                     dc.DrawRoundedRectangle(Brushes.LightGray, null, new Rect(658, 426, 131, 64), 6, 6);
                     TextAt("发送(S)", 688, 445, 20);
                     if (draft != null) TextAt(draft, 32, 378, 20);

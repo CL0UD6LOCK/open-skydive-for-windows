@@ -68,6 +68,23 @@ internal static class AttachmentPreview
     internal static bool Matches(Sample source,Sample view,int[]? box)
         => Matches(source,view,box,out _);
     internal static bool Matches(Sample source,Sample view,int[]? box,out double best)
+        => Compare(source,view,box,.79,out best);
+
+    // A scrollable editor may expose only the top or bottom of a tile.
+    // Use the original aspect ratio to infer the hidden part. Never search
+    // arbitrary subimages or accept a narrow strip of a larger attachment.
+    internal static bool MatchesEdge(Sample source,Sample view,int[] box,bool bottom)
+    {
+        double w=(box[2]-box[0])*view.Width/1000d, h=(box[3]-box[1])*view.Height/1000d;
+        double visible=h*source.Width/(w*source.Height);
+        if (w<32 || h<24 || visible is <.5 or >=.98) return false;
+        int rows=(int)Math.Round(source.Height*visible);
+        int bytes=source.Width*3*rows;
+        var part=new Sample(source.Width,rows,source.Pixels.AsSpan(bottom?source.Pixels.Length-bytes:0,bytes).ToArray());
+        return Compare(part,view,box,.88,out _);
+    }
+
+    static bool Compare(Sample source,Sample view,int[]? box,double minimum,out double best)
     {
         best = 0;
         if (box is not [int l,int t,int r,int b] || l<0 || t<0 || r>1000 || b>1000 || r<=l || b<=t ||
@@ -103,7 +120,7 @@ internal static class AttachmentPreview
             double correlation=0;
             for (int i=0;i<size;i++) correlation+=refCells[i]*cells[i];
             best=Math.Max(best,correlation);
-            if (correlation>=.79) return true;
+            if (correlation>=minimum) return true;
         }
         return false;
     }
