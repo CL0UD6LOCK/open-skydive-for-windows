@@ -40,45 +40,63 @@ internal static class WorkflowAttachment
         Regex.IsMatch(text,@"发给|发到|发送|传给|传到|分享|给.{1,64}发|\b(?:send|share)\b",RegexOptions.IgnoreCase) &&
         Regex.IsMatch(WithoutApp(text,mention),DrawingName,RegexOptions.IgnoreCase) && !LiteralMessage(text);
 
+    // Bind a complete destination span. Only that occurrence is consumed:
+    // the same words elsewhere may be part of a file description or a restriction.
+    static Group Destination(string text,string recipient,string? appMention)
+    {
+        var literal=Regex.Escape(recipient);
+        var quoted=$"(?:(?:“{literal}”)|(?:「{literal}」)|(?:\"{literal}\"))";
+        var name=@"[:：\s]*(?:"+quoted+"|"+literal+")";
+        // A single trailing character can belong to a name (e.g. 万里).
+        // Only paired quotes provide a reliable boundary for a short suffix.
+        var location=@"[:：\s]*(?:"+quoted+@"\s*(?:里面|里边|里|中|内)?|"+literal+@"(?:\s*(?:里面|里边))?)";
+        var app=string.IsNullOrWhiteSpace(appMention) ? "" :
+            "(?:"+Regex.Escape(appMention.Trim())+@"\s*(?:里面|里边|里|中|上|内)?的?\s*)?";
+        const string end=@"\s*[。.!！,，;；]*$";
+        return Regex.Match(text,
+            @"(?:发送|发|传送|传|分享)(?:给|到)\s*(?<dest>"+app+location+")"+end+
+            @"|(?:给|向)\s*(?<dest>"+app+name+@")\s*(?:发送|发|传送|传|分享)"+
+            @"|\b(?:send|share)\b.+?\b(?:to|with)\s+(?<dest>"+name+
+            (string.IsNullOrWhiteSpace(appMention) ? "" : @"(?:\s+(?:on|in|via|using)\s+"+Regex.Escape(appMention.Trim())+")?")+")"+end,
+            RegexOptions.IgnoreCase|RegexOptions.CultureInvariant,TimeSpan.FromMilliseconds(200)).Groups["dest"];
+    }
+
+    internal static bool Authorizes(string text, string recipient, string? appMention, bool document=false, bool adjacent=false, bool drawing=false) =>
+        Rejection(text,recipient,appMention,document,adjacent,drawing)==null;
+
     // The model names the destination, but only the user's own delivery
     // clause grants permission. Never use a name found merely on screen.
-    internal static bool Authorizes(string text, string recipient, string? appMention, bool document=false, bool adjacent=false, bool drawing=false)
+    internal static string? Rejection(string text,string? recipient,string? appMention,bool document,bool adjacent,bool drawing)
     {
-        if (string.IsNullOrWhiteSpace(recipient)) return false;
-        var clause=text.Replace(recipient,"",StringComparison.OrdinalIgnoreCase);
+        if (string.IsNullOrWhiteSpace(recipient) || recipient.Length>64 || recipient.Any(char.IsControl) ||
+            recipient!=recipient.Trim() || Regex.IsMatch(recipient,
+                @"[、，,;；！？?]|^(?:他|她|他们|对方|所有人|群里|大家|我|them|her|him|anyone|all|everyone)$", RegexOptions.IgnoreCase))
+            return "recipient";
+        if (Regex.IsMatch(text, @"别[发传把将给向]|先别|勿|不要|不用|禁止|不许|不发|取消|草稿|暂不|不必|不准|不可以|怎么|如何|群发|仅|[？?]|\b(?:not|never|don['’]t|avoid|draft|how|why|cancel|without)\b", RegexOptions.IgnoreCase))
+            return "delivery intent";
+        var dest=Destination(text,recipient,appMention);
+        if (!dest.Success) return "recipient";
+        var clause=text.Remove(dest.Index,dest.Length);
         if (document || drawing)
         {
             var payload=WithoutApp(clause,appMention);
             if (Regex.IsMatch(payload,@"视频|录像|录屏|音频|录音|消息|截图|截屏|照片|链接|其他|另一个|旧文件|\b(video|recording|audio|message|photo|screenshot|link|another|other)\b",RegexOptions.IgnoreCase))
-                return false;
+                return "attachment reference";
             bool namesDocument=Regex.IsMatch(payload,@"文档|word|docx|\bdocument\b",RegexOptions.IgnoreCase);
             bool namesDrawing=Regex.IsMatch(payload,DrawingName,RegexOptions.IgnoreCase);
             if (document && namesDrawing || drawing && (namesDocument || LiteralMessage(text) ||
                 Regex.IsMatch(payload,@"之前|以前|另一|上次|旧[的图画]|原[图件]|本地|桌面上|磁盘|下载|图库|相册|[\\/]|\b(old|previous|original|existing|different|downloaded|desktop|disk)\b",RegexOptions.IgnoreCase)))
-                return false;
+                return "attachment reference";
             // An implicit "send it" is only grounded directly after its
             // producer. Never substitute our output for another named item.
             if (!namesDocument && !namesDrawing &&
                 (!adjacent || !Regex.IsMatch(payload,@"^(?:[\s，,。.;；！!]|保存后?|存好后?|再|然后|打开|接着|并|将|把|它|这个|该|文件|附件|通过|用|在|里|的|给|发送|发|分享|传给|到|[“”「」""]|\b(?:save|open|then|and|share|send|it|the|file|attachment|to|with|via|in|on|using)\b)+$",RegexOptions.IgnoreCase)))
-                return false;
+                return "attachment reference";
         }
-        if (recipient.Length>64 || recipient.Any(char.IsControl) ||
-            recipient!=recipient.Trim() || !document && !drawing && !Regex.IsMatch(clause,
-                @"视频|录像|录屏|文件|附件|录制|录音|音频|图片|截图|照片|成果|成品|把它|将它|\b(?:it|file|attachment|video|recording|clip|audio|screenshot|image|photo|output)\b", RegexOptions.IgnoreCase) ||
-            Regex.IsMatch(recipient,
-                @"[、，,;；！？?]|^(?:他|她|他们|对方|所有人|群里|大家|我|them|her|him|anyone|all|everyone)$", RegexOptions.IgnoreCase) ||
-            Regex.IsMatch(text, @"别[发传把将给向]|先别|勿|不要|不用|禁止|不许|不发|取消|草稿|暂不|不必|不准|不可以|怎么|如何|群发|仅|[？?]|\b(?:not|never|don['’]t|avoid|draft|how|why|cancel|without)\b", RegexOptions.IgnoreCase))
-            return false;
-        var name = "[:：\\s]*[“「\"]?" + Regex.Escape(recipient) + "[”」\"]?";
-        var app = string.IsNullOrWhiteSpace(appMention) ? "" :
-            "(?:" + Regex.Escape(appMention.Trim()) + @"\s*(?:里|中|上|内)?的?\s*)?";
-        var end = @"\s*[。.!！,，;；]*$";
-        return Regex.IsMatch(text,
-            @"(?:发送|发|传送|传|分享)(?:给|到)\s*" + app + name + end +
-            @"|(?:给|向)\s*" + app + name + @"\s*(?:发送|发|传送|传|分享)" +
-            @"|\b(?:send|share)\b.+?\b(?:to|with)\s+" + name +
-            (string.IsNullOrWhiteSpace(appMention) ? "" : @"(?:\s+(?:on|in|via|using)\s+" + Regex.Escape(appMention.Trim()) + ")?") + end,
-            RegexOptions.IgnoreCase | RegexOptions.CultureInvariant, TimeSpan.FromMilliseconds(200));
+        if (!document && !drawing && !Regex.IsMatch(clause,
+                @"视频|录像|录屏|文件|附件|录制|录音|音频|图片|截图|照片|成果|成品|把它|将它|\b(?:it|file|attachment|video|recording|clip|audio|screenshot|image|photo|output)\b", RegexOptions.IgnoreCase))
+            return "attachment reference";
+        return null;
     }
 }
 

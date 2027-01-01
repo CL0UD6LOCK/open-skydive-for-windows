@@ -45,6 +45,11 @@ internal static partial class Acceptance
 
     internal static int WorkflowCheck(Application app, string mode)
     {
+        static DeepSeek ConfiguredPlanner()
+        {
+            var api=File.Exists(ApiSettings.FilePath)?ApiSettings.Load(ApiSettings.FilePath):ApiSettings.Detect();
+            return new DeepSeek(api.Key){Api=api};
+        }
         app.ShutdownMode = ShutdownMode.OnExplicitShutdown;
         app.Startup += async (_, _) =>
         {
@@ -54,6 +59,24 @@ internal static partial class Acceptance
                 using var timeout = new CancellationTokenSource(mode is "--workflow-drawing-live" or "--skill-workflow-live" ? 190000 : 95000);
                 var ct = timeout.Token;
                 if(mode=="--draft-live") await ClippedDelivery(log,ct);
+                else if(mode=="--binding-test") WorkflowImageBindingChecks.Run();
+                else if(mode=="--binding-live")
+                {
+                    // Planning and revalidation only. No application launch, input or delivery.
+                    var model=ConfiguredPlanner();
+                    foreach(var goal in new[]{WorkflowImageBindingChecks.LocationRequest,
+                        "开始计时台计时，在画图里画一棵树，然后把这张图发到消息台里的设计组里面，最后停止计时",
+                        WorkflowImageBindingChecks.LocationRequest})
+                    {
+                        var phases=WorkPhase.Bind(goal,(await model.Decide(goal,ct)).Workflow);
+                        var recipient=goal==WorkflowImageBindingChecks.LocationRequest?"文件传输助手":"设计组";
+                        var steps=phases.Where(p=>p.Op!="open").ToArray();
+                        if(steps is not [{Op:"start"},{ProducesDrawing:true},{Op:"deliver",Kind:"image"},{Op:"stop"}] ||
+                            steps[2].Recipient!=recipient || phases[steps[2].From-1]!=steps[1] ||
+                            phases[steps[3].Reuse-1]!=steps[0]) throw new Exception("Invalid handoff");
+                        File.AppendAllText(log,$"plan only: {string.Join("/",phases.Select(p=>p.Op))} image from={steps[2].From} to={recipient}\n");
+                    }
+                }
                 else if(mode is "--state-test" or "--state-live")
                     await StateWindows(log,mode=="--state-live",ct);
                 else if(mode is "--skill-window-test" or "--skill-window-live")
@@ -70,13 +93,14 @@ internal static partial class Acceptance
                     await SandboxFlow(log, ct);
                 else if (mode == "--workflow-live")
                 {
+                    var model=ConfiguredPlanner();
                     // Plan only with synthetic data. No real contacts, windows or pixels in the request.
                     foreach (var (goal,recipient) in new[] {
                         (WorkflowImageBindingChecks.Request,"文件传输助手"),
                         ("在画图里画一张帆船简笔画，然后用消息台把它发给小蓝","小蓝"),
                         ("Draw a green triangle in Paint, then send the picture to Alex via Messenger","Alex") })
                     {
-                        var phases=WorkPhase.Bind(goal,(await Live().Decide(goal,ct)).Workflow);
+                        var phases=WorkPhase.Bind(goal,(await model.Decide(goal,ct)).Workflow);
                         var delivery=phases.Single(p=>p.Op=="deliver");
                         File.AppendAllText(log,$"image delivery: {string.Join(" / ",phases.Select(p=>p.Op))} from={delivery.From} to={delivery.Recipient}\n");
                         if (delivery.Recipient!=recipient || delivery.Kind!="image" || !phases[delivery.From-1].ProducesDrawing)
@@ -91,7 +115,7 @@ internal static partial class Acceptance
                         "打开聊天工具给测试联系人甲发一个表情包" })
                     {
                         var watch = Stopwatch.StartNew();
-                        var route = await Live().Decide(goal, ct);
+                        var route = await model.Decide(goal, ct);
                         File.AppendAllText(log, $"{watch.ElapsedMilliseconds}ms {route.Mode} {string.Join(" / ", route.Workflow?.Select(p => $"{p.Op}@{p.App}:{p.Text}") ?? [])}\n");
                         if (goal.Contains("表情包")) { if (route.Mode != "operate") throw new Exception("Single operation misrouted"); continue; }
                         var stages = WorkPhase.Bind(goal, route.Workflow);
@@ -115,7 +139,7 @@ internal static partial class Acceptance
                             throw new Exception("Contaminated message");
                     }
                     ControlRef ButtonStub(int id, string label) => new(id, "Button", label, default, null!, false, false);
-                    if (await Live().SelectStart("开始录屏", [ButtonStub(1,"Start Streaming"), ButtonStub(2,"Start Recording"), ButtonStub(3,"Stop Tracking")], ct) != 2)
+                    if (await model.SelectStart("开始录屏", [ButtonStub(1,"Start Streaming"), ButtonStub(2,"Start Recording"), ButtonStub(3,"Stop Tracking")], ct) != 2)
                         throw new Exception("Selected wrong control");
                 }
                 else

@@ -11,6 +11,7 @@ internal static class App
         string? localModel=args is ["--ollama",var id] ? id : null;
         UiLang.Initialize(args.Length != 0 && localModel==null);
 #if DEVTOOLS
+        if (args is ["--binding-test" or "--binding-live"]) return Acceptance.WorkflowCheck(app,args[0]);
         if (args is ["--state-test" or "--state-live"]) return Acceptance.WorkflowCheck(app,args[0]);
         if (args is ["--skill-window-test" or "--skill-window-live" or "--skill-workflow-live" or "--draft-live"]) return Acceptance.WorkflowCheck(app,args[0]);
         if (args is ["--skills-test" or "--skills-live"]) return Acceptance.SkillTest(args[0]);

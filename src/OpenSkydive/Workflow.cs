@@ -59,7 +59,12 @@ internal sealed record WorkPhase(string Op, string Text = "", string App = "", s
     {
         var detail = reason switch
         {
-            "output source" or "attachment and recipient" or "use deliver for produced file" => "文件来源或收件人未对应",
+            "output source" => "附件来源与前面生成的内容不匹配",
+            "use deliver for produced file" => "生成的附件缺少独立发送步骤",
+            "attachment reference" => "无法确定要发送的是哪份成果",
+            "duplicate delivery" => "同一成果的发送步骤重复或类型冲突",
+            "delivery intent" => "未能确认发送意图",
+            "recipient" => "收件人与原指令不匹配",
             "reuse" or "reuse app" => "引用的窗口与前序步骤不符",
             "app mention" => "未能确定所需应用",
             "unpaired start" or "stop without start" => "启动和停止未对应到同一任务",
@@ -175,30 +180,30 @@ internal sealed record WorkPhase(string Op, string Text = "", string App = "", s
             bool drawingDelivery = phases.Any(p=>p.ProducesDrawing) && WorkflowAttachment.RefersToDrawing(text,destination);
             if (op == "deliver")
             {
-                if (source < 1 || source > phases.Count) throw Incomplete("output source");
+                if (source < 1 || source > phases.Count) throw Incomplete("output source",phases.Count+1);
                 if (phases[source-1].Op=="stop") source=phases[source-1].Reuse;
                 var producer=phases[source-1];
                 bool document=producer.Op=="document" && kind=="document";
                 bool drawing=producer.ProducesDrawing && kind=="image";
                 bool recorded=stopped.Contains(source) && kind is "video" or "audio" or "image";
                 if (!recorded && !document && !drawing || drawingDelivery && !drawing ||
-                    document && !SaveRequested(producer.Text+" "+text)) throw Incomplete("output source");
+                    document && !SaveRequested(producer.Text+" "+text)) throw Incomplete("output source",phases.Count+1);
                 // Opening the destination does not create another candidate
                 // artifact. A competing drawing does require disambiguation.
                 var following=phases.Skip(source);
                 bool adjacent=source==phases.Count || drawing && following.All(p=>p.Op=="open" &&
                     p.App.Equals(app,StringComparison.OrdinalIgnoreCase));
-                if (drawing && following.Any(p=>p.ProducesDrawing)) throw Incomplete("output source");
-                if (phases.Any(p=>p.From==source && (p.Kind!=kind || string.Equals(p.Recipient,recipient,StringComparison.OrdinalIgnoreCase))) ||
-                    string.IsNullOrWhiteSpace(recipient) ||
-                    !WorkflowAttachment.Authorizes(text,recipient,destination,document,adjacent,drawing))
-                    throw Incomplete("attachment and recipient");
+                if (drawing && following.Any(p=>p.ProducesDrawing)) throw Incomplete("output source",phases.Count+1);
+                if (phases.Any(p=>p.From==source && (p.Kind!=kind || string.Equals(p.Recipient,recipient,StringComparison.OrdinalIgnoreCase))))
+                    throw Incomplete("duplicate delivery",phases.Count+1);
+                if (WorkflowAttachment.Rejection(text,recipient,destination,document,adjacent,drawing) is {} reason)
+                    throw Incomplete(reason,phases.Count+1);
             }
             else if (source!=0 || !string.IsNullOrWhiteSpace(recipient) || !string.IsNullOrWhiteSpace(kind) || drawingDelivery ||
                 phases.LastOrDefault()?.Op=="document" && Regex.IsMatch(text,@"发给|发送|传给|分享给|\b(send|share)\b",RegexOptions.IgnoreCase) && SaveRequested(phases[^1].Text+" "+text) ||
                 stopped.Count>0 && message==null && Regex.IsMatch(text,
                     @"(?is)(?:视频|录像|录屏|音频|录音|文件|附件).{0,24}(?:发送|发给|传给)|(?:发送|发给|传给).{0,24}(?:视频|录像|录屏|音频|录音|文件|附件)|\b(?:send|share)\b.*\b(?:video|clip|recording|file|audio)\b"))
-                throw Incomplete("use deliver for produced file");
+                throw Incomplete("use deliver for produced file",phases.Count+1);
             if (message != null && op is not ("operate" or "deliver")) throw Incomplete("message boundary");
             if (part.TrackMotion && part.TurnBased) throw Incomplete("conflicting interaction modes");
             phases.Add(part with { Op=op, Text=text, App=app, Through=0, From=source, Kind=kind, Recipient=recipient,
@@ -224,7 +229,7 @@ internal sealed partial class DeepSeek
         需要观察局部信号、记住先后变化再响应的任务用 turnBased=true、visual=true。
         任务含多个阶段时，应用候选仅帮助识别名称，不要降级成单一 operate。截取当前页面或当前窗口并插入新文档合为一个阶段 {"op":"document","app":"文档编辑器的正式名称","mention":"原文应用名","through":文档的最后片段号}。来源是发指令时的窗口，app 是接收截图的编辑器。不要拆开截图和插入。单独的保存要求归入文档阶段，保存和后面的发送同属一个片段时可归入发送阶段。
         明确要求把本轮新产生的成果发送给某人时，单列 {"op":"deliver","through":末片段编号,"app":"接收应用","mention":"原文应用名","from":来源阶段号,"kind":"video或audio或image或document","recipient":"收件人原文"}。将打开接收应用并发送合成 deliver，若已单独 open 则用 reuse 指向 open。recipient 只写会话名称，不含应用名及“里的”等前缀。不能查找旧文件或发文字代替，不要在其他阶段填写 from/kind/recipient。
-        from 按成果选择，填产生它的阶段序号，不能填片段号。发送本次绘制的图像时用 kind=image，from 指向 operate 且 drawing=true 的绘图阶段，程序自动提取绘图结果，不用另设截图或保存阶段。保存后发送新文档时用 kind=document，from 指向 document 阶段。图像和文档均可在其他活动进行中交付。只有交付录制本身才指向已经配对停止的 start 阶段。
+        recipient 排除会话名称外的引号、介词和表示位置的后缀（如“里面”），保留引号内完整原名。from 按成果选择，填产生它的阶段序号，不能填片段号。发送本次绘制的图像时用 kind=image，from 指向 operate 且 drawing=true 的绘图阶段，程序自动提取绘图结果，不用另设截图或保存阶段。保存后发送新文档时用 kind=document，from 指向 document 阶段。图像和文档均可在其他活动进行中交付。只有交付录制本身才指向已经配对停止的 start 阶段。
         """;
 
     async Task<Decision> GroundWorkflow(string goal, Decision choice, string input, CancellationToken ct)

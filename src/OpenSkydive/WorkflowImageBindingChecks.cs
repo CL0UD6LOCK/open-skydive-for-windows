@@ -2,6 +2,7 @@ namespace OpenSkydive;
 
 internal static class WorkflowImageBindingChecks
 {
+    internal const string LocationRequest = "打开obs录屏，在画图作画（随便什么都行），然后把画好的图片发送到微信的文件传输助手里面，再关闭录屏";
     internal const string Request = "打开obs录屏，然后在画图里面画一只简笔画的猪头，然后打开微信，把这个图像发送到微信里的文件传输助手，最后关闭录屏";
     internal static void Run()
     {
@@ -28,6 +29,14 @@ internal static class WorkflowImageBindingChecks
         if (Bind(request,plan) is not [{ Op:"start" },{ ProducesDrawing:true, Visual:true },
             { Op:"deliver", Kind:"image", From:2, Recipient:"文件传输助手" },{ Op:"stop", Reuse:1 }])
             throw new Exception("Recording overshadowed a drawing");
+        WorkPhase[] located=[plan[0],plan[1],plan[2] with {Through=3},plan[3] with {Through=4}];
+        Bind(LocationRequest,located);
+        foreach(var target in new[]{"文件传输助手二号里面","文件传输助手里面的联系人","文件传输助手和老王里面",
+            "“文件传输助手里面”","“文件传输助手二号”里面"})
+            Reject(LocationRequest.Replace("文件传输助手里面",target),located);
+        Reject(LocationRequest.Replace("发送到","不要发送到"),located);
+        Reject(LocationRequest.Replace("画好的图片","之前的图片"),located);
+        Reject(LocationRequest,[located[0],located[1],located[2] with {From=1},located[3]]);
         WorkPhase[] split = [
             plan[0],plan[1],new("open", App:"WeChat", Mention:"微信", Through:3),
             plan[2] with { App="", Mention=null, Reuse=3 },plan[3]
@@ -51,6 +60,14 @@ internal static class WorkflowImageBindingChecks
             new("deliver", App:"消息台", From:1, Kind:"image", Recipient:"小蓝", Through:2)
         ];
         Bind("在当前窗口画圆，然后用消息台给小蓝发送这张图",shortPlan);
+        Bind("在当前窗口画圆，然后把它发到消息台里面的「小蓝」里",shortPlan);
+        Bind("在当前窗口画圆，然后把图片传到消息台中的小蓝里面",shortPlan);
+        Bind("在当前窗口画圆，然后把图片发到消息台的“万里”里面",
+            [shortPlan[0],shortPlan[1] with {Recipient="万里"}]);
+        Reject("在当前窗口画圆，然后把图片发到消息台的万里",
+            [shortPlan[0],shortPlan[1] with {Recipient="万"}]);
+        Reject("在当前窗口画圆，然后把之前的图片发给消息台的之前",
+            [shortPlan[0],shortPlan[1] with {Recipient="之前"}]);
         const string literal="在当前窗口画圆，然后用消息台给小蓝发送“这张图”";
         Reject(literal,shortPlan);
         Bind(literal,[shortPlan[0],new("operate",App:"消息台",Through:2)]);
