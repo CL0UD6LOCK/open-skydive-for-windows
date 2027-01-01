@@ -54,6 +54,8 @@ internal static partial class Acceptance
                 using var timeout = new CancellationTokenSource(mode is "--workflow-drawing-live" or "--skill-workflow-live" ? 190000 : 95000);
                 var ct = timeout.Token;
                 if(mode=="--draft-live") await ClippedDelivery(log,ct);
+                else if(mode is "--state-test" or "--state-live")
+                    await StateWindows(log,mode=="--state-live",ct);
                 else if(mode is "--skill-window-test" or "--skill-window-live")
                     await SkillWindows(log,mode=="--skill-window-live",ct);
                 else if (mode is "--execution-test" or "--execution-live")

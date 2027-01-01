@@ -186,7 +186,7 @@ internal sealed class ExecutionLoop
     }
 
     internal static bool NeedsObservation(Plan plan) =>
-        plan.Finish && plan.Actions is [{ Op:"click" or "doubleClick" or "point" or "hover" or "scroll" or "rightClick" or "drag" }];
+        plan.Finish && plan.Actions is [{ Op:"click" or "doubleClick" or "point" or "hover" or "scroll" or "rightClick" or "drag" or "setRange" }];
 
     internal static void CheckProposal(Plan plan, bool evidenceRequired)
     {

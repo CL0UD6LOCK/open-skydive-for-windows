@@ -733,6 +733,35 @@ internal static partial class Desktop
             throw new MovedPointException();
         return invokeOnly;
     }
+    internal static bool CanSetRange(ControlRef item,double value) =>
+        item is {Role:"Slider",Range:{} range,Menu:null,Legacy:null,Editable:false} &&
+        !Agent.IsSensitive(item.Name) && double.IsFinite(value) &&
+        range.Min<range.Max && value>=range.Min && value<=range.Max;
+
+    internal static void SetRange(Target t,ControlRef item,Pt point,double value,Action commit,CancellationToken ct)
+    {
+        CheckPointerTarget(t,item,point,ct);
+        var e=item.Element;
+        if(!CanSetRange(item,value) || e.Current.ControlType!=ControlType.Slider || e.Current.IsPassword ||
+            !e.Current.IsEnabled || Short(e.Current.Name)!=item.Name ||
+            !e.TryGetCurrentPattern(RangeValuePattern.Pattern,out var pattern) || pattern is not RangeValuePattern slider)
+            throw new TargetUnavailableException("滑块不可调节，请重新观察。");
+        var live=slider.Current;
+        if(live.IsReadOnly || item.Range!=new SliderRange(live.Minimum,live.Maximum,live.Value) || live.Value==value)
+            throw new TargetUnavailableException("滑块状态已改变，未调节。");
+        t.Guard(ct);
+        HoverInput.CheckTakeover();
+        commit();
+        // Re-read via the next snapshot, including any rounding or async update by the provider.
+        try { slider.SetValue(value); }
+        catch(Exception ex) when(ex is InvalidOperationException or ElementNotAvailableException or
+            ArgumentException or System.Runtime.InteropServices.COMException)
+        {
+            throw new InvalidOperationException(UiLang.Pick("已请求调节滑块，请核实当前值。",
+                "Slider adjustment requested. Check the current value."),ex);
+        }
+    }
+
     internal static void CheckPointerTarget(Target t, ControlRef item, Pt point, CancellationToken ct)
     {
         CheckPoint(t, item, point, ct);

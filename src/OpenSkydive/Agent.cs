@@ -45,6 +45,7 @@ internal sealed partial class Agent(IPlanner planner, Action<string> status, boo
     internal long ModelMs { get; private set; }
     (nint Handle, int Pid, string Name)? boundApplication;
     ControlRoutine? routine;
+    (nint Window,int Pid,Uri? Location,string Controls)? satisfiedState;
     internal int ReusedSkills {get;private set;}
     internal bool ResultObserved {get;private set;}
 
@@ -137,7 +138,13 @@ internal sealed partial class Agent(IPlanner planner, Action<string> status, boo
                     if(routine.Reused) ReusedSkills++;
                     return first;
                 }
+                var satisfied=routine?.AlreadySatisfied==true;
                 routine=null;
+                if(satisfied)
+                {
+                    satisfiedState=(target.Handle,target.Pid,view.Location,Signature(view));
+                    throw new ObserveAgain(Obstacle.AlreadySelected,"已逐项核实本批目标状态，无需点击。检查剩余要求，若全部满足请返回 finish 和 evidence。");
+                }
                 throw new ObserveAgain(Obstacle.InvalidAction,"技能与当前窗口或任务不匹配，请按最新控件编号返回单步 actions。");
             }
             if (plan.InspectPage != null)
@@ -206,6 +213,8 @@ internal sealed partial class Agent(IPlanner planner, Action<string> status, boo
             switch (s.Op)
             {
                 case "click": screen.Get(s.Id); break;
+                case "setRange" when plan.Actions.Length==1 && !turnGesture && message==null &&
+                    !s.Retry && s.Value is double value && Desktop.CanSetRange(screen.Get(s.Id),value): break;
                 case "hover" when plan.Actions.Length == 1 && !s.Retry &&
                     (s.Id > 0 ? !screen.Get(s.Id).KeyboardOnly :
                         s.Id == 0 && screen.Image != null && !screen.InMenu &&
@@ -226,7 +235,8 @@ internal sealed partial class Agent(IPlanner planner, Action<string> status, boo
                     s.Text is { Length: > 0 and <= 100 } && !s.Text.Any(char.IsControl): break;
                 case "timed" when plan.Actions.Length == 1 && screen.Page == null &&
                     TimedControl.StopLabel(screen.Get(s.Id)) != null: break;
-                case "wait" or "maximize" or "restore" when plan.Actions.Length == 1: break;
+                case "wait" when plan.Actions.Length == 1 && s.WaitFor is null or {Valid:true}: break;
+                case "maximize" or "restore" when plan.Actions.Length == 1: break;
                 case "minimize" when plan.Actions.Length == 1 && plan.Finish: break;
                 case "switch" when plan.Actions.Length == 1 && s.Text is { Length: > 0 and <= 64 }: break;
                 case "type" when plan.Actions.Length == 1 && screen.Get(s.Id).EmbeddedSearch && !s.Append &&
@@ -499,6 +509,7 @@ internal sealed partial class Agent(IPlanner planner, Action<string> status, boo
         var msg = UiLang.English ? s.Op switch
         {
             "click" => "Click " + label,
+            "setRange" => $"Set {label} to {s.Value}",
             "doubleClick" => "Double-click " + label,
             "hover" => "Hover over " + label,
             "rightClick" => "Right-click " + label,
@@ -510,6 +521,7 @@ internal sealed partial class Agent(IPlanner planner, Action<string> status, boo
         } : s.Op switch
         {
             "click" => "点按 " + label,
+            "setRange" => $"把{label}调到 {s.Value}",
             "doubleClick" => "双击 " + label,
             "hover" => "悬停在 " + label,
             "rightClick" => "右键点按 " + label,
@@ -654,6 +666,14 @@ internal sealed partial class Agent(IPlanner planner, Action<string> status, boo
                     attempted: Attempted, beforeDown: Verify);
             }, TimeSpan.FromSeconds(3), ct);
             pointer.Place(point);
+        }
+        else if (s.Op == "setRange")
+        {
+            await PointerWindow.DispatchOnce(target, commit =>
+            {
+                browser?.Check(target,view,control);
+                Desktop.SetRange(target,control!,point,s.Value!.Value,()=>{commit(); Attempted();},ct);
+            }, TimeSpan.FromSeconds(4), ct);
         }
         else if (s.Op == "type" && control?.EmbeddedSearch == true)
         {
@@ -861,6 +881,7 @@ internal sealed partial class Agent(IPlanner planner, Action<string> status, boo
         TabCloseRequest? tabClose = null, TaskStage[]? stages = null)
     {
         routine=null;
+        satisfiedState=null;
         ResultObserved=false;
         HashSet<nint> expansionAttempts = [];
         nint deferredImage = 0;
@@ -1349,6 +1370,10 @@ internal sealed partial class Agent(IPlanner planner, Action<string> status, boo
                 else last = view;
                 target.Guard(ct);
                 if (plan.Actions == null) throw new InvalidPlanException();
+                // Only a fresh, matching observation can confirm a no-input result.
+                bool verifiedNoOp=satisfiedState is {} prior && plan is {Actions:[],Finish:true} &&
+                    prior==(target.Handle,target.Pid,view.Location,Signature(view));
+                satisfiedState=null;
                 proposed=plan.Move;
                 if (message==null && baseline==null)
                     ExecutionLoop.CheckProposal(plan,execution.Verifying);
@@ -1420,7 +1445,8 @@ internal sealed partial class Agent(IPlanner planner, Action<string> status, boo
                         if (webWork.Pending || submitting) plan = plan with { Finish = false };
                     }
                     if (plan.Actions is [] && plan.Finish && string.IsNullOrWhiteSpace(plan.Problem) &&
-                        (failed.Count != 0 || Count == 0 && browser == null && result == null))
+                        (failed.Count != 0 || Count == 0 && browser == null && result == null &&
+                            (!verifiedNoOp || string.IsNullOrWhiteSpace(plan.Evidence))))
                         throw new ObserveAgain(Obstacle.InsufficientEvidence,"尚未执行目标动作。核对当前界面和目标，选择有效入口或说明缺少的条件。");
                     if (message != null) plan = NormalizeMessagePlan(goal, message, plan, view);
                     Validate(plan, view, history, message: message);
@@ -1583,7 +1609,8 @@ internal sealed partial class Agent(IPlanner planner, Action<string> status, boo
                     throw new InvalidOperationException("网页任务不能操作地址栏或保存网页。");
                 // A model's predicted finish is not proof. Get a fresh
                 // observation before accepting completion of a UI gesture.
-                verifyAfterInput=message==null && baseline==null && (planner is IOutcomeReviewer || plan.Move!=null) &&
+                verifyAfterInput=message==null && baseline==null &&
+                    (planner is IOutcomeReviewer || plan.Move!=null || plan.Actions is [{Op:"setRange"}]) &&
                     ExecutionLoop.NeedsObservation(plan);
                 if (verifyAfterInput) plan=plan with {Finish=false};
                 foreach (var raw in plan.Actions)
@@ -1592,6 +1619,15 @@ internal sealed partial class Agent(IPlanner planner, Action<string> status, boo
                     if (Document != null && !Document.InTitle(Title(first.Handle)))
                         throw new InvalidOperationException(UiLang.Pick("活动文档已切换，未继续编辑。","Active document changed. Editing stopped."));
                     var item = action.Op is "click" or "doubleClick" ? view.Get(action.Id) : null;
+                    if (action.Op=="setRange")
+                    {
+                        if(view.Get(action.Id).Range!.Value==action.Value)
+                        {
+                            satisfiedState=(target.Handle,target.Pid,view.Location,Signature(view));
+                            throw new ObserveAgain(Obstacle.AlreadySelected,"滑块已处于目标值。请核对剩余目标，勿重复设置。",action.Op);
+                        }
+                        plan=plan with {Finish=false};
+                    }
 #if DEVTOOLS
                     if (item!=null && MotionTrace!=null)
                         MotionTrace.Invoke($"chosen: {item.Role} #{item.Id} {item.Name} {item.State} group={item.ToolGroup} rect={item.Rect.Center}");
@@ -1708,10 +1744,10 @@ internal sealed partial class Agent(IPlanner planner, Action<string> status, boo
                             throw new InvalidOperationException($"写入计划未包含核对后的结果 {result}，未写入。");
                         action = raw with { Text = content };
                     }
-                    var fingerprint = $"{action.Op}:{action.Id}:{action.Key}:{action.Text}:{view.Location}:{Signature(view)}";
+                    var fingerprint = $"{action.Op}:{action.Id}:{action.Key}:{action.Text}:{action.Value}:{view.Location}:{Signature(view)}";
                     bool repeatPoint = attempts?.Repeats(action) == true;
                     if (repeatPoint && attempts is { Exhausted: false } && !attempts.CanAdjust(view, action) ||
-                        action.Op == "click" && fingerprint == previousAction)
+                        action.Op is "click" or "setRange" && fingerprint == previousAction)
                     {
                         await WaitForUi(target, browser, view, ct);
                         throw new ObserveAgain(Obstacle.RepeatedInput,"未重复点击。先核对结果，仍在加载可等待。若未生效，请寻找其他入口。",action.Op);
@@ -2046,7 +2082,7 @@ internal sealed partial class Agent(IPlanner planner, Action<string> status, boo
                         expectChange = true;
                         break;
                     }
-                    if (action.Op is "click" or "doubleClick" or "point" && !plan.Finish) { expectChange = true; break; }
+                    if (action.Op is "click" or "doubleClick" or "point" or "setRange" && !plan.Finish) { expectChange = true; break; }
                 }
                 if (webWork?.Submitted == true) continue;
                 if (plan.Finish && !expectChange)
@@ -2062,7 +2098,7 @@ internal sealed partial class Agent(IPlanner planner, Action<string> status, boo
                     if (browser != null && media) Outcome = view.Page?.Playing == true ? UiLang.Pick("检测到播放进度正在前进。", "Playback is advancing.") : UiLang.Pick("已操作网页，未能确认播放进度。", "Page interaction complete. Playback unverified.");
                     if (result != null && !DidWrite) throw new InvalidOperationException($"计算结果 {result} 尚未写入。");
                     if (newBody != null && DidWrite) Outcome = (CalculationReport == null ? "" : CalculationReport + "\n") + UiLang.Pick("已写入新文档并核对正文。", "Verified the text in the new document.");
-                    ResultObserved=plan.Actions is [] && !string.IsNullOrWhiteSpace(plan.Evidence) && Count>0 ||
+                    ResultObserved=plan.Actions is [] && !string.IsNullOrWhiteSpace(plan.Evidence) && (Count>0 || verifiedNoOp) ||
                         newBody!=null && DidWrite || view.Page?.Playing==true && media;
                     return;
                 }
@@ -2085,7 +2121,7 @@ internal sealed partial class Agent(IPlanner planner, Action<string> status, boo
                 pendingMark=null;
                 preparations=0;
                 expectChange=false;
-                needImage=autoVision && (retry.Reason!=Obstacle.MissingControl || execution.Replans>1);
+                needImage=satisfiedState==null && autoVision && (retry.Reason!=Obstacle.MissingControl || execution.Replans>1);
                 detail=needImage && execution.Replans>1;
                 history.Add(retry.Message);
 #if DEVTOOLS

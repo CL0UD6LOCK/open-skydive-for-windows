@@ -72,6 +72,36 @@ internal static partial class Acceptance
         var plan=new Plan([],false){Routine=["selected","on"],Args=["Layout","Highlight"]};
         ControlRoutine Make(Plan p) => ControlRoutine.Compile(lib,goal,t,start,p)??throw new Exception("Compile");
         var run=Make(plan);
+        var satisfied=View(true,false);
+        var noChange=Make(plan);
+        if(noChange.Next(goal,t,View(true,true))!=null || !noChange.AlreadySatisfied)
+            throw new Exception("Ignored satisfied batch");
+        var mixed=start with {Items=[start.Items[1],start.Items[1] with {Id=3,Name="Guides",State="On"}]};
+        var on=new Step("click",2){Purpose="on"};
+        if(ControlRoutine.Normalize(new([on,on with {Id=3}],false),mixed).Routine is not ["on","on"])
+            throw new Exception("Changed intent");
+        try
+        {
+            ControlRoutine.Normalize(new([new("click",2),new("click",3)],false),mixed);
+            throw new Exception("Inverted mixed controls");
+        }
+        catch(ObserveAgain ex) when(ex.Reason==Obstacle.InvalidAction) { }
+        var byId=ControlRoutine.Compile(lib,goal,t,satisfied,plan with {Args=null,TargetIds=[1,2]});
+        if(byId?.Next(goal,t,satisfied)?.Actions is not [{Id:2}]) throw new Exception("Reversed selection");
+        var linked=Make(plan);
+        linked.Sent(linked.Next(goal,t,start)!.Actions[0]);
+        if(linked.Next(goal,t,View(true,true))!=null || lib.Current.Entries.Length!=0)
+            throw new Exception("Replayed or learned automatic change");
+        var lag=Make(plan);
+        lag.Sent(lag.Next(goal,t,start)!.Actions[0]);
+        if(lag.Next(goal,t,start)?.Actions is not [{Op:"wait",WaitFor:{} until}] ||
+            until.Matches(start) || !until.Matches(satisfied) || lag.Next(goal,t,View(true,false,29))?.Actions is not [{Id:29}])
+            throw new Exception("Delayed transition");
+        var gone=new WaitCondition("Highlight",Gone:true);
+        var absent=start with {Items=[start.Items[0]]};
+        if(gone.Matches(start) || !gone.Matches(absent) || gone.Matches(absent with {Omitted=1}) ||
+            gone.Matches(absent with {PageCount=2}) || gone.Matches(absent with {Items=[]}) ||
+            (gone with {State="On"}).Valid) throw new Exception("False disappearance");
         if(run.Next(goal,t,start)?.Actions[0].Id!=1 || run.Next(goal,t,View(true,false))!=null ||
             lib.Current.Entries.Length!=0) throw new Exception("Learned without dispatch");
         run=Make(plan);
@@ -103,7 +133,8 @@ internal static partial class Acceptance
             throw new Exception("Program scope");
         for(int i=0;i<2;i++){
             run=Make(reuse); run.Sent(run.Next(goal,t,start)!.Actions[0]);
-            if(run.Next(goal,t,start)!=null) throw new Exception("Replayed");
+            if(run.Next(goal,t,start)?.Actions is not [{Op:"wait",WaitFor.State:"Selected"}] ||
+                run.Next(goal,t,start)!=null) throw new Exception("Replayed");
         }
         if(lib.Candidates("controls").Length!=0) throw new Exception("Stale code");
         lib.Result(code,true);

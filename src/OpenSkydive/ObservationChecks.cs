@@ -64,6 +64,17 @@ internal static partial class Acceptance
                         }
                         File.AppendAllText(log, $"{kind} times={string.Join(',',ms)} median={ms.Order().ElementAt(3)}ms count={view.Items.Count} tail={view.Items.Any(i=>i.Name=="Last action")}\n");
                         await CheckPages(view, t, log, ct);
+                        if(mode=="--observation-test")
+                        {
+                            await FocusTest(t,ct);
+                            var item=(await Read()).Items.Single(c=>c.Name=="Volume" && c.Role=="Slider");
+                            var point=await ControlReader.Locate(t,item,ct);
+                            await PointerWindow.DispatchOnce(t,commit=>
+                                Desktop.SetRange(t,item,point,37,commit,ct),TimeSpan.FromSeconds(4),ct);
+                            var actual=(await Read()).Items.Single(c=>c.Name=="Volume" && c.Role=="Slider").Range?.Value;
+                            if(actual!=37) throw new Exception("HTML range readback: "+actual);
+                            File.AppendAllText(log,$"{kind} HTML range 0 -> {actual}\n");
+                        }
                         if (mode == "--observation-live")
                         {
                             // Only local generated controls. No screenshot, window title or action dispatch.
@@ -189,6 +200,17 @@ internal static partial class Acceptance
                 return await Read();
             }, Environment.TickCount64 + 4000, ct);
             if (!matched || polls < 3) throw new Exception("Unrelated scroll ended conditional wait");
+            var ready=await Read();
+            int gonePolls=0;
+            var gone=condition with {Gone=true};
+            if(!await gone.Poll(ready,async ()=>
+            {
+                button.Content=++gonePolls==2?"Ready":"Finished";
+                return await Read();
+            },Environment.TickCount64+4000,ct) || gonePolls!=4)
+                throw new Exception("Transient absence ended wait");
+            button.Content="Ready";
+            File.AppendAllText(log,$"WPF disappearance polls={gonePolls}\n");
             using var cancel = CancellationTokenSource.CreateLinkedTokenSource(ct);
             cancel.CancelAfter(25);
             try

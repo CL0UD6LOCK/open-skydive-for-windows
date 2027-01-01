@@ -53,11 +53,13 @@ The tab demo uses a local page. Excel uses desktop automation.
 
 ## Install and try it
 
-If update checks stopped working after the repository rename, install the [latest MSI](https://github.com/CL0UD6LOCK/openskydive-for-windows/releases/latest) manually once the update fix ships.
+If update checks stopped working after the repository rename, install the [latest MSI](https://github.com/CL0UD6LOCK/openskydive-for-windows/releases/latest) manually once. Version 0.12.0 uses the new update address.
 
 1. Check the unsigned MSI’s SHA-256 against the [release notes](https://github.com/CL0UD6LOCK/openskydive-for-windows/releases/latest). Install and launch from Start.
 2. In **… → ⚙**, [connect a model](#connect-a-model). Set menus, replies and speech under **Language → English / 简体中文**.
 3. Try “Start a plain text draft with a three-item packing list.” Then say “Add a fourth item.” You can name an app, refer to the current page or let OpenSkydive pick a local tool.
+
+For a settings panel, try “Set zoom to 125% and turn on rulers and grid lines.” Where the app exposes standard controls, OpenSkydive can read a slider back, skip checked options and wait locally while dependent controls appear. [How it checks the results](docs/execution.md#working-with-control-state)
 
 | Shortcut | Action |
 | --- | --- |

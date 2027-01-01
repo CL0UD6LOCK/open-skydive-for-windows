@@ -53,11 +53,13 @@ Chrome 标签演示使用本机测试页，Excel 演示使用桌面版的自动�
 
 ## 安装和第一次运行
 
-仓库改名后，旧版可能无法自动检查更新。修复版发布后，请从[新版发布页](https://github.com/CL0UD6LOCK/openskydive-for-windows/releases/latest)手动安装一次。
+仓库改名后，如果旧版无法检查更新，请从[新版发布页](https://github.com/CL0UD6LOCK/openskydive-for-windows/releases/latest)手动安装一次。0.12.0 已改用新地址。
 
 1. MSI 尚未签名，安装前请对照[发布说明](https://github.com/CL0UD6LOCK/openskydive-for-windows/releases/latest)核对 SHA-256。安装后从开始菜单启动。
 2. 打开浮窗的 **… → ⚙**，[配置模型](#配置模型)。在 **语言 / Language** 中选择中文或英文，可同时切换界面、回复和语音。
 3. 试着输入“新建一份纯文本草稿，列三件旅行要带的东西”，接着说“再加一项”。可以指定应用、直接操作眼前的页面，也可以让 OpenSkydive 按任务选择本机工具。
+
+在设置面板里可以试试“把缩放设为 125%，打开标尺和网格线”。应用提供标准控件时，程序可以调节滑块后回读数值，跳过已勾选项，在本机等待关联选项出现。[了解状态核对机制](docs/execution.md#working-with-control-state)
 
 | 快捷键 | 功能 |
 | --- | --- |

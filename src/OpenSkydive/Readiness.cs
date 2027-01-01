@@ -4,17 +4,25 @@ using static OpenSkydive.Native;
 
 namespace OpenSkydive;
 
-internal sealed record WaitCondition(string? Name = null, string? Role = null, bool Focused = false)
+internal sealed record WaitCondition(string? Name = null, string? Role = null, bool Focused = false,
+    string? State = null, bool Gone = false)
 {
+    internal bool Exact { get; init; }
     internal bool Valid => Name is not { Length: > 96 } && Role is not { Length: > 32 } &&
+        State is null or "On" or "Off" or "Selected" or "Unselected" or "Expanded" or "Collapsed" &&
+        (!Gone || !string.IsNullOrWhiteSpace(Name) && State==null && !Focused) &&
         (Focused || !string.IsNullOrWhiteSpace(Name) || !string.IsNullOrWhiteSpace(Role));
-    internal bool Matches(Snapshot view) => Valid && !view.Loading && view.Items.Any(c =>
-        (!Focused || c.Focused) &&
+    bool Present(Snapshot view) => view.Items.Any(c => (!Focused || c.Focused) && (State==null || c.State==State) &&
         (string.IsNullOrWhiteSpace(Role) || c.Role.Equals(Role.Trim(), StringComparison.OrdinalIgnoreCase)) &&
-        (string.IsNullOrWhiteSpace(Name) || c.Name.Contains(Name.Trim(), StringComparison.OrdinalIgnoreCase)));
+        (string.IsNullOrWhiteSpace(Name) || (Exact ? c.Name.Equals(Name,StringComparison.OrdinalIgnoreCase)
+            : c.Name.Contains(Name.Trim(), StringComparison.OrdinalIgnoreCase))));
+    internal bool Matches(Snapshot view) => Valid && !view.Loading && (Gone ?
+        view.Items.Count>0 && view.Omitted==0 && view.PageCount==1 && !Present(view) : Present(view));
 
     internal async Task<bool> Poll(Snapshot start, Func<Task<Snapshot>> observe, long deadline, CancellationToken ct)
     {
+        if (!Valid || Gone && !Present(start)) return false;
+        int hits=0;
         // A switch of surface requires a fresh plan. It does not prove success.
         for (int delay = 65; Environment.TickCount64 < deadline; delay = Math.Min(320, delay + 45))
         {
@@ -22,10 +30,12 @@ internal sealed record WaitCondition(string? Name = null, string? Role = null, b
             if (Environment.TickCount64 >= deadline) break;
             Snapshot current;
             try { current = await observe(); }
-            catch (ElementNotAvailableException) { continue; }
+            catch (ElementNotAvailableException) { hits=0; continue; }
             ct.ThrowIfCancellationRequested();
             if (current.Bounds != start.Bounds || current.Location != start.Location ||
-                current.InMenu != start.InMenu || Matches(current)) return true;
+                current.InMenu != start.InMenu || current.InPopup != start.InPopup) return true;
+            if (!Matches(current)) hits=0;
+            else if (!Gone || ++hits>=2) return true;
         }
         return false;
     }
