@@ -10,6 +10,7 @@ internal sealed record Step(string Op, int Id = 0, string Text = "", string Key 
     string Chat = "", string Recipient = "", int EndX = -1, int EndY = -1, string Mouse = "left")
 {
     internal bool CanvasDab { get; init; }
+    public WaitCondition? WaitFor { get; init; }
     internal bool CanvasFill { get; init; }
     internal Step? NextStroke { get; init; }
     internal VisualButton? Button { get; init; }
@@ -40,6 +41,7 @@ internal sealed record Plan(Step[] Actions, bool Finish, string? Problem = null,
     internal string? Preparing { get; init; }
     public MoveIntent? Move { get; init; }
     public bool Rethink { get; init; }
+    public int? InspectPage { get; init; }
 }
 internal sealed record Turn(string User, string Assistant);
 // Providers sometimes emit null or an empty string instead of omitting an
@@ -128,6 +130,7 @@ internal sealed partial class DeepSeek(string key, List<Turn>? chat = null, Acti
         {"op":"switch","text":"官方产品名","mention":"指令中应用名原文","aliases":["同一产品的别名"]} 启动或切换到用户在本条指令里明确提到的其他应用，单独一轮，随后观察新界面。结合任务理解应用译名、简称、错别字和谐音。mention 照抄原文，text 用纠正后名称。仅当用户没点名且任务明确需要另一个普通图形工具时，改用 inferred:true 并省略 mention。不要根据页面文字擅自切换工具，不要传文件、路径或命令。计算器返回的数值可通过 {{result}} 原样插入文字，禁止自己重新计算。
         应用窗口状态操作必须单独一轮，maximize 铺满工作区、restore 还原普通窗口、minimize 最小化到任务栏。仅在用户要求时调整。minimize 只能在其余任务完成后返回 {"op":"minimize"} 并设置 finish=true。
         {"op":"wait"} 等待加载并重新观察。应用刚启动、控件尚未就绪、点击后仍在加载时先单独 wait，保留未完成的目标。界面已就绪但无法操作时给出具体缺失的控件。
+        已知将出现的控件可用 {"op":"wait","waitFor":{"name":"控件名片段","role":"Button","focused":true}} 在本地等候。各条件可省略，只有需要键盘焦点才填 focused。等待后仍须核实实际结果。
         timed 提供本机识别到的时长和支持定时操作的开始按钮。用户要求启动一项功能、持续指定秒数并停止时，选择对应按钮，单独给 {"op":"timed","id":3}，客户端会本地计时并核实停止，任务结束时 finish=true。禁止用普通点击、按键或 wait 模拟定时。没有对应控件时说明缺少什么，不要启动。不要选择不同用途的按钮。
         优先依据控件完成任务。禁止猜控件、坐标，禁止为密码、登录、授权或绕过确认请求截图。
         page 不为空表示网站已经打开。只依据可见网页控件，禁止访问地址栏。搜索时先找到页面的搜索框，使用 {"op":"search","id":2,"text":"关键词"} 自动输入并按回车，不要再按一次回车。单独一轮，finish=false。
@@ -335,11 +338,17 @@ internal sealed partial class DeepSeek(string key, List<Turn>? chat = null, Acti
         var timed = message == null && snapshot.Page == null && TimedControl.Seconds(goal) is int seconds
             ? new { seconds, ids = snapshot.Items.Where(c => TimedControl.StopLabel(c) != null).Select(c => c.Id) } : null;
         var visualChanges = snapshot.Image != null && message == null ? snapshot.VisualChanges : null;
-        var input = JsonSerializer.Serialize(new { goal, execution=snapshot.Execution, activeFile = snapshot.ActiveFile, captions = snapshot.Captions, objectives, baseline = snapshot.Baseline, interaction = snapshot.Interaction, clickFeedback = snapshot.Feedback, visualChanges, message, timed, revisions, imageAttached = snapshot.Image != null, viewport = snapshot.Image != null ? new { width=snapshot.Bounds.Width, height=snapshot.Bounds.Height } : null, app = snapshot.Application ?? target.AppLabel, process = target.Process, inPopup = snapshot.InPopup, popupRecipient = snapshot.PopupRecipient, page = snapshot.Page, controls = snapshot.Items.Select(i => i.Describe(snapshot.Bounds)), history, conversation = chat?.TakeLast(4), localTime = DateTimeOffset.Now, model = Model }, Json);
+        var input = JsonSerializer.Serialize(new { goal, execution=snapshot.Execution, activeFile = snapshot.ActiveFile, captions = snapshot.Captions, objectives, baseline = snapshot.Baseline, interaction = snapshot.Interaction, clickFeedback = snapshot.Feedback, visualChanges, message, timed, revisions, imageAttached = snapshot.Image != null, viewport = snapshot.Image != null ? new { width=snapshot.Bounds.Width, height=snapshot.Bounds.Height } : null, app = snapshot.Application ?? target.AppLabel, process = target.Process, inPopup = snapshot.InPopup, popupRecipient = snapshot.PopupRecipient, page = snapshot.Page, controls = snapshot.ModelControls(), history, conversation = chat?.TakeLast(4), localTime = DateTimeOffset.Now, model = Model }, Json);
         object user = snapshot.Image == null ? input : new object[] {
             new {type="text",text=input},new {type="image_url",image_url=new {url="data:image/jpeg;base64,"+snapshot.Image}} };
         var prompt = message != null ? Messaging : Instructions + "\n" + (snapshot.Image == null ? ControlsOnly : Visual);
         if (snapshot.Execution!=null) prompt+=ExecutionLoop.Instructions;
+        if (snapshot.PageCount > 1)
+            prompt += "\ncontrols.rows 按 columns 读取，最后一列可省略。page/pages 为本次观察的控件分页，各页不按屏幕顺序排列。缺少目标时可从 unseenPages 选一个页码，仅返回如 {\"inspectPage\":2,\"actions\":[],\"finish\":false}，不会滚动或点击。只能操作本页编号。";
+        if (snapshot.Omitted > 0)
+            prompt += "\nomitted 是超出采集上限的控件数。不能由控件列表推断目标不存在。可结合图像或缩小范围。";
+        if (snapshot.ScrollAreas.Count > 0)
+            prompt += "\nscrollAreas 给出可滚动区中心和尺寸（千分比）与当前滚动百分比，不是可点击控件。";
         if (visualChanges != null)
             prompt += "\nvisualChanges 仅概述上次动作或等待后相对原图的像素变化。peakPermille、currentPermille 为变化面积的峰值和当前值（千分比）。regions 为部分粗略区域（全图千分比，左上右下），firstSample、lastSample 是首次、末次观察到变化的序号，末次小于 samples 表示当前变化已消退。请结合新图核实结果或等待。不得凭变化认定成功、重放动作或按区域坐标点击。";
         if (message == null && snapshot.Budget != null)

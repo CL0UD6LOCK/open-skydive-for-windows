@@ -59,9 +59,11 @@ internal sealed class ExecutionLoop
         hash.Add(v.Bounds);
         hash.Add(v.InMenu);
         hash.Add(v.InPopup);
+        foreach (var area in v.ScrollAreas) hash.Add(area);
         foreach (var c in v.Items)
         {
             hash.Add(c.Role); hash.Add(c.Name); hash.Add(c.State);
+            hash.Add(c.Range);
             hash.Add(c.Focused); hash.Add(c.Rect); hash.Add(c.Selected);
         }
         return new(t.Handle,t.Pid,v.Location?.GetHashCode()??0,hash.ToHashCode(),v.LocalFrame?.ContentKey());

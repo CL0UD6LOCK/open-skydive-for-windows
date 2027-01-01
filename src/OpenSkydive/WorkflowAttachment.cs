@@ -177,8 +177,8 @@ internal sealed partial class DeepSeek : IAttachmentReview
         var imageFile=FileFinder.MatchesKind(name,"image");
         var data=JsonSerializer.Serialize(new { to, name=imageFile ? null : name, imageFile, pasted=before!=null, submitted, feedback=view.ReviewHint, execution=view.Execution,
             changed=MessageEvidence.Changes(before?.LocalFrame,view.LocalFrame),
-            before=before?.Items.Select(c=>c.Describe(before.Bounds)),
-            current=view.Items.Select(c=>c.Describe(view.Bounds)) },Json);
+            before=before?.ModelControls(),
+            current=view.ModelControls() },Json);
         object input=view.Image==null ? data : new object[] { new {type="text",text=data},
             new {type="image_url",image_url=new {url="data:image/jpeg;base64,"+view.Image}} };
         return (await Request<AttachmentView>(prompt,input,ct,view.ReasoningRetries==0 ? Thinking.Fast : AdaptiveReasoning.Step(view))).Value;

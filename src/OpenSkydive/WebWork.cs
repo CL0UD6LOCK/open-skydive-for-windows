@@ -19,7 +19,7 @@ internal sealed partial class DeepSeek : IWebRequirements
     async Task<Plan> ReadResult(string goal, Snapshot view, List<string> history, CancellationToken ct)
     {
         var input = JsonSerializer.Serialize(new { goal, page = view.Page, feedback = history.LastOrDefault(),
-            controls = view.Items.Select(i => i.Describe(view.Bounds)) }, Json);
+            controls = view.ModelControls() }, Json);
         object data = view.Image == null ? input : new object[] {
             new { type = "text", text = input },
             new { type = "image_url", image_url = new { url = "data:image/jpeg;base64," + view.Image } }

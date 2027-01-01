@@ -20,7 +20,7 @@ internal sealed partial class DeepSeek : IOutcomeReviewer
             不把入口、工具、预览或选中状态当作已完成。只检查用户要求，不增加额外细节。每个字段限一句话。
             全部结果直接可见才给 complete=true。无法仅凭当前画面核实的过程、外部效果或其他窗口都返回 false。
             """;
-        var input=JsonSerializer.Serialize(new {goal,revisions,controls=view.Items.Select(c=>c.Describe(view.Bounds))},Json);
+        var input=JsonSerializer.Serialize(new {goal,revisions,controls=view.ModelControls()},Json);
         object user=view.Image==null ? input : new object[] { new { type="text",text=input },
             new { type="image_url",image_url=new {url="data:image/jpeg;base64,"+view.Image} } };
         return (await Request<Finding>(instructions,user,ct)).Value;

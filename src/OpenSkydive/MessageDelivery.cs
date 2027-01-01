@@ -236,8 +236,8 @@ internal sealed partial class DeepSeek : IMessageReview
                 label = b.Name, x = (b.Rect.Center.X - current.Bounds.Left) * 1000 / current.Bounds.Width,
                 y = (b.Rect.Center.Y - current.Bounds.Top) * 1000 / current.Bounds.Height
             }),
-            before = before?.Items.Select(c => c.Describe(before.Bounds)),
-            current = current.Items.Select(c => c.Describe(current.Bounds))
+            before = before?.ModelControls(),
+            current = current.ModelControls()
         }, Json);
         object user = current.Image == null ? input : new object[] { new { type = "text", text = input },
             new { type = "image_url", image_url = new { url = "data:image/jpeg;base64," + current.Image } } };

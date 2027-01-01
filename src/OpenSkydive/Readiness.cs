@@ -4,6 +4,33 @@ using static OpenSkydive.Native;
 
 namespace OpenSkydive;
 
+internal sealed record WaitCondition(string? Name = null, string? Role = null, bool Focused = false)
+{
+    internal bool Valid => Name is not { Length: > 96 } && Role is not { Length: > 32 } &&
+        (Focused || !string.IsNullOrWhiteSpace(Name) || !string.IsNullOrWhiteSpace(Role));
+    internal bool Matches(Snapshot view) => Valid && !view.Loading && view.Items.Any(c =>
+        (!Focused || c.Focused) &&
+        (string.IsNullOrWhiteSpace(Role) || c.Role.Equals(Role.Trim(), StringComparison.OrdinalIgnoreCase)) &&
+        (string.IsNullOrWhiteSpace(Name) || c.Name.Contains(Name.Trim(), StringComparison.OrdinalIgnoreCase)));
+
+    internal async Task<bool> Poll(Snapshot start, Func<Task<Snapshot>> observe, long deadline, CancellationToken ct)
+    {
+        // A switch of surface requires a fresh plan. It does not prove success.
+        for (int delay = 65; Environment.TickCount64 < deadline; delay = Math.Min(320, delay + 45))
+        {
+            await Task.Delay((int)Math.Clamp(deadline - Environment.TickCount64, 1, delay), ct);
+            if (Environment.TickCount64 >= deadline) break;
+            Snapshot current;
+            try { current = await observe(); }
+            catch (ElementNotAvailableException) { continue; }
+            ct.ThrowIfCancellationRequested();
+            if (current.Bounds != start.Bounds || current.Location != start.Location ||
+                current.InMenu != start.InMenu || Matches(current)) return true;
+        }
+        return false;
+    }
+}
+
 internal sealed partial class Agent
 {
     internal int WaitBudgetMs { get; init; } = 30000;
@@ -35,7 +62,7 @@ internal sealed partial class Agent
     // action nor a model request. A visual sample is only taken when the prior
     // observation already passed the screenshot checks.
     async Task<bool> WaitForUi(Target t, Browser? browser, Snapshot start, CancellationToken ct,
-        bool startup = false, int graceMs = 0, VisualChanges? changes = null)
+        bool startup = false, int graceMs = 0, VisualChanges? changes = null, WaitCondition? until = null)
     {
         t.Guard(ct);
         long now = Environment.TickCount64;
@@ -47,6 +74,7 @@ internal sealed partial class Agent
         }
         var duration = startup ? 2500 : graceMs > 0 ? graceMs : start.Loading ? 6000 :
             Math.Min(6000, 900 << Math.Min(3, quietWaits));
+        if (until != null) duration = Math.Max(2400, duration);
         var deadline = now + duration;
         if (waitCount > 0) deadline = Math.Min(deadline, waitStarted + WaitBudgetMs);
         var previous = start;
@@ -55,6 +83,20 @@ internal sealed partial class Agent
         bool changed = false;
         int polls = 0;
         status(startup ? "正在等应用启动完成…" : "正在等界面响应，不会重复点击…");
+        async Task<Snapshot> Observe()
+        {
+            t.Guard(ct);
+            var snapshot = browser == null ? await Controls.Observe(t, autoVision, status, ct) :
+                await Read(() => browser.Inspect(t, ct, false, false), ct);
+            t.Guard(ct);
+            return snapshot;
+        }
+        if (until != null)
+        {
+            var ready = await until.Poll(start, Observe, deadline, ct);
+            quietWaits = ready ? 0 : quietWaits + 1;
+            return ready;
+        }
         if (frame != null && !startup && !start.Loading &&
             await FrameWatch.WaitForPaint(t, start, Math.Min(deadline, now + 320), ct,
                 changes == null ? null : changes.Observe))
@@ -70,11 +112,7 @@ internal sealed partial class Agent
             t.Guard(ct);
             if (Bounds(t.Handle) != start.Bounds) { quietWaits = 0; return true; }
             Snapshot current;
-            try
-            {
-                current = browser == null ? await Controls.Observe(t, autoVision, status, ct) :
-                    await Read(() => browser.Inspect(t, ct, false, false), ct);
-            }
+            try { current = await Observe(); }
             catch (ElementNotAvailableException) { changed = true; stableSince = Environment.TickCount64; continue; }
             if (current.Bounds != start.Bounds || current.Location != start.Location) { quietWaits = 0; return true; }
             bool evolving = current.Loading != previous.Loading || Signature(current) != Signature(previous);

@@ -205,8 +205,18 @@ internal static partial class Acceptance
 
         foreach (var kind in new[] { ServiceKind.OpenAI, ServiceKind.Compatible })
         {
-            var handler = new CheckTransport((_, body, _) =>
+            int probes=0;
+            var handler = new CheckTransport((request, body, count) =>
             {
+                if (request.Method == HttpMethod.Get)
+                {
+                    Require(kind == ServiceKind.Compatible && request.RequestUri?.AbsolutePath == "/api/ps" &&
+                        request.Headers.Authorization == null && body.Length == 0, "Unexpected service probe");
+                    probes++;
+                    return new HttpResponseMessage(HttpStatusCode.NotFound);
+                }
+                Require(request.Method == HttpMethod.Post && request.RequestUri!.AbsolutePath.EndsWith("/chat/completions"),
+                    "Expected compatible chat endpoint");
                 using var json = JsonDocument.Parse(body);
                 var root = json.RootElement;
                 Require(!root.TryGetProperty("thinking", out _) && !root.TryGetProperty("reasoning_effort", out _),
@@ -218,7 +228,8 @@ internal static partial class Acceptance
             if (kind == ServiceKind.Compatible)
                 api = new ApiSettings { Service = kind, BaseUrl = ApiSettings.LocalServers[0], Model = "fake" };
             await new DeepSeek(api.Key, transport: http) { Api = api }.Decide(complex, default);
-            Require(handler.Requests == 1, $"Unexpected retries for {kind}");
+            Require(probes == (kind == ServiceKind.Compatible ? 1 : 0) && handler.Requests-probes == 1,
+                $"Unexpected discovery or inference retries for {kind}");
         }
     }
 }

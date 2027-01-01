@@ -98,7 +98,19 @@ internal sealed partial class Agent(IPlanner planner, Action<string> status, boo
                     return new Plan([new Step("wait")], false);
                 }
             }
+            else if (context.Items.Count > Snapshot.PageSize)
+                plan = await context.ReviewPages(goal, page =>
+                {
+                    if (page.PageNumber != 1)
+                    {
+                        target.Guard(ct);
+                        ModelCalls++;
+                    }
+                    return planner.Next(goal, target, page, history, ct);
+                }, ct);
             else plan = await planner.Next(goal, target, context, history, ct);
+            if (plan.InspectPage != null)
+                throw new ObserveAgain(Obstacle.InvalidAction, "本轮没有其他控件页，请重新观察当前界面。");
 #if DEVTOOLS
             if(context.Page==null && MotionTrace!=null && Environment.GetEnvironmentVariable("SKYDIVE_TEST_VARIANT")=="color")
                 MotionTrace($"tools: {string.Join(" / ",context.Items.Where(c=>c.Selected==true).Select(c=>$"{c.Role} {c.Name}@{c.ToolGroup}"))} interaction={context.Interaction}");
@@ -694,7 +706,9 @@ internal sealed partial class Agent(IPlanner planner, Action<string> status, boo
         return button;
     }
 
-    static string Signature(Snapshot view) => string.Join("|", view.Items.Select(x => $"{x.Role}:{x.Name}:{x.Function}:{x.State}:{x.Link}:{x.Rect.Center}:{x.Focused}:{x.Selected}"));
+    static string Signature(Snapshot view) => string.Join("|", view.Items.Select(x =>
+        $"{x.Role}:{x.Name}:{x.Function}:{x.State}:{x.Link}:{x.Rect.Center}:{x.Focused}:{x.Selected}:{x.Range}"))
+        + "|" + string.Join("|", view.ScrollAreas);
     async Task<Snapshot> Observe(Target t, Browser? browser, bool media, Snapshot? last, bool expectChange, CancellationToken ct,
         bool afterSearch = false)
     {
@@ -1491,11 +1505,14 @@ internal sealed partial class Agent(IPlanner planner, Action<string> status, boo
                     needImage = autoVision && view.Image != null;
                     continue;
                 }
-                if (plan.Actions is [{ Op: "wait" }])
+                if (plan.Actions is [{ Op: "wait" } wait])
                 {
                     pendingChanges = Watch(view, "wait");
-                    var updated = await WaitForUi(target, browser, view, ct, changes: pendingChanges);
-                    history.Add(updated ? "等待期间界面有变化，按最新状态继续未完成的步骤。" : "暂未观察到变化，若仍在加载可继续 wait，勿重放已完成动作。");
+                    var until = wait.WaitFor is { Valid: true } condition && !condition.Matches(view) ? condition : null;
+                    var updated = await WaitForUi(target, browser, view, ct, changes: pendingChanges, until: until);
+                    history.Add(until != null
+                        ? updated ? "已观察到等待条件或界面切换。按最新界面重新核实目标。" : "本轮未等到目标控件。检查界面、条件和加载状态，不要重复先前动作。"
+                        : updated ? "等待期间界面有变化，按最新状态继续未完成的步骤。" : "暂未观察到变化，若仍在加载可继续 wait，勿重放已完成动作。");
                     needImage = failed.Count > 0 || lastPoint != null || view.Image != null;
                     round--;
                     continue;

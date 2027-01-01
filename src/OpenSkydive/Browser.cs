@@ -144,7 +144,7 @@ internal sealed class Browser(Uri origin)
 
     internal static string? Locator(UI e) => Locator(Url(e));
 
-    static string? Locator(string? raw)
+    internal static string? Locator(string? raw)
     {
         // An ARIA link can be an in-page control without a navigation URL.
         // Keep it distinct from a malformed or unsupported destination.

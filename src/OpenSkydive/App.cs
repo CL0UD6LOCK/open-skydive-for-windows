@@ -11,6 +11,7 @@ internal static class App
         string? localModel=args is ["--ollama",var id] ? id : null;
         UiLang.Initialize(args.Length != 0 && localModel==null);
 #if DEVTOOLS
+        if (args is ["--observation-test" or "--observation-live"]) return Acceptance.ObservationTest(app,args[0]);
         if (args is ["--execution-test" or "--execution-live"]) return Acceptance.WorkflowCheck(app,args[0]);
         if (args is ["--attachment-focus-live",var pid,var recipient,var sample] && int.TryParse(pid,out var chatPid))
             return Acceptance.AttachmentFocusLive(app,chatPid,recipient,sample);

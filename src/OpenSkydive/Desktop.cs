@@ -9,6 +9,8 @@ internal record ControlRef(int Id, string Role, string Name, Box Rect, UI Elemen
 {
     public string? Function { get; init; }
     public string? State { get; init; }
+    internal string? Shortcut { get; init; }
+    internal SliderRange? Range { get; init; }
     // Selection and keyboard focus are independent. A focused control can
     // remain focused after a different tool or swatch becomes active.
     internal bool? Selected => State switch
@@ -32,29 +34,41 @@ internal record ControlRef(int Id, string Role, string Name, Box Rect, UI Elemen
     // search path can verify this focus. Never advertise a writable root.
     internal bool EmbeddedSearch => SearchField && Legacy?.Role is 42 or 46;
     internal bool KeyboardOnly => Editable && Focused && (Rect.Width < 4 || Rect.Height < 4);
-    public object Describe(Box window) => new
+    public object Describe(Box window, bool compact = false)
     {
-        id = Id,
-        role = Role,
-        name = Name,
-        function = Function,
-        owner = Owner,
-        canDoubleClick = CanActivate ? true : (bool?)null,
-        state = State,
-        selected = ToolGroup != null || Role is "RadioButton" or "Button" or "SplitButton" ? Selected : null,
-        toolGroup = ToolGroup,
-        searchField = SearchField ? true : (bool?)null,
-        canSearch = EmbeddedSearch ? true : (bool?)null,
-        keyboardOnly = KeyboardOnly ? true : (bool?)null,
-        link = Link,
-        focused = Focused,
-        editable = Editable,
-        x = (Rect.Center.X - window.Left) * 1000 / window.Width,
-        y = (Rect.Center.Y - window.Top) * 1000 / window.Height
-    };
+        int x = (Rect.Center.X - window.Left) * 1000 / window.Width;
+        int y = (Rect.Center.Y - window.Top) * 1000 / window.Height;
+        Dictionary<string, object> data = [];
+        if (!compact)
+        {
+            data["id"] = Id; data["role"] = Role; data["name"] = Name;
+            data["x"] = x; data["y"] = y;
+        }
+        if (Shortcut != null) data["shortcut"] = Shortcut;
+        if (Range != null) data["range"] = Range;
+        if (Function != null) data["function"] = Function;
+        if (Owner != null) data["owner"] = Owner;
+        if (CanActivate) data["canDoubleClick"] = true;
+        if (State != null) data["state"] = State;
+        if ((ToolGroup != null || Role is "RadioButton" or "Button" or "SplitButton") && Selected.HasValue)
+            data["selected"] = Selected.Value;
+        if (ToolGroup != null) data["toolGroup"] = ToolGroup;
+        if (SearchField) data["searchField"] = true;
+        if (EmbeddedSearch) data["canSearch"] = true;
+        if (KeyboardOnly) data["keyboardOnly"] = true;
+        if (Link != null) data["link"] = Link;
+        if (!compact || Focused) data["focused"] = Focused;
+        if (!compact || Editable) data["editable"] = Editable;
+        if (!compact) return data;
+        return data.Count == 0 ? new object[] { Id, Role, Name, x, y } : new object[] { Id, Role, Name, x, y, data };
+    }
 }
-internal record Snapshot(Box Bounds, List<ControlRef> Items, string? Image = null, PageInfo? Page = null, Uri? Location = null)
+internal sealed record SliderRange(double Min, double Max, double Value);
+internal sealed record ScrollArea(int X, int Y, int Width, int Height, double? VerticalPercent, double? HorizontalPercent);
+internal partial record Snapshot(Box Bounds, List<ControlRef> Items, string? Image = null, PageInfo? Page = null, Uri? Location = null)
 {
+    internal int Omitted { get; init; }
+    internal IReadOnlyList<ScrollArea> ScrollAreas { get; init; } = [];
     internal int ReasoningRetries { get; init; }
     internal ExecutionState? Execution { get; init; }
     internal bool TimeCritical { get; init; }
@@ -112,6 +126,7 @@ internal sealed class BeforeClickTimeout(string message) : TargetUnavailableExce
 internal static partial class Desktop
 {
     static readonly ControlType[] Roles = [ControlType.Button,ControlType.Edit,ControlType.Document,
+        ControlType.Slider,
         ControlType.CheckBox,ControlType.ComboBox,ControlType.ListItem,ControlType.RadioButton,ControlType.Hyperlink,
         ControlType.MenuItem,ControlType.TabItem,ControlType.TreeItem,ControlType.SplitButton,ControlType.DataItem,ControlType.HeaderItem,ControlType.Custom,ControlType.ProgressBar];
     internal static Box ToBox(Rect r) => new((int)Math.Ceiling(r.Left), (int)Math.Ceiling(r.Top), (int)Math.Floor(r.Right), (int)Math.Floor(r.Bottom));
@@ -234,6 +249,26 @@ internal static partial class Desktop
         t.Guard(ct);
         var root = page ?? UI.FromHandle(t.Handle);
         var bounds = Bounds(t.Handle);
+        var (list, scroll, loading) = ReadTree(root, bounds, ct, vision, browser, page != null);
+        t.Guard(ct);
+        var items = Catalog(list);
+        if (!browser && page == null)
+        {
+            if (!vision && list.Any(i => i.Role == "MenuItem") &&
+                MenuFromItems(t, list, ct) is { } menu) return menu;
+            var duplicates = items.Where(i => (i.Role is "Button" or "CheckBox" or "MenuItem") && i.Name.Length > 0)
+                .GroupBy(i => i.Name).Where(g => g.Count() > 1).SelectMany(g => g).Take(16).ToArray();
+            foreach (var item in duplicates)
+                items[item.Id - 1] = item with { Owner = OwnerOf(item.Element, ct) };
+        }
+        return new(bounds, items) { Loading = loading, ScrollAreas = scroll, Omitted = list.Count - items.Count };
+    }
+
+    // Pure observation. Target identity and foreground ownership are enforced by Scan.
+    internal static (List<ControlRef> Items, List<ScrollArea> Scroll, bool Loading) ReadTree(
+        UI root, Box bounds, CancellationToken ct, bool vision, bool browser, bool document)
+    {
+        var page = document ? root : null;
         // A page may expose sticky header replicas translated out of
         // the viewport but still inside the browser window (under its tabs).
         var viewport = bounds;
@@ -248,8 +283,14 @@ internal static partial class Desktop
             UI.IsEnabledProperty,UI.IsOffscreenProperty,UI.IsPasswordProperty,UI.AutomationIdProperty,UI.ClassNameProperty,
             UI.HasKeyboardFocusProperty,UI.IsInvokePatternAvailableProperty,ValuePattern.IsReadOnlyProperty,UI.HelpTextProperty,
             TogglePattern.ToggleStateProperty,SelectionItemPattern.IsSelectedProperty,ExpandCollapsePattern.ExpandCollapseStateProperty,
-            UI.IsTogglePatternAvailableProperty})
+            UI.IsTogglePatternAvailableProperty,UI.AcceleratorKeyProperty,
+            RangeValuePattern.MinimumProperty,RangeValuePattern.MaximumProperty,RangeValuePattern.ValueProperty,
+            ScrollPattern.VerticalScrollPercentProperty,ScrollPattern.HorizontalScrollPercentProperty})
             request.Add(property);
+        // Only hyperlink values are consumed, and only as sanitized hints.
+        // Browser.Check still reads the live destination before dispatch.
+        if (page != null) request.Add(ValuePattern.ValueProperty);
+        List<ScrollArea> scroll = [];
         List<ControlRef> list = [];
         // Include toolbar geometry in the same cached walk. Querying each
         // icon's parent separately can take longer than the UIA scan budget.
@@ -259,7 +300,11 @@ internal static partial class Desktop
         using (request.Activate())
         {
             var roles = desktop ? Roles.Append(ControlType.ToolBar).Append(ControlType.Group) : Roles;
-            var filter = new OrCondition(roles.Select(role => (System.Windows.Automation.Condition)new PropertyCondition(UI.ControlTypeProperty, role)).ToArray());
+            System.Windows.Automation.Condition filter = new OrCondition(roles
+                .Select(role => (System.Windows.Automation.Condition)new PropertyCondition(UI.ControlTypeProperty, role))
+                .Append(new PropertyCondition(UI.IsScrollPatternAvailableProperty, true)).ToArray());
+            if (page != null)
+                filter = new AndCondition(new PropertyCondition(UI.IsOffscreenProperty, false), filter);
             foreach (UI e in root.FindAll(TreeScope.Descendants, filter))
             {
                 ct.ThrowIfCancellationRequested();
@@ -280,6 +325,20 @@ internal static partial class Desktop
                     var b = ToBox(c.BoundingRectangle);
                     b = new Box(Math.Max(viewport.Left, b.Left), Math.Max(viewport.Top, b.Top),
                         Math.Min(viewport.Right, b.Right), Math.Min(viewport.Bottom, b.Bottom));
+                    if (scroll.Count < 12 && b.Width > 8 && b.Height > 8)
+                    {
+                        double? Percent(AutomationProperty p) => e.GetCachedPropertyValue(p, true) is double d && d is >= 0 and <= 100
+                            ? Math.Round(d, 2) : null;
+                        var v = Percent(ScrollPattern.VerticalScrollPercentProperty);
+                        var h = Percent(ScrollPattern.HorizontalScrollPercentProperty);
+                        if (v.HasValue || h.HasValue)
+                        {
+                            var region = new ScrollArea((b.Center.X - bounds.Left) * 1000 / bounds.Width,
+                                (b.Center.Y - bounds.Top) * 1000 / bounds.Height, b.Width * 1000 / bounds.Width,
+                                b.Height * 1000 / bounds.Height, v, h);
+                            if (!scroll.Contains(region)) scroll.Add(region);
+                        }
+                    }
                     if (c.ControlType == ControlType.ToolBar || c.ControlType == ControlType.Group)
                     {
                         // Layout hints only. Do not use the group's bounds as
@@ -294,6 +353,7 @@ internal static partial class Desktop
                         }
                         continue;
                     }
+                    if (!Roles.Contains(c.ControlType)) continue; // Scroll containers are hints, never new click targets.
                     // Custom editors can expose just a caret-sized keyboard proxy.
                     // Never treat a tiny node as a clickable target.
                     if (b.Width < 4 || b.Height < 4)
@@ -321,7 +381,16 @@ internal static partial class Desktop
                     if (role == "MenuItem" && name is "系统" or "系統" or "System" &&
                         TreeWalker.ControlViewWalker.GetParent(e)?.Current.AutomationId is "MenuBar" or "SystemMenuBar") continue;
                     if (c.AutomationId is "Close" or "Minimize" or "Maximize" or "Restore" or "SystemMenuBar") continue;
-                    var link = page != null && role == "Hyperlink" ? Browser.Locator(e) : null;
+                    string? link = null;
+                    if (page != null && role == "Hyperlink")
+                        link = e.GetCachedPropertyValue(ValuePattern.ValueProperty, true) is string raw
+                            ? Browser.Locator(raw) : Browser.Locator(e);
+                    SliderRange? range = null;
+                    if (role == "Slider" && e.GetCachedPropertyValue(RangeValuePattern.MinimumProperty, true) is double min &&
+                        e.GetCachedPropertyValue(RangeValuePattern.MaximumProperty, true) is double max &&
+                        e.GetCachedPropertyValue(RangeValuePattern.ValueProperty, true) is double value &&
+                        double.IsFinite(min) && double.IsFinite(max) && min <= value && value <= max)
+                        range = new(min, max, value);
                     var hint = page == null && !browser && !editable ? FunctionHint(c.AutomationId, name) : null;
                     var state = editable ? null : StateOf(e, true);
                     string? group = null;
@@ -341,6 +410,7 @@ internal static partial class Desktop
                     {
                         Function = hint, SearchField = searchField, PageField = page != null && searchField,
                         State = state, ToolGroup = group,
+                        Shortcut = c.AcceleratorKey is { Length: > 0 and <= 40 } key ? key : null, Range = range,
                         ProviderId = c.AutomationId,
                         HostedLabel = page == null && !browser && !string.IsNullOrWhiteSpace(c.Name) &&
                             (actionable || searchField && role == "Edit" || role == "RadioButton" ||
@@ -353,20 +423,22 @@ internal static partial class Desktop
                 catch (ElementNotAvailableException) { }
             }
         }
-        t.Guard(ct);
-        var items = list.OrderByDescending(i => i.Focused).ThenByDescending(i => i.Editable)
-            .ThenBy(i => i.Role == "TabItem")
-            .Take(180).Select((c, i) => c with { Id = i + 1 }).ToList();
-        if (!browser && page == null)
+        return (list, scroll, loading);
+    }
+
+    internal static List<ControlRef> Catalog(List<ControlRef> list)
+    {
+        const int limit = 512;
+        var ordered = list.OrderByDescending(i => i.Focused).ThenByDescending(i => i.Editable)
+            .ThenBy(i => i.Role == "TabItem");
+        if (list.Count > limit)
         {
-            if (!vision && list.Any(i => i.Role == "MenuItem") &&
-                MenuFromItems(t, list, ct) is { } menu) return menu;
-            var duplicates = items.Where(i => (i.Role is "Button" or "CheckBox" or "MenuItem") && i.Name.Length > 0)
-                .GroupBy(i => i.Name).Where(g => g.Count() > 1).SelectMany(g => g).Take(16).ToArray();
-            foreach (var item in duplicates)
-                items[item.Id - 1] = item with { Owner = OwnerOf(item.Element, ct) };
+            // Keep rare roles reachable even after a long list of similar rows.
+            var counts = list.CountBy(c => c.Role).ToDictionary();
+            ordered = list.OrderByDescending(i => i.Focused).ThenByDescending(i => i.Editable)
+                .ThenBy(i => counts[i.Role]);
         }
-        return new(bounds, items) { Loading = loading };
+        return ordered.Take(limit).Select((c, i) => c with { Id = i + 1 }).ToList();
     }
     // Local verification only. Never include existing field contents in the planner request.
     internal static bool SelectionIncomplete(ControlRef item, string before)
