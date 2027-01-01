@@ -15,10 +15,10 @@ internal static class FrameWatch
         internal bool Identical(Sample other) => Width==other.Width && Height==other.Height &&
             Pixels.AsSpan().SequenceEqual(other.Pixels);
 
-        public static Sample From(BitmapSource src)
+        public static Sample From(BitmapSource src, int maxSide = Size)
         {
             if (src.Format != PixelFormats.Bgr24) src = new FormatConvertedBitmap(src,PixelFormats.Bgr24,null,0);
-            var scale = (double)Size / Math.Max(src.PixelWidth,src.PixelHeight);
+            var scale = (double)maxSide / Math.Max(src.PixelWidth,src.PixelHeight);
             if (scale < 1) src = new TransformedBitmap(src,new ScaleTransform(scale,scale));
             var data = new byte[src.PixelWidth * src.PixelHeight * 3];
             src.CopyPixels(data, src.PixelWidth * 3, 0);

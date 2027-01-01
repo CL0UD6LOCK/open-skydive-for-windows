@@ -141,12 +141,25 @@ internal static partial class Acceptance
             throw new Exception("Changed recipient, changed content or peripheral repaint misclassified");
     }
 
-    sealed class AttachmentFixture(Func<Snapshot,Task> onDraft, Action onPending, Func<CancellationToken,Task> onWaiting) : IPlanner, IAttachmentReview
+    sealed class AttachmentFixture(Func<Snapshot,Task> onDraft, Action onPending, Func<CancellationToken,Task> onWaiting) : IPlanner, IAttachmentReview, IComposerReview
     {
+        public Task<ComposerCheck> ReviewComposer(Snapshot view, Native.Pt at, CancellationToken ct) =>
+            Task.FromResult(new ComposerCheck("Studio",true,MessageEvidence.Editor(view)?.Focused==true,true));
         public Task<Plan> Next(string goal, Target target, Snapshot snapshot, List<string> history, CancellationToken ct) =>
             throw new Exception("An attachment cannot fall through to a free-form text plan");
         public async Task<AttachmentView> InspectAttachment(string to,string name,Snapshot? before,Snapshot view,bool submitted,CancellationToken ct)
         {
+            if (before==null) return new("composer",to,Id:MessageEvidence.Editor(view)?.Id);
+            if (view.Items.SingleOrDefault(i=>i.Name=="Image tile") is {} tile)
+            {
+                var b=view.Bounds;
+                int X(int x)=>(x-b.Left)*1000/b.Width;
+                int Y(int y)=>(y-b.Top)*1000/b.Height;
+                // Only the draft area is supplied. No filename or thumbnail
+                // coordinates. The local program must locate the actual file.
+                return new("draft",to,Single:true,Probes:["delta"],DraftBox:
+                    [X(tile.Rect.Left),Y(tile.Rect.Top),X(tile.Rect.Right),Y(tile.Rect.Bottom)]);
+            }
             var row = view.Items.FirstOrDefault(i=>i.Name.EndsWith(name,StringComparison.Ordinal));
             var state = row?.Name=="Draft: "+name ? "draft" : row?.Name=="Sent: "+name ? "outgoing" : "wait";
             if (state=="draft" && !submitted) await onDraft(view);
@@ -158,9 +171,9 @@ internal static partial class Acceptance
 
     // A local-only test window consumes a real CF_HDROP with Ctrl+V.
     // No messaging client, network connection or real file is involved.
-    internal static async Task AttachmentWindowCheck(CancellationToken ct,bool repaint=false,bool reflow=false,bool delayedDialog=false,bool navigate=false)
+    internal static async Task AttachmentWindowCheck(CancellationToken ct,bool repaint=false,bool reflow=false,bool delayedDialog=false,bool navigate=false,bool image=false)
     {
-        var name=Guid.NewGuid().ToString("N")+".mp4";
+        var name=Guid.NewGuid().ToString("N")+(image?".png":".mp4");
         var path=Path.Combine(Path.GetTempPath(),name);
         var list=new ListBox { Height=54, Items={"Studio"}, SelectedIndex=0 };
         int switches=0;
@@ -177,6 +190,12 @@ internal static partial class Acceptance
         var activity=new Border { Height=20,Width=90,HorizontalAlignment=HorizontalAlignment.Left,Background=Brushes.White };
         var window=new Window { Title="Local test",Width=465,Height=300,
             Content=new StackPanel { Children={activity,list,editor,row,submit} } };
+        if (image)
+        {
+            window.Height=390;
+            row.Height=112;
+            row.Background=Brushes.White;
+        }
         int pastes=0, sends=0, moves=0, pending=0, reviews=0;
         Window? confirmation=null;
         long pasted=0;
@@ -207,17 +226,35 @@ internal static partial class Acceptance
             if (list.SelectedItem?.ToString()=="Studio" && drop.Count==1 && drop[0]==path)
             {
                 pasted=Environment.TickCount64;
-                if (!delayedDialog) row.Content="Draft: "+name;
+                if (image)
+                {
+                    using var input=File.OpenRead(path);
+                    row.Content=new Image {Source=System.Windows.Media.Imaging.BitmapFrame.Create(input,
+                        System.Windows.Media.Imaging.BitmapCreateOptions.None,System.Windows.Media.Imaging.BitmapCacheOption.OnLoad),Width=84};
+                    System.Windows.Automation.AutomationProperties.SetName(row,"Image tile");
+                }
+                else if (!delayedDialog) row.Content="Draft: "+name;
                 pastes++;
             }
         };
-        submit.Click+=(_,_)=> { sends++; if (!reflow) row.Content="Sent: "+name; };
+        submit.Click+=(_,_)=> {
+            sends++;
+            if (image) System.Windows.Automation.AutomationProperties.SetName(row,"Sent: "+name);
+            if (!reflow) row.Content="Sent: "+name;
+        };
         void Pending()
         {
             if (reflow && ++pending==3) row.Content="Sent: "+name;
         }
         var pointer=new PointerWindow();
-        File.WriteAllBytes(path,[1,2,3,4]);
+        if (image)
+        {
+            using var stream=File.Create(path);
+            var png=new System.Windows.Media.Imaging.PngBitmapEncoder();
+            png.Frames.Add(System.Windows.Media.Imaging.BitmapFrame.Create(ThinOutline()));
+            png.Save(stream);
+        }
+        else File.WriteAllBytes(path,[1,2,3,4]);
         try
         {
             window.Show();
@@ -257,8 +294,8 @@ internal static partial class Acceptance
                 }
                 throw new Exception("Expected a repaint away from the send button");
             }
-            var worker=new Agent(new AttachmentFixture(OnDraft,Pending,ShowAfterReviewStarted),_=>{},autoVision:repaint||reflow);
-            await worker.SendAttachment(t,WorkflowOutput.TestFile(path),"Studio",pointer,ct);
+            var worker=new Agent(new AttachmentFixture(OnDraft,Pending,ShowAfterReviewStarted),_=>{},autoVision:repaint||reflow||image);
+            await worker.SendAttachment(t,WorkflowOutput.TestFile(path,kind:image?"image":"video"),"Studio",pointer,ct);
             if (switches!=(navigate?1:0) || pastes!=1 || sends!=1 || !worker.DeliveryVerified || repaint!=repainted ||
                 reflow && (moves!=3 || reviews<4 || pending!=3) || repaint && reviews!=1 ||
                 delayedDialog && (confirmation==null || confirmation.IsVisible || reviews!=1 || !staleReview.IsCancellationRequested))

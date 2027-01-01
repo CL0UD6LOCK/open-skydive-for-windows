@@ -86,21 +86,53 @@ internal static class WorkflowAttachment
 // command or file choice is ever taken from a model or the visible window.
 internal sealed record AttachmentView(string State, string? Recipient=null, string? Name=null,
     int? Id=null, int? X=null, int? Y=null, string? Label=null, bool Single=false, int[]? Preview=null,
-    int[]? TitleBox=null, int[]? DraftBox=null)
+    int[]? TitleBox=null, int[]? DraftBox=null, string[]? Probes=null)
 {
     internal bool To(string recipient) => recipient.Equals(Recipient?.Trim(), StringComparison.OrdinalIgnoreCase);
     internal bool Matches(string recipient, string name) =>
         Single && To(recipient) && name.Equals(Name, StringComparison.OrdinalIgnoreCase);
     internal AttachmentView GroundImage(string recipient, string name, FrameWatch.Sample? source,
-        Snapshot before, Snapshot now, bool ownedPopup)
+        Snapshot before, Snapshot now, bool ownedPopup, VisualProbeProgram? program=null, CancellationToken ct=default)
     {
         // A visible (possibly conflicting) name wins. Never replace it with a guess.
         if (!string.IsNullOrWhiteSpace(Name) || !Single || !To(recipient) || source==null ||
-            State is not ("draft" or "outgoing") || now.LocalFrame==null ||
-            !AttachmentPreview.Matches(source, now.LocalFrame, Preview)) return this;
-        if (ownedPopup ? State!="draft" : before.Bounds!=now.Bounds || before.LocalFrame==null ||
-            AttachmentPreview.Matches(source, before.LocalFrame, Preview)) return this;
-        return this with { Name=name };
+            State is not ("draft" or "outgoing") || ownedPopup && State!="draft") return this;
+        var area = State=="draft" ? DraftBox : null;
+        var region = (program ?? new()).FindNew(source,before,now,Preview,area,ownedPopup,Probes,ct);
+        return region==null ? this : this with { Name=name, Preview=region };
+    }
+
+    internal DeliveryObstacle MissingEvidence(string recipient,string name,bool photo)
+    {
+        if (!To(recipient)) return DeliveryObstacle.DraftRecipient;
+        if (State!="draft") return DeliveryObstacle.Preview;
+        if (!Single) return DeliveryObstacle.Contents;
+        if (Matches(recipient,name)) return DeliveryObstacle.SubmitButton;
+        return photo && string.IsNullOrWhiteSpace(Name) ? DeliveryObstacle.Thumbnail : DeliveryObstacle.FileName;
+    }
+
+    internal async Task<Step?> ResolveSubmit(Snapshot view, string recipient, string name, bool attempted,
+        string? missed, CancellationToken ct)
+    {
+        var send = Submit(view,recipient,name,attempted,missed);
+        if (attempted || State!="draft" || !Matches(recipient,name) ||
+            send is { Op:"click" } or { Button:not null } || view.Image==null || view.InPopup) return send;
+        var region = VisualProbeProgram.Valid(DraftBox) ? DraftBox : Preview;
+        if (!VisualProbeProgram.Valid(region)) return send;
+        var b = region!;
+        var anchor = WindowImage.PointFor(view.Bounds,new Step("point", X:(b[0]+b[2])/2,Y:(b[1]+b[3])/2));
+        var caption = await LabelAim.FindSubmit(view,new DirectMessage(recipient,""),anchor,ct);
+        var hit = caption ?? send;
+        if (hit==null) return null;
+        bool Inside(int[]? box) => VisualProbeProgram.Valid(box) &&
+            hit.X>=box![0] && hit.X<=box[2] && hit.Y>=box[1] && hit.Y<=box[3];
+        // Never act on lettering in the thumbnail. The enclosing composer
+        // can include its own button. In that case require agreement between
+        // the independently discovered caption and the model's labeled point.
+        if (Inside(Preview)) return null;
+        if (Inside(DraftBox) && (!VisualProbeProgram.Valid(Preview) || caption==null || send==null ||
+            Math.Abs(send.X-caption.X)>100 || Math.Abs(send.Y-caption.Y)>110)) return null;
+        return hit;
     }
     internal Step? Submit(Snapshot view, string recipient, string name, bool attempted, string? missed=null)
     {
@@ -146,7 +178,8 @@ internal sealed record AttachmentView(string State, string? Recipient=null, stri
     }
 }
 
-internal enum DeliveryObstacle { Source, Recipient, Duplicate, Draft, Composer, Focus, Preview, Receipt, Loading, InvalidObservation }
+internal enum DeliveryObstacle { Source, Recipient, Duplicate, Draft, Composer, Focus, Preview, Receipt, Loading, InvalidObservation,
+    DraftRecipient, Contents, Thumbnail, FileName, SubmitButton }
 internal sealed class DeliveryException(DeliveryObstacle reason,string message) : InvalidOperationException(message)
 {
     internal DeliveryObstacle Reason { get; } = reason;
@@ -173,6 +206,7 @@ internal sealed partial class DeepSeek : IAttachmentReview
             draft 状态下尽量返回收件人标题文字 titleBox 及完整附件草稿区 draftBox 的全图千分比边界 [左,上,右,下]，不包括发送按钮。看不清则省略。反馈 feedback 只用于重新定位，不据此推测收件人或内容。
             只有画面出现本次新增的己方文件消息、没有失败或待发送标志才用 outgoing。输入框变空、弹窗消失均不足以证明发送。无法确认或加载中用 wait。
             imageFile=true 时，可能只显示图片缩略图。仅在能确定为本次新增的唯一图片草稿或己方消息时，按同样规则填 draft 或 outgoing。无文件名则 name=null，增加 "preview":[左,上,右,下]，填整张缩略图边界的全图千分比，不含外框、头像或其他内容。不能猜测文件名。发送按钮仍用单独的 x,y。
+            可按画面选择本地只读检查顺序，如 "probes":["box","detail","delta"]。box 快速比对缩略图，detail 用于小图或细线，delta 在 draftBox 内定位新增区域。只返回操作名，不生成脚本。不确定时不要推测检查结果。
             """;
         var imageFile=FileFinder.MatchesKind(name,"image");
         var data=JsonSerializer.Serialize(new { to, name=imageFile ? null : name, imageFile, pasted=before!=null, submitted, feedback=view.ReviewHint, execution=view.Execution,
@@ -210,6 +244,11 @@ internal sealed partial class Agent
             DeliveryObstacle.Loading=>UiLang.Pick("目标窗口未就绪，尚未粘贴。","Window not ready. Nothing pasted."),
             DeliveryObstacle.InvalidObservation=>UiLang.Pick("未能读取会话状态，尚未粘贴。","Could not read the conversation. Nothing pasted."),
             DeliveryObstacle.Preview=>UiLang.Pick("已粘贴附件，未核实会话或预览，未重复操作。","Attachment pasted. Recipient or preview unverified. No retry."),
+            DeliveryObstacle.DraftRecipient=>UiLang.Pick("附件已粘贴，无法核实当前收件人。","Attachment pasted. Could not verify the current recipient."),
+            DeliveryObstacle.Contents=>UiLang.Pick("无法确认草稿中只有这一个附件。","Could not verify that the draft contains only this attachment."),
+            DeliveryObstacle.Thumbnail=>UiLang.Pick("图片已粘贴，缩略图未能与原图匹配。","Image pasted. Could not match its thumbnail to the original."),
+            DeliveryObstacle.FileName=>UiLang.Pick("附件已粘贴，无法核实文件名。","Attachment pasted. Could not verify the file name."),
+            DeliveryObstacle.SubmitButton=>UiLang.Pick("已核实附件，未能定位可用的发送按钮。","Attachment verified. Could not locate an available Send button."),
             DeliveryObstacle.Receipt=>UiLang.Pick("已提交一次，尚未核实送达，未重发。","Submitted once. Delivery not verified. No resend."),
             _=>UiLang.Pick("无法核实本次附件来源或目标窗口。","Could not verify the output or destination window.")
         });
@@ -219,6 +258,7 @@ internal sealed partial class Agent
         var name=Path.GetFileName(file.Path);
         var photo=file.Kind=="image" && autoVision;
         var sample=photo ? await Task.Run(()=>AttachmentPreview.Load(file.Path),ct) : null;
+        var probes = new VisualProbeProgram();
         var request=new DirectMessage(recipient,"");
         Snapshot? baseline=null;
         bool submitted=false, searched=false, navigated=false;
@@ -386,9 +426,18 @@ internal sealed partial class Agent
             }
             if (baseline!=null)
             {
-                if (MessageEvidence.ConflictingRecipient(view,request)) throw Unverified();
-                if (photo) check=check.GroundImage(recipient,name,sample,baseline,view,
-                    target!=initial && popups.Root==initial && popups.Recipient==recipient);
+                if (MessageEvidence.ConflictingRecipient(view,request))
+                {
+                    if (!submitted) obstacle=DeliveryObstacle.DraftRecipient;
+                    throw Unverified();
+                }
+                if (photo && sample!=null)
+                {
+                    bool popup = target!=initial && popups.Root==initial && popups.Recipient==recipient;
+                    if (target!=initial && !popup) throw Unverified();
+                    check=await Task.Run(()=>check.GroundImage(recipient,name,sample,baseline,view,popup,probes,ct),ct);
+                    target.Guard(ct);
+                }
                 if (check.State=="outgoing" && target==initial && check.Matches(recipient,name) &&
                     (Signature(baseline)!=Signature(view) || MessageEvidence.Changes(baseline.LocalFrame,view.LocalFrame) is {Length:>0}))
                 {
@@ -397,12 +446,24 @@ internal sealed partial class Agent
                     return UiLang.Pick($"已核实向「{recipient}」发出的文件 {name}。",$"Verified outgoing file {name} in {recipient}.");
                 }
                 if (submitted) continue;
-                var send=check.Submit(view,recipient,name,submitted,missed);
+                var send=await check.ResolveSubmit(view,recipient,name,submitted,missed,ct);
                 if (send==null)
                 {
-                    feedback="只核实本次粘贴的附件和会话，若为草稿请给出发送按钮及缩略图边界。不要重复粘贴。";
+                    var cause=check.MissingEvidence(recipient,name,photo);
+                    refreshes=cause==obstacle ? Math.Min(2,refreshes+1) : 1;
+                    obstacle=cause;
+                    feedback=cause switch
+                    {
+                        DeliveryObstacle.DraftRecipient=>"读取当前会话顶部标题或确认框中的收件人原文，不使用左侧列表推测。",
+                        DeliveryObstacle.Contents=>"请核对附件数量及有无其他草稿内容。只有一个新增附件且无其他内容时才填 single=true。",
+                        DeliveryObstacle.Thumbnail=>"缩略图未匹配。分别给出完整缩略图 preview 与草稿区 draftBox 的边界，排除工具栏、历史记录和发送按钮。可选 detail 或 delta。",
+                        DeliveryObstacle.FileName=>"核对本次新增附件原文与扩展名，不要推测文件名。",
+                        DeliveryObstacle.SubmitButton=>"重新定位属于该草稿的发送按钮，提供控件编号或按钮原文和中心坐标。",
+                        _=>"区分草稿、待确认弹窗和已发出的新消息。只按实际观察返回状态，勿再次粘贴。"
+                    };
                     continue;
                 }
+                obstacle=DeliveryObstacle.SubmitButton;
                 Switching=true;
                 try
                 {

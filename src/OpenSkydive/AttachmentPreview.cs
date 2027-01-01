@@ -1,4 +1,5 @@
 using System.IO;
+using System.Windows.Media;
 using System.Windows.Media.Imaging;
 using Sample = OpenSkydive.FrameWatch.Sample;
 
@@ -23,21 +24,28 @@ internal static class AttachmentPreview
 
     // Mean colour per cell preserves thin marks better than sampling points.
     // Compare contrast independently of brightness, but reject a blank image
-    // and materially different colours. Exclude the outer rim of rounded tiles.
-    const int Grid=14;
-    static bool Describe(Sample s,int left,int top,int w,int h,Span<double> cells,Span<double> means)
+    // and materially different colours. Mask the corners of rounded tiles
+    // but keep marks near the middle of each edge.
+    const int MinimumSide=14;
+    static bool Describe(Sample s,int left,int top,int w,int h,int grid,Span<double> cells,Span<double> means)
     {
         means.Clear();
         int n=0;
-        for (int y=1;y<Grid-1;y++)
-        for (int x=1;x<Grid-1;x++)
+        for (int y=0;y<grid;y++)
+        for (int x=0;x<grid;x++)
         {
-            int l=left+x*w/Grid, t=top+y*h/Grid, r=left+(x+1)*w/Grid, b=top+(y+1)*h/Grid;
-            int p=0,q=0,u=0;
-            for (int j=t;j<b;j++)
-            for (int i=(j*s.Width+l)*3,end=(j*s.Width+r)*3;i<end;i+=3)
+            if ((y==0 || y==grid-1) && (x==0 || x==grid-1)) continue;
+            // Fractional coverage prevents an entire stroke moving to a
+            // different bin when the thumbnail is only 1-2 pixels per cell.
+            int l=x*w, t=y*h, r=l+w, b=t+h;
+            long p=0,q=0,u=0;
+            for (int j=t/grid;j*grid<b;j++)
+            for (int i=l/grid;i*grid<r;i++)
             {
-                p+=s.Pixels[i]; q+=s.Pixels[i+1]; u+=s.Pixels[i+2];
+                var weight=(Math.Min((i+1)*grid,r)-Math.Max(i*grid,l))*
+                    (Math.Min((j+1)*grid,b)-Math.Max(j*grid,t));
+                int offset=((top+j)*s.Width+left+i)*3;
+                p+=weight*s.Pixels[offset]; q+=weight*s.Pixels[offset+1]; u+=weight*s.Pixels[offset+2];
             }
             double count=(r-l)*(b-t);
             means[0]+=cells[n++]=p/count;
@@ -58,29 +66,43 @@ internal static class AttachmentPreview
     }
 
     internal static bool Matches(Sample source,Sample view,int[]? box)
+        => Matches(source,view,box,out _);
+    internal static bool Matches(Sample source,Sample view,int[]? box,out double best)
     {
+        best = 0;
         if (box is not [int l,int t,int r,int b] || l<0 || t<0 || r>1000 || b>1000 || r<=l || b<=t ||
-            source.Width<Grid || source.Height<Grid) return false;
+            source.Width<MinimumSide || source.Height<MinimumSide) return false;
         double w=(r-l)*view.Width/1000d, h=(b-t)*view.Height/1000d;
-        if (w<Grid || h<Grid || w/h*source.Height/source.Width is <.78 or >1.28) return false;
-        const int size=(Grid-2)*(Grid-2)*3;
+        if (w<MinimumSide || h<MinimumSide || w/h*source.Height/source.Width is <.78 or >1.28) return false;
+        int grid=Math.Clamp((int)Math.Min(w,h)/3,8,14);
+        int size=(grid*grid-4)*3;
         Span<double> refCells=stackalloc double[size], cells=stackalloc double[size];
         Span<double> refMeans=stackalloc double[3], means=stackalloc double[3];
-        if (!Describe(source,0,0,source.Width,source.Height,refCells,refMeans)) return false;
+        // Match the renderer's bandwidth when it shrinks a large image to a
+        // tiny tile. Area averages alone leave thin edges artificially sharp.
+        if (Math.Max(w,h)<72 && source.Width>2*w && source.Height>2*h)
+        {
+            var bitmap=BitmapSource.Create(source.Width,source.Height,96,96,PixelFormats.Bgr24,null,source.Pixels,source.Width*3);
+            source=Sample.From(new TransformedBitmap(bitmap,
+                new ScaleTransform(Math.Round(w)/source.Width,Math.Round(h)/source.Height)));
+        }
+        if (!Describe(source,0,0,source.Width,source.Height,grid,refCells,refMeans)) return false;
         double cx=(l+r)*view.Width/2000d, cy=(t+b)*view.Height/2000d;
         // Bound both the search and location error to the reported preview.
-        for (int scale=-2;scale<=2;scale++)
-        for (int dx=-2;dx<=2;dx++)
-        for (int dy=-2;dy<=2;dy++)
+        ReadOnlySpan<int> offsets=[0,-1,1,-2,2];
+        foreach (int scale in offsets)
+        foreach (int dx in offsets)
+        foreach (int dy in offsets)
         {
             int width=(int)Math.Round(w*(1+scale*.05)),height=(int)Math.Round(h*(1+scale*.05));
             int left=(int)Math.Round(cx+dx*w*.04-width/2d), top=(int)Math.Round(cy+dy*h*.04-height/2d);
-            if (width<Grid || height<Grid || left<0 || top<0 || left+width>view.Width || top+height>view.Height ||
-                !Describe(view,left,top,width,height,cells,means) ||
+            if (width<MinimumSide || height<MinimumSide || left<0 || top<0 || left+width>view.Width || top+height>view.Height ||
+                !Describe(view,left,top,width,height,grid,cells,means) ||
                 Math.Abs(means[0]-refMeans[0])+Math.Abs(means[1]-refMeans[1])+Math.Abs(means[2]-refMeans[2])>72)
                 continue;
             double correlation=0;
             for (int i=0;i<size;i++) correlation+=refCells[i]*cells[i];
+            best=Math.Max(best,correlation);
             if (correlation>=.79) return true;
         }
         return false;

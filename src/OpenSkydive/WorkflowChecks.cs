@@ -142,6 +142,8 @@ internal static partial class Acceptance
                     DrawingCaptureChecks.Run();
                     File.AppendAllText(log,"drawing dependencies and canvas extraction passed\n");
                     AttachmentChecks();
+                    await AttachmentWindowCheck(ct,image:true);
+                    File.AppendAllText(log,"unnamed image preview, one paste, one local submission and receipt passed\n");
                     CheckCaptureDocument();
                     await WorkflowOutputChecks(ct);
                     File.AppendAllText(log,"output identity and recipient checks passed\n");
